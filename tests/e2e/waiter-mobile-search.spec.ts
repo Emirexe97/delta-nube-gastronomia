@@ -45,9 +45,9 @@ test("buscador móvil de mozos busca sin tildes en todas las categorías y permi
     await expect(search).toBeVisible();
     await expect(page.locator("#catalogSearch")).toHaveJSProperty("hidden", false);
     expect(await page.evaluate(() => {
-      const search = document.querySelector("#catalogSearch");
+      const categories = document.querySelector("#categories");
       const products = document.querySelector("#products");
-      return Boolean(search && products && products.previousElementSibling === search);
+      return Boolean(categories && products && products.previousElementSibling === categories);
     })).toBe(true);
     const searchBounds = await search.boundingBox();
     expect(searchBounds).not.toBeNull();

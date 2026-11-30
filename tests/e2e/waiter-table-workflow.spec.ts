@@ -59,14 +59,15 @@ async function openWaiter(page: import("@playwright/test").Page, workflow = true
   });
   await page.route("**/v1/waiter/**", (route) => route.continue());
   await page.goto(`http://127.0.0.1:${address.port}/waiter`);
-  await page.locator("#table").waitFor();
+  await page.locator(workflow ? "#tableNumber" : "#table").waitFor();
   return { server, calls };
 }
 
 test("el flujo de mesa QR separa consumos previos, borrador e impresión por alcance", async ({ page }) => {
   const { server, calls } = await openWaiter(page);
   try {
-    await page.locator("#table").selectOption("table-12");
+    await page.locator("#tableNumber").fill("12");
+    await page.locator("#openTableNumber").click();
     await expect.poll(() => calls.some((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-12")).toBe(true);
     await expect(page.locator("#tableSummary")).toContainText("Empanada previa");
     await expect(page.locator("#draft")).not.toContainText("Empanada previa");
@@ -76,24 +77,30 @@ test("el flujo de mesa QR separa consumos previos, borrador e impresión por alc
     const add = page.getByRole("button", { name: "Agregar Milanesa", exact: true });
     await expect(add).toBeVisible();
     await add.click();
-    await expect(page.locator("#send")).toHaveText("Confirmar e imprimir");
-    await expect(page.locator("#confirmOnly")).toHaveText("Confirmar");
+    await page.locator("#reviewOrder").click();
+    await expect(page.locator("#draftCard")).toBeVisible();
+    await expect(page.locator("#send")).toHaveText("Elegir qué imprimir");
+    await expect(page.locator("#confirmOnly")).toHaveText("Confirmar sin imprimir");
     await page.locator("#send").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await expect(page.locator("#scopeAdded")).toBeVisible();
     await page.locator("#scopeAdded").click();
+    await page.locator("#scopeSubmit").click();
     await expect.poll(() => calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("ADDED");
 
     await page.locator("#openMenu").click();
     await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+    await page.locator("#reviewOrder").click();
     await page.locator("#send").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await page.locator("#scopeFull").click();
+    await page.locator("#scopeSubmit").click();
     await expect.poll(() => calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("FULL");
 
     await page.locator("#reprint").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await page.locator("#scopeAdded").click();
+    await page.locator("#scopeSubmit").click();
     await expect.poll(() => calls.filter((call) => call.method === "waiter.reprintTable").at(-1)?.params?.scope).toBe("ADDED");
   } finally {
     await page.close(); server.closeAllConnections();
@@ -104,9 +111,11 @@ test("el flujo de mesa QR separa consumos previos, borrador e impresión por alc
 test("confirmación secundaria envía sin diálogo y el legacy conserva el envío directo", async ({ page }) => {
   const current = await openWaiter(page, true);
   try {
-    await page.locator("#table").selectOption("table-12");
+    await page.locator("#tableNumber").fill("12");
+    await page.locator("#openTableNumber").click();
     await page.locator("#openMenu").click();
     await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+    await page.locator("#reviewOrder").click();
     await page.locator("#confirmOnly").click();
     await expect(page.locator("dialog[open]")).toHaveCount(0);
     await expect.poll(() => current.calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("NONE");

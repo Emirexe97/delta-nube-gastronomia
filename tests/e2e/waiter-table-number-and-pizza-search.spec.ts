@@ -71,12 +71,13 @@ test("el mozo abre mesas por número y busca la otra mitad sin perder el flujo h
 
   try {
     await page.goto(`http://127.0.0.1:${address.port}/waiter`);
-    await expect(page.locator("#table")).toBeVisible();
     const table = page.locator("#table");
     const myTables = page.locator("#myTablesSection");
     await expect(myTables).toBeVisible();
+    await expect(myTables.getByRole("button", { name: "Mesa 20", exact: true })).toBeVisible();
     await myTables.getByRole("button", { name: "Mesa 20", exact: true }).click();
-    await expect(table).toHaveValue("table-20");
+    await expect.poll(() => calls.some((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-20")).toBe(true);
+    await page.locator("#stageBack").click();
     const lookup = page.locator("#tableLookup");
     await expect(lookup).toBeVisible();
     await expect(lookup.getByLabel("Número de mesa")).toBeVisible();
@@ -84,23 +85,26 @@ test("el mozo abre mesas por número y busca la otra mitad sin perder el flujo h
     // Exact numeric match: "2" must not select the similarly numbered 20.
     await lookup.getByLabel("Número de mesa").fill("2");
     await lookup.getByRole("button", { name: "Abrir mesa", exact: true }).click();
-    await expect(table).toHaveValue("table-2");
     await expect.poll(() => calls.some((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-2")).toBe(true);
 
     // Invalid lookups preserve the current selection, and Enter submits too.
+    await page.locator("#stageBack").click();
+    const tableLookupsBeforeInvalid = calls.filter((call) => call.method === "waiter.getTable").length;
     await lookup.getByLabel("Número de mesa").fill("999");
     await lookup.getByRole("button", { name: "Abrir mesa", exact: true }).click();
     await expect(page.locator("#tableLookupMessage")).toBeVisible();
-    await expect(table).toHaveValue("table-2");
+    await expect.poll(() => calls.filter((call) => call.method === "waiter.getTable").length).toBe(tableLookupsBeforeInvalid);
     await lookup.getByLabel("Número de mesa").fill("12");
     await lookup.getByLabel("Número de mesa").press("Enter");
-    await expect(table).toHaveValue("table-12");
+    await expect.poll(() => calls.some((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-12")).toBe(true);
 
-    // Traditional selector and the existing Mis mesas shortcut remain usable.
-    await table.selectOption("table-20");
-    await expect(table).toHaveValue("table-20");
+    // Number lookup remains usable alongside the Mis mesas shortcut.
+    await page.locator("#stageBack").click();
+    await lookup.getByLabel("Número de mesa").fill("20");
+    await lookup.getByRole("button", { name: "Abrir mesa", exact: true }).click();
+    await expect.poll(() => calls.filter((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-20")).toHaveLength(2);
 
-    // Adding a draft locks table switching; the fallback select stays visible.
+    // Adding a draft locks the number lookup; the legacy selector remains hidden in this workflow.
     await page.locator("#openMenu").click();
     await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).click();
     const dialog = page.locator("#itemDialog");
@@ -115,10 +119,9 @@ test("el mozo abre mesas por número y busca la otra mitad sin perder el flujo h
     await second.selectOption("napo");
     await expect(dialog).toBeHidden();
     await expect(page.locator("#draft")).toContainText("mitad");
-    await expect(table).toBeVisible();
-    await expect(table).toBeDisabled();
-    await expect(lookup.getByLabel("Número de mesa")).toBeDisabled();
-    await expect(lookup.getByRole("button", { name: "Abrir mesa", exact: true })).toBeDisabled();
+    await expect(table).toBeHidden();
+    await expect(page.locator("#tableNumber")).toBeDisabled();
+    await expect(page.locator("#openTableNumber")).toBeDisabled();
     await expect(table).toHaveValue("table-20");
 
     // Search normalization and empty feedback are independent of the menu search.
@@ -144,6 +147,8 @@ test("el mozo abre mesas por número y busca la otra mitad sin perder el flujo h
     await expect(second).toHaveValue("fugazza");
     await search.press("Enter");
     await expect(dialog).toBeHidden();
+    await page.locator("#reviewOrder").click();
+    await expect(page.locator("#draftCard")).toBeVisible();
     await page.locator("#confirmOnly").click();
     await expect.poll(() => calls.some((call) => call.method === "waiter.submitBatch")).toBe(true);
     expect(submitted).toEqual(expect.arrayContaining([

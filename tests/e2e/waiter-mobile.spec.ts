@@ -168,15 +168,23 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await phone.goto(address!);
     await phone.locator("#pin").fill("5731");
     await phone.getByRole("button", { name: "Vincular", exact: true }).click();
-    await expect(phone.locator("#table")).toBeVisible({ timeout: 15000 });
-    // A new tab has no JS bearer. Use the real pairing cookie and relay for
-    // every remaining operation, including order submission and revocation.
-    await phone.evaluate(() => sessionStorage.clear());
-    await phone.reload();
-    await expect(phone.locator("#table")).toBeVisible({ timeout: 15000 });
+    await expect(phone.locator("#tableNumber")).toBeVisible({ timeout: 15000 });
+    // Model a discarded tab: no JS bearer or device marker, only the real
+    // HttpOnly cookie from pairing. The relay locates the box; the POS validates the turn.
+    await phone.evaluate(() => {
+      sessionStorage.clear();
+      localStorage.removeItem("waiter:device:v1");
+    });
+    const [scope] = await Promise.all([
+      phone.waitForResponse(r => new URL(r.url()).pathname === "/v1/waiter/session"),
+      phone.reload(),
+    ]);
+    expect(scope.status()).toBe(200);
+    await expect(phone.locator("#tableNumber")).toBeVisible({ timeout: 15000 });
     await expect(phone.locator("#pin")).toBeHidden();
     expect(await phone.evaluate(() => sessionStorage.getItem("waiter:session:v1"))).toBeNull();
-    await phone.locator("#table").selectOption(table.id);
+    await phone.locator("#tableNumber").fill("88");
+    await phone.locator("#openTableNumber").click();
     await expect(phone.locator("#openMenu")).toBeVisible();
     await phone.locator("#openMenu").click();
     const tickets = () =>
@@ -218,9 +226,12 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
         await phone.screenshot({ path: screenshot, fullPage: true });
         await testInfo.attach("waiter-active-order-mobile", { path: screenshot, contentType: "image/png" });
       }
+      await phone.locator("#reviewOrder").click();
+      await expect(phone.locator("#draftCard")).toBeVisible();
       await phone.locator("#send").click();
       await expect(phone.locator("#scopeAdded")).toBeVisible();
       await phone.locator("#scopeAdded").click();
+      await phone.locator("#scopeSubmit").click();
       await expect
         .poll(async () => (await tickets()).length, { timeout: 15000 })
         .toBe(index + 1);
@@ -242,9 +253,11 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await phone
       .getByRole("button", { name: "Agregar Plato piloto uno", exact: true })
       .click();
+    await phone.locator("#reviewOrder").click();
     await phone.locator("#send").click();
     await expect(phone.locator("#scopeAdded")).toBeVisible();
     await phone.locator("#scopeAdded").click();
+    await phone.locator("#scopeSubmit").click();
     const failed = () =>
       pos.evaluate(async () =>
         (await window.gastronomy.bootstrap()).printJobs.find(
@@ -291,11 +304,14 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     });
     await phone.locator("#openMenu").click();
     await phone.getByRole("button", { name: "Agregar Plato piloto dos", exact: true }).click();
+    await phone.locator("#reviewOrder").click();
     await phone.locator("#send").click();
     await expect(phone.locator("#scopeAdded")).toBeVisible();
     await phone.locator("#scopeAdded").click();
+    await phone.locator("#scopeSubmit").click();
     await expect(phone.locator("#pendingTitle")).toContainText("Pedido pendiente de revisión", { timeout: 12000 });
-    await expect(phone.locator("#send")).toBeEnabled();
+    await expect(phone.locator("#checkPending")).toBeEnabled();
+    await expect(phone.locator("#sendBar")).toBeHidden();
     expect(await tickets()).toHaveLength(3);
     expect((await pos.evaluate(() => window.gastronomy.listDelayedWaiterBatches()))).toHaveLength(1);
     const stillThree = await pos.evaluate((id) => window.gastronomy.getOrder({ orderId: id }), job.orderId);
@@ -306,7 +322,10 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await pos.getByRole("link", { name: "Salón", exact: true }).click();
     await pos.getByRole("tab", { name: /Mozos/ }).click();
     await pos.getByRole("button", { name: /Mesa 88.*Moza piloto/ }).click();
-    await expect(pos.getByText("1 × Plato piloto dos", { exact: true })).toBeVisible();
+    const row = pos.getByRole("table", { name: "Productos del envío" }).getByRole("row").filter({
+      has: pos.getByRole("cell", { name: "Plato piloto dos", exact: true }),
+    });
+    await expect(row.getByRole("cell", { name: "1", exact: true })).toBeVisible();
     await pos.getByRole("button", { name: "Aprobar pedido", exact: true }).click();
     await expect.poll(async () => (await tickets()).length, { timeout: 12000 }).toBe(4);
     const once = await pos.evaluate((requestId) => window.gastronomy.confirmDelayedWaiterBatch({ requestId }), delayedPayload.requestId);
@@ -329,6 +348,7 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     });
     await phone.locator("#openMenu").click();
     await phone.getByRole("button", { name: "Agregar Plato piloto uno", exact: true }).click();
+    await phone.locator("#reviewOrder").click();
     await phone.locator("#confirmOnly").click();
     await expect(phone.locator("#printStatus")).toContainText(/registrado.*sin impresión/i, { timeout: 12000 });
     await expect(phone.locator("#draft")).not.toContainText("Plato piloto uno");
@@ -338,9 +358,13 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await pos.getByRole("link", { name: "Configuración", exact: true }).click();
     await pos.getByRole("tab", { name: "Modo Mozo", exact: true }).click();
     await panel.getByRole("button", { name: "Revocar", exact: true }).click();
-    await phone.locator("#reconnect").click();
+    await phone.locator("#sessionMenuTrigger").click();
+    await phone.locator("#sessionRefresh").click();
     await expect(phone.locator("#pin")).toBeHidden({ timeout: 12000 });
     await expect(phone.locator("#pairMessage")).toContainText(/QR nuevo/i);
+    await phone.reload();
+    await expect(phone.locator("#pairMessage")).toContainText(/QR nuevo/i);
+    await expect(phone.locator("#app")).toBeHidden();
     expect(await tickets()).toHaveLength(4);
   } finally {
     await app

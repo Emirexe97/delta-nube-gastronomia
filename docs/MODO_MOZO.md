@@ -1,5 +1,36 @@
 # Modo Mozo: teléfonos, caja y comandero
 
+## Usar Comandas durante el turno
+
+### Elegir una mesa
+
+1. En **Mesas**, tocá una mesa de **Mis mesas** para volver a un pedido abierto que tengas asignado.
+2. Para trabajar en otra mesa, elegila en **Otras mesas** o escribí su número y tocá **Abrir mesa**. Caja sólo muestra y acepta mesas habilitadas para vos.
+3. Revisá el número de mesa seleccionado antes de cargar productos. Si ya tiene un pedido, la sección **Ya confirmado** muestra lo que caja recibió; no hace falta volver a agregarlo.
+
+### Agregar productos de la carta
+
+1. En el detalle de la mesa, tocá **Agregar productos** para abrir **Carta**. La carta es la misma para todas las mesas; el destino seleccionado permanece identificado.
+2. Buscá por nombre o elegí una categoría. Tocá **+** para sumar una unidad. Para dejar una observación en una unidad, usá la acción de nota; para una pizza, elegí **Mitad y mitad** si caja la habilitó y seleccioná la otra variedad compatible.
+3. Revisá las cantidades y observaciones en **Revisar pedido → Por confirmar**. El aviso breve al agregar confirma que el producto entró al borrador, no que caja ya recibió la tanda.
+
+### Revisar, confirmar e imprimir
+
+En **Revisar pedido**, compará **Ya confirmado** con **Por confirmar**: lo primero ya está registrado en caja; lo segundo es la tanda nueva. Corregí el borrador antes de continuar.
+
+1. Tocá **Elegir qué imprimir** para seleccionar el alcance: **Sólo lo último agregado** imprime esta tanda (`ADDED`); **Comanda completa** imprime el pedido completo de la mesa (`FULL`).
+2. Después del alcance, tocá **Confirmar e imprimir** para registrar la tanda y solicitar la impresión.
+3. Si no hay impresora o no querés imprimir, elegí **Confirmar sin imprimir** (`NONE`). La tanda queda registrada en la mesa y no sale papel; conectar una impresora más tarde no imprime esa tanda automáticamente.
+4. Para imprimir de nuevo un pedido ya recibido, usá la acción de impresión del detalle y elegí el alcance disponible. Si hay duda de si salió papel, consultá cocina antes de pedir otra copia.
+
+### Sesión y problemas de conexión
+
+El menú de sesión reúne la ayuda, **Actualizar**/**Reintentar conexión** y **Desvincular este dispositivo**. Si bloqueás el celular o recargás la página en el mismo navegador, esperá a que vuelvan tus mesas: no hace falta otro PIN mientras siga abierto el mismo turno y caja no haya revocado el acceso. Si aparece **Reconectando con caja**, recuperá la conexión o tocá **Reintentar conexión**; no te desvincules. Al volver, la página comprueba el turno, pero no vuelve a enviar pedidos ni a imprimir por su cuenta.
+
+Si la confirmación queda **Por confirmar**, usá **Ver estado** para consultar la misma tanda. No vuelvas a cargar los productos ni crees otra tanda: si caja aún no recibió la solicitud, **Volver a intentar** reutiliza el mismo envío. Si está **Esperando aprobación de caja**, caja debe resolverlo desde **Salón → Mozos**. Ante error de impresión luego de confirmar, la tanda puede estar ya registrada: verificá el papel y recuperá sólo la impresión.
+
+En escritorios anteriores que no ofrecen el flujo nuevo de mesas y revisión, Comandas conserva el modo de mesa única y los controles disponibles en esa versión. Las secciones y estados pueden variar según la versión de caja; la confirmación final siempre depende de caja.
+
 ## Preparar una caja
 
 1. **Cuenta de negocio:** con los servicios actualizados y conectados, al activar la caja o volver a validar una licencia V2 vigente el equipo recibe acceso automáticamente. No hace falta registrar una tienda, cargar WhatsApp ni copiar claves. Los pasos técnicos siguientes son para soporte o instalaciones manuales.
@@ -12,13 +43,13 @@
 ## Servicio durante el turno
 
 - El mozo escanea el QR en la caja e ingresa su PIN en el navegador del teléfono. Puede cambiar de Wi-Fi a datos móviles. **El QR de vinculación es de un uso y vence a los dos minutos; una vez vinculado, el acceso dura hasta cerrar esa caja**, sin cortes a los quince minutos ni a las ocho horas. Caja puede revocarlo antes. En el mismo navegador (no privado y sin borrar los datos del sitio), el mozo puede cerrar la pestaña y volver a abrir la página de Comandas sin otro QR ni PIN. Un corte temporal no desvincula el teléfono: al volver la conexión se reintenta y también se puede tocar **Reintentar conexión**. El registro del pedido requiere turno vigente y conexión tanto del teléfono como de la caja al servicio. Abrir una caja nueva no reactiva accesos ni QR del turno anterior.
-- Al tocar **Vincular** aparece **Verificando tu PIN con caja…**; no hace falta volver a tocar. Cuando caja acepta el PIN, la pantalla avisa que está cargando las mesas. Si la conexión se corta después del envío y aparece **Consultar estado**, ese botón consulta la respuesta sin enviar el PIN otra vez. Si el PIN fue rechazado o el QR venció, pedir otro QR en caja.
+- Al tocar **Vincular** aparece **Verificando tu PIN con caja…**; no hace falta volver a tocar. Cuando caja acepta el PIN, la pantalla avisa que está cargando las mesas. Si la conexión se corta durante la vinculación, usá la opción de consultar/reintentar que muestre esa pantalla; no vuelvas a enviar el PIN si indica que está verificando. Si el PIN fue rechazado o el QR venció, pedí otro QR en caja.
 - Al desbloquear el teléfono, volver desde otra aplicación o abrir de nuevo el enlace original en el mismo navegador, Comandas comprueba el acceso con caja sin volver a pedir el PIN. Un QR nuevo es una invitación distinta y sí pide el PIN de la persona elegida en caja.
-- Para abrir una mesa, escribir su número en **Número de mesa** y tocar **Abrir mesa** o confirmar con Enter. La búsqueda es exacta: 2 no selecciona 20; si no existe, se avisa sin cambiar la mesa actual. También se puede elegir de la lista para ver sus productos confirmados, cantidades y observaciones. La lista **Mis mesas** permite volver con un toque a las mesas con pedidos abiertos asignados a ese mozo en el turno; el selector general sigue disponible. Tocar **Agregar productos** para abrir el catálogo. **+** suma una unidad. **Nota** personaliza una unidad pendiente sin sumar otra: si hay dos superpanchos y anotás «mayonesa», queda uno común y uno con mayonesa. Si todavía no agregaste el producto, podés usar **Nota → Agregar al pedido** para cargar la primera unidad con su observación. Los cambios quedan separados en **Para confirmar**.
-- **Confirmar e imprimir** pregunta qué recibe cocina: **Comanda completa** incluye todo lo confirmado en esa mesa, con los productos nuevos; **Sólo lo último agregado** imprime únicamente las cantidades de esta tanda. **Cancelar** vuelve al borrador sin confirmar nada. El botón secundario **Confirmar** guarda los agregados sin imprimir.
+- Para abrir una mesa, elegila en **Mesas** o escribí su número y tocá **Abrir mesa**. La búsqueda es exacta: 2 no selecciona 20; si no existe, se avisa sin cambiar la mesa actual. **Mis mesas** permite volver con un toque a las mesas con pedidos abiertos asignados a ese mozo; **Otras mesas** sólo incluye opciones habilitadas. En **Carta**, **+** suma una unidad y la acción de nota personaliza una unidad pendiente sin sumar otra: si hay dos superpanchos y anotás «mayonesa», queda uno común y uno con mayonesa. También podés agregar la primera unidad con su observación. En **Revisar pedido**, **Ya confirmado** muestra lo que caja recibió y **Por confirmar** contiene sólo la tanda nueva.
+- Para imprimir, tocá **Elegir qué imprimir**, seleccioná el alcance y confirmá con **Confirmar e imprimir**. **Comanda completa** incluye lo ya confirmado en esa mesa más los productos nuevos; **Sólo lo último agregado** imprime únicamente las cantidades de esta tanda. Si no querés imprimir, tocá **Confirmar sin imprimir**. Si tu versión de caja todavía muestra el flujo anterior, pueden aparecer los controles antiguos; **Cancelar** vuelve al borrador sin confirmar nada.
 - Desde el detalle, **Imprimir comanda** o **Reimprimir comanda** permite imprimir sin agregar productos de nuevo. Para una copia se puede elegir entre el pedido completo y la última tanda móvil disponible. Ante una impresión fallida, verificar el trabajo en caja antes de intentar otra copia.
-- El buscador está debajo de las categorías, justo encima de la lista de productos. Al sumar un producto, su tarjeta muestra cuántas unidades hay en el pedido pendiente y un aviso de tres segundos confirma qué se agregó. Ese aviso no indica que la tanda ya se haya enviado a cocina.
-- **Pizzas:** si caja tiene habilitadas las mitades y hay otra variedad disponible, tocar **+** en la primera pizza, elegir **Entera** o **Mitad y mitad** y, en este último caso, escribir el nombre en **Buscar otra mitad** o elegir **Otra mitad** de la lista. La búsqueda no distingue tildes ni mayúsculas y muestra únicamente variedades compatibles, excluyendo la primera pizza. Si queda una sola coincidencia, se selecciona automáticamente; si hay varias, elegir la deseada. Escribir las observaciones y tocar **Agregar al pedido**. Una pizza con otra combinación u observación queda en una línea separada.
+- El buscador está por encima de las categorías y la lista de productos. Al sumar un producto, su tarjeta muestra cuántas unidades hay en el pedido pendiente y un aviso de tres segundos confirma qué se agregó. Ese aviso no indica que la tanda ya se haya enviado a cocina.
+- **Pizzas:** si caja tiene habilitadas las mitades y hay otra variedad disponible, elegí **Mitad y mitad** en la primera pizza y buscá o seleccioná la otra variedad compatible. La búsqueda no distingue tildes ni mayúsculas y excluye la primera pizza; si hay varias coincidencias, elegí la deseada. Al seleccionar la segunda mitad, la pizza se agrega inmediatamente a **Por confirmar**. Después podés agregarle una observación con **Nota** en la carta o al revisar el pedido. Cada combinación u observación distinta queda en una línea separada.
 - Los combos que requieren selección y los modificadores estructurados se cargan desde el escritorio. El mozo no puede cobrar ni cambiar precios desde el teléfono. La caja valida el pedido con sus datos locales. Un pedido existente sólo admite agregados del mozo asignado y mientras corresponda a la misma mesa/pedido.
 - **Sin comandero:** la tanda aceptada se registra en su mesa, sin crear trabajos de impresión. No hace falta reenviarla. Configurar una impresora después no imprime automáticamente las tandas anteriores.
 - **Con comandero:** platos y bebidas del alcance elegido salen juntos por el comandero de cocina. La cuenta del cliente no se imprime con la comanda. Una caja que todavía no anuncia el nuevo flujo conserva la pantalla anterior y su comportamiento de envío.

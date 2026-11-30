@@ -1,4 +1,5 @@
 import { sharedThemeCss } from '@gastronomy/ui/theme';
+import { waiterRedesignCss } from './waiter-redesign-style.ts';
 
 /** Mobile-first companion UI. Resumable access uses an HttpOnly cookie; the
  * browser never writes a PIN or bearer token to localStorage. */
@@ -250,19 +251,21 @@ export const waiterHtml = String.raw`<!doctype html>
       code {
         overflow-wrap: anywhere;
       }
+      ${waiterRedesignCss}
     </style>
   </head>
   <body>
     <header>
-      <div class="row split">
-        <div><div class="brand">Delta Nube</div><h1>Comandas</h1></div>
-        <small id="connection">Sin vincular</small>
+      <div class="topbar">
+        <h1 class="brand-main"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#202b37"/><path fill="white" d="M9 25a6.4 6.4 0 0 1-1.2-12.7 8.4 8.4 0 0 1 16.4 0A6.4 6.4 0 0 1 23 25h-3v-2h2c1 0 1.4-.8 1-1.6l-6-10a1.2 1.2 0 0 0-2 0l-6 10c-.4.8 0 1.6 1 1.6h2v2z"/><path fill="none" stroke="#ff9c19" stroke-width="1.6" stroke-linecap="round" d="M13 16v3m2-3v3m-4-3v3q2 4 4 0m-2 2v5m6 0V16q-2 2-2 5h2"/></svg> Delta Nube</h1>
+        <small id="connection" role="status">Sin vincular</small>
+        <button id="sessionMenuTrigger" type="button" aria-haspopup="dialog" aria-controls="sessionDialog" hidden><span id="welcome">Mozo</span> ▾</button>
       </div>
-      <small id="sessionExpiry" class="muted"></small>
+      <nav id="stageContext" aria-label="Mesa en atención" hidden><button type="button" id="stageBack" class="secondary"></button><strong id="stageTable"></strong><small id="contextHint"></small></nav>
     </header>
     <main>
       <section id="pairing" class="card">
-        <h2>Ingresar como mozo</h2>
+        <div class="stage-heading"><p class="eyebrow">Modo mozo · Acceso</p><h2>Ingresar como mozo</h2></div>
         <p class="muted" id="pairGuide" hidden>Ingresá el PIN que te dieron en caja.</p>
         <div id="qrbox" hidden><div class="muted" id="qrtext"></div></div>
         <form id="pairForm" hidden>
@@ -285,28 +288,28 @@ export const waiterHtml = String.raw`<!doctype html>
         <button id="retrySession" type="button" hidden>Reintentar conexión</button>
       </section>
       <section id="app" hidden>
-        <div class="card">
-          <div class="row split">
-            <div>
-              <h2 id="welcome">Hola</h2>
-            </div>
-            <button id="reconnect" type="button">Actualizar</button>
-          </div>
-          <div id="appMessage" class="status" role="status" tabindex="-1" hidden></div>
+        <div id="appMessage" class="status" role="status" tabindex="-1" hidden></div>
+        <div id="tableChooser" class="card">
+          <div class="stage-heading"><p class="eyebrow">Modo mozo</p><h2 tabindex="-1" id="tablesTitle">Mesas</h2><p class="muted">Elegí la mesa que vas a atender.</p></div>
           <form id="tableLookup" novalidate>
             <label class="muted" for="tableNumber">Número de mesa</label>
             <div class="row">
-              <input id="tableNumber" type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" maxlength="4" placeholder="Ej.: 12" aria-describedby="tableLookupMessage" />
+              <input id="tableNumber" type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" maxlength="4" placeholder="Número de mesa" aria-describedby="tableLookupMessage" />
               <button id="openTableNumber" type="submit">Abrir mesa</button>
             </div>
             <div id="tableLookupMessage" class="status" role="status" aria-live="polite" hidden></div>
           </form>
-          <div class="row split"><label class="muted" for="table">Mesa</label><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda para elegir mesa" aria-expanded="false" aria-controls="help-table">?</button><span class="help-popover" id="help-table" role="tooltip" hidden>Elegí la mesa antes de agregar productos. El pedido se prepara para esa mesa.</span></span></div>
+          <div id="legacyTables"><div class="row split"><label class="muted" for="table">Mesa</label><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda para elegir mesa" aria-expanded="false" aria-controls="help-table">?</button><span class="help-popover" id="help-table" role="tooltip" hidden>Elegí la mesa antes de agregar productos. El pedido se prepara para esa mesa.</span></span></div>
           <select id="table"></select>
+          </div>
           <section id="myTablesSection" aria-labelledby="myTablesTitle" hidden>
-            <h3 id="myTablesTitle">Mis mesas</h3>
+            <h3 id="myTablesTitle">Mis mesas <span class="count" id="myTablesCount"></span></h3>
             <div id="myTables"></div>
           </section>
+          <section id="otherTablesSection" aria-labelledby="otherTablesTitle" hidden><h3 id="otherTablesTitle">Otras mesas <span class="count" id="otherTablesCount"></span></h3><div id="otherTables"></div></section>
+          <p class="muted" id="noTables" hidden>No hay mesas disponibles. Actualizá la lista o consultá en caja.</p>
+          <button id="reconnect" class="secondary" type="button">Actualizar mesas</button>
+          <p id="tablesExpiry" class="muted"></p>
         </div>
         <div id="pendingCard" class="card" role="status" aria-live="polite" tabindex="-1" hidden>
           <h2 id="pendingTitle">Pedido por confirmar</h2>
@@ -318,42 +321,45 @@ export const waiterHtml = String.raw`<!doctype html>
           </div>
         </div>
         <div class="card" id="tableCard" hidden>
-          <h2 id="tableTitle">Detalle de mesa</h2>
+          <div class="stage-heading"><p class="eyebrow">Detalle de mesa</p><h2 id="tableTitle" tabindex="-1">Detalle de mesa</h2></div>
           <p class="muted" id="tableCount" role="status"></p>
           <ul id="tableSummary"></ul>
           <button id="openMenu" type="button">Agregar productos</button>
           <button id="reprint" class="secondary" type="button" hidden>Reimprimir comanda</button>
         </div>
         <div class="card" id="menuCard">
-          <div class="row split"><h2>Menú</h2><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda sobre el menú" aria-expanded="false" aria-controls="help-menu">?</button><span class="help-popover" id="help-menu" role="tooltip" hidden>Buscá por nombre en todo el menú o elegí una categoría. Usá + para sumar el producto al pedido.</span></span></div>
-          <div id="categories" class="categories"></div>
+          <div class="row split"><div class="stage-heading"><p class="eyebrow">Toma de pedido</p><h2 id="catalogTitle" tabindex="-1">Carta</h2></div><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda sobre el menú" aria-expanded="false" aria-controls="help-menu">?</button><span class="help-popover" id="help-menu" role="tooltip" hidden>Buscá por nombre en toda la carta o elegí una categoría. Usá + para sumar el producto al pedido.</span></span></div>
           <div class="row menu-search" id="catalogSearch" role="search" hidden>
-            <input type="search" id="productSearch" aria-label="Buscar productos" placeholder="Buscar productos por nombre" autocomplete="off" />
+            <input type="search" id="productSearch" aria-label="Buscar productos" placeholder="Buscar en toda la carta" autocomplete="off" />
             <button type="button" class="secondary" id="clearSearch" hidden>Limpiar</button>
           </div>
+          <div id="categories" class="categories"></div>
           <div id="products"></div>
           <p id="productRange" class="muted" aria-live="polite"></p>
           <button type="button" class="secondary" id="showMoreProducts" hidden>Mostrar más</button>
           <p id="noResults" class="muted" role="status" hidden>No se encontraron productos.</p>
         </div>
         <div class="card" id="draftCard">
-          <div class="row split">
-            <h2 id="draftTitle">Para enviar</h2>
-            <button id="clearDraft" class="secondary" type="button">
-              Vaciar
-            </button>
-          </div>
+          <div class="stage-heading"><p class="eyebrow">Comanda</p><h2 id="draftTitle" tabindex="-1">Para enviar</h2></div>
+          <div id="draftLegend" class="row split" hidden><strong>Por confirmar</strong><span id="draftUnits" class="count"></span></div>
           <div id="draft"><p class="muted">Elegí los productos del pedido.</p></div>
+          <button id="clearDraft" class="secondary" type="button">Vaciar borrador</button>
+          <details id="reviewHistory" open hidden><summary>Ya confirmado <span id="historyCount"></span></summary><ul id="historyItems"></ul></details>
+          <p id="reviewNotice" class="status warn" role="status" hidden></p>
         </div>
         <div id="printCard" class="card" tabindex="-1" hidden>
           <h2>Último envío</h2>
           <div id="printStatus" class="status" role="status"></div>
         </div>
-        <button id="logout" class="secondary" type="button" style="width: 100%">
-          Desvincular este dispositivo
-        </button>
       </section>
     </main>
+    <dialog id="sessionDialog" aria-labelledby="sessionTitle">
+      <p class="eyebrow">Modo mozo · Sesión</p><h2 id="sessionTitle">Mi sesión</h2><p class="muted" id="sessionExpiry"></p>
+      <button id="sessionRefresh" type="button" class="secondary">Actualizar conexión</button>
+      <details><summary>Ayuda del modo mozo</summary><p>Elegí una mesa, sumá productos desde la carta y revisá el pedido antes de confirmar. Si un envío queda pendiente, consultá su estado sin volver a cargarlo.</p></details>
+      <button id="logout" class="secondary" type="button">Desvincular este dispositivo</button>
+      <button id="closeSession" type="button">Cerrar</button>
+    </dialog>
     <dialog id="itemDialog" aria-labelledby="itemTitle">
       <form id="itemForm">
         <h2 id="itemTitle"></h2>
@@ -377,16 +383,22 @@ export const waiterHtml = String.raw`<!doctype html>
       </form>
     </dialog>
     <dialog id="printDialog" aria-labelledby="scopeTitle">
+      <p class="eyebrow" id="printTableName"></p>
       <h2 id="scopeTitle">¿Qué querés imprimir?</h2>
       <p class="muted" id="scopeHint"></p>
-      <button type="button" id="scopeFull">Comanda completa</button>
-      <button type="button" id="scopeAdded">Sólo lo último agregado</button>
+      <button type="button" class="secondary scope-choice" id="scopeAdded" aria-pressed="false">Solo lo último agregado <small id="addedPrintCount"></small></button>
+      <button type="button" class="secondary scope-choice" id="scopeFull" aria-pressed="false">Comanda completa <small id="fullPrintCount"></small></button>
+      <button type="button" id="scopeSubmit">Confirmar e imprimir</button>
       <button type="button" class="secondary" id="scopeCancel">Cancelar</button>
     </dialog>
     <div id="addedToast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
     <div id="sendBar" class="sticky" hidden>
+      <div id="dockSummary" hidden><strong id="dockTable"></strong><span id="dockCount" aria-live="polite"></span></div>
+      <div id="dockActions">
+      <button id="reviewOrder" type="button" hidden>Revisar pedido <span id="reviewUnits"></span></button>
       <button id="send" type="button">Enviar pedido</button>
-      <button id="confirmOnly" class="secondary" type="button" hidden>Confirmar</button>
+      <button id="confirmOnly" class="secondary" type="button" hidden>Confirmar sin imprimir</button>
+      </div>
     </div>
     <script>
       (() => {
@@ -505,7 +517,7 @@ export const waiterHtml = String.raw`<!doctype html>
           oldShiftNotFoundSessionId = '',
           busy = false,
           checkingPending = false;
-        let tableDetail = null, tableError = '', detailVersion = 0, menuOpen = false, printIntent = null;
+        let tableDetail = null, tableError = '', detailVersion = 0, workView = 'detail', printIntent = null;
         let canDiscoverSession = true;
         function deviceWasReplaced() {
           const current = readDevice();
@@ -521,30 +533,36 @@ export const waiterHtml = String.raw`<!doctype html>
               ...(opts.body ? { 'content-type': 'application/json' } : {}),
               ...(useBearer && token ? { authorization: 'Bearer ' + token } : {}),
             };
-            const res = await fetch(API + path, {
-              ...opts,
-              headers: { ...headers, ...opts.headers },
-              cache: 'no-store',
-              ...(!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-                ? { signal: AbortSignal.timeout(12000) }
-                : {}),
-            });
-            let data = {};
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            if (opts.signal?.aborted) abort();
+            else opts.signal?.addEventListener('abort', abort, { once: true });
+            // Also bound reads on browsers without AbortSignal.timeout. A suspended
+            // TCP connection may never finish, including while reading its body.
+            const timer = setTimeout(abort, 12000);
             try {
-              data = await res.json();
-            } catch {}
-            if (!res.ok)
-              throw Object.assign(new Error(errorText(data.error) || 'Error de conexión'), {
-                status: res.status,
-                code: data.error?.code || data.error,
+              const res = await fetch(API + path, {
+                ...opts, signal: controller.signal,
+                headers: { ...headers, ...opts.headers }, cache: 'no-store',
               });
-            return data;
+              let data = {};
+              try { data = await res.json(); } catch (error) { if (res.ok) throw error; }
+              if (controller.signal.aborted) throw new Error('request_interrupted');
+              if (!res.ok)
+                throw Object.assign(new Error(errorText(data.error) || 'Error de conexión'), {
+                  status: res.status, code: data.error?.code || data.error,
+                });
+              return data;
+            } finally {
+              clearTimeout(timer);
+              opts.signal?.removeEventListener('abort', abort);
+            }
           },
           errorText = (e) =>
             e && typeof e === 'object' ? e.message || e.code || 'Error' : String(e || 'Error'),
-          waitRequest = async (id) => {
+          waitRequest = async (id, signal) => {
             for (let i = 0; i < 120; i++) {
-              const r = await request('/requests/' + encodeURIComponent(id));
+              const r = await request('/requests/' + encodeURIComponent(id), { signal });
               if (r.status === 'completed') {
                 if (r.error) {
                   const e = new Error(errorText(r.error));
@@ -578,46 +596,47 @@ export const waiterHtml = String.raw`<!doctype html>
             }
             throw new Error('request_timeout');
           },
-          rpc = async (method, params = {}, stableId = newRequestId()) => {
+          rpc = async (method, params = {}, stableId = newRequestId(), signal) => {
             const version = accessVersion;
+            const live = () => version === accessVersion && !signal?.aborted;
             const startedWithBearer = Boolean(token);
             const submit = async () => {
               const queued = await request('/rpc', {
-                method: 'POST',
+                method: 'POST', signal,
                 body: JSON.stringify({ requestId: stableId, method, params }),
               });
-              return await waitRequest(queued.requestId);
+              return await waitRequest(queued.requestId, signal);
             };
             try {
               return await submit();
             } catch (error) {
               // A stale in-tab token can take precedence over a still-valid cookie.
               // Retry only the read that validates the restored session.
-              if (version === accessVersion && startedWithBearer && error.status === 401 && error.code === 'unauthorized' &&
-                  await recoverCookieSession(version)) {
+              if (live() && startedWithBearer && error.status === 401 && error.code === 'unauthorized' &&
+                  await recoverCookieSession(version, signal)) {
                 if (method !== 'waiter.getState') {
                   scheduleResume();
                   throw new Error('Estamos recuperando el vínculo. Consultá el estado antes de volver a enviar.');
                 }
                 try { return await submit(); } catch (retryError) { error = retryError; }
               }
-              if (version === accessVersion && accessEnded(error)) {
+              if (live() && accessEnded(error)) {
                 endAccess('Tu acceso venció o fue revocado. Escaneá un QR nuevo en caja para continuar.');
               }
               throw error;
             }
           };
         function accessEnded(error) {
-          return ['unauthorized', 'session_revoked'].includes(error.code);
+          return (error.status === undefined || error.status === 401) && ['unauthorized', 'session_revoked'].includes(error.code);
         }
-        async function recoverCookieSession(version) {
+        async function recoverCookieSession(version, signal) {
           let scope;
-          try { scope = await request('/session', {}, false); }
+          try { scope = await request('/session', { signal }, false); }
           catch (error) {
-            if (accessEnded(error) || error.status === 404) return false;
+            if (accessEnded(error)) return false;
             throw error;
           }
-          if (version !== accessVersion) return false;
+          if (version !== accessVersion || signal?.aborted) return false;
           if (typeof scope.tenantId !== 'string' || !scope.tenantId || typeof scope.terminalId !== 'string' || !scope.terminalId)
             throw new Error('No se pudo comprobar el vínculo con caja.');
           if ((tenantId && scope.tenantId !== tenantId) || (terminalId && scope.terminalId !== terminalId) ||
@@ -644,6 +663,7 @@ export const waiterHtml = String.raw`<!doctype html>
           setAppVisible(false); el('sendBar').hidden = true; el('pairing').hidden = false;
           el('retrySession').hidden = true; el('pairForm').hidden = true; el('pairGuide').hidden = true;
           el('connection').textContent = 'Sin vincular';
+          delete el('connection').dataset.state;
           el('sessionExpiry').textContent = '';
           setMsg('pairMessage',message,'warn');
         }
@@ -750,7 +770,7 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         el('showMoreProducts').onclick = () => { menuLimit += 100; updateMenu(); };
         function updateMenu() {
-          if (state) renderMenu(busy || !!pending());
+          if (state) renderMenu(busy || !!pending() || (!!state.waiterTableWorkflow && !tableDetail));
         }
         el('productSearch').oninput = updateMenu;
         el('clearSearch').onclick = () => {
@@ -779,6 +799,7 @@ export const waiterHtml = String.raw`<!doctype html>
           });
           Array.from(cs.children).forEach((button, index) => {
             button.className = !query && String(cats[index]?.id ?? cats[index]) === selectedCategory ? 'active' : '';
+            button.setAttribute('aria-pressed', String(button.className === 'active'));
           });
           const ps = el('products');
           filteredMenu = getFilteredMenu(query, selectedCategory, menuLimit);
@@ -837,10 +858,13 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         function setAppVisible(visible) {
           el('app').hidden = !visible;
+          el('sessionMenuTrigger').hidden = !visible;
           el('catalogSearch').hidden = !visible;
           if (!visible) {
             el('addedToast').hidden = true;
-            tableDetail = null; detailVersion++; menuOpen = false;
+            tableDetail = null; detailVersion++; workView = 'detail';
+            el('stageContext').hidden = true;
+            if (el('sessionDialog').open) el('sessionDialog').close();
             if (el('printDialog').open) el('printDialog').close();
             if (el('itemDialog').open) el('itemDialog').close();
           }
@@ -863,21 +887,83 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           render();
         }
-        function renderTableDetail(locked) {
-          const enabled = state.waiterTableWorkflow === true;
-          el('tableCard').hidden = !enabled || !draft.tableId;
-          const catalog = !enabled || (tableDetail && menuOpen);
-          el('menuCard').hidden = !catalog;
-          el('catalogSearch').hidden = !catalog;
-          el('draftCard').hidden = enabled && !catalog && !draft.lines.length;
-          el('draftTitle').textContent = enabled ? 'Para confirmar' : 'Para enviar';
-          if (!enabled || !draft.tableId) return;
-          el('tableTitle').textContent = el('table').selectedOptions[0]?.textContent || 'Detalle de mesa';
+        function activeStage() {
+          if (!state.waiterTableWorkflow) return 'legacy';
+          if (pending()) return 'status';
+          if (!draft.tableId) return 'tables';
+          // A restored or unavailable table must never trap an unsent draft.
+          if (draft.lines.length && (tableError || workView !== 'catalog' ||
+              !(state.tables || []).some(t => String(t.id) === draft.tableId))) return 'review';
+          return workView === 'catalog' ? 'catalog' : 'detail';
+        }
+        function stageFocus(id) {
+          window.scrollTo({ top: 0, behavior: 'instant' });
+          el(id).focus({ preventScroll: true });
+        }
+        function renderTableTiles(container, tables, locked, modern) {
+          renderIfChanged(container, JSON.stringify([modern, tables.map(t => [t.id,t.number,t.name,t.label,t.openOrderId])]), () => {
+            container.replaceChildren(...tables.map(t => {
+              const name = t.name || t.label || 'Mesa ' + (t.number ?? t.id);
+              const b = document.createElement('button');
+              b.type = 'button'; b.setAttribute('aria-label', name);
+              if (!modern) { b.className = 'secondary'; b.textContent = name; }
+              else {
+                b.className = 'table-tile';
+                const number = document.createElement('span'), copy = document.createElement('span');
+                const title = document.createElement('strong'), sub = document.createElement('small');
+                number.className = 'table-number'; number.textContent = t.number == null ? '·' : String(t.number).padStart(2,'0');
+                copy.className = 'table-copy';
+                const status = t.openOrderId ? 'Pedido abierto' : 'Sin pedido';
+                if (t.number != null && name === 'Mesa ' + t.number) title.textContent = status;
+                else { title.textContent = name; sub.textContent = status; }
+                copy.append(title, sub); b.append(number, copy); b.title = name + ' · ' + status;
+              }
+              b.onclick = () => { if (!el('table').disabled) { el('table').value = String(t.id); el('table').onchange(); } };
+              return b;
+            }));
+          });
+          for (const b of container.children) b.disabled = locked;
+        }
+        function renderTableDetail(locked, stage, quantity) {
+          const modern = stage !== 'legacy';
+          const tableName = el('table').selectedOptions[0]?.textContent || 'Mesa';
+          el('app').dataset.stage = stage;
+          el('sendBar').dataset.stage = stage;
+          el('tableChooser').hidden = modern && stage !== 'tables';
+          el('legacyTables').hidden = modern;
+          el('tableCard').hidden = stage !== 'detail';
+          el('menuCard').hidden = el('catalogSearch').hidden = modern && stage !== 'catalog';
+          el('draftCard').hidden = modern && stage !== 'review';
+          el('draftTitle').textContent = modern ? 'Revisar pedido' : 'Para enviar';
+          el('draftLegend').hidden = !modern;
+          const units = quantity + (quantity === 1 ? ' unidad' : ' unidades');
+          el('draftUnits').textContent = units;
+          const record = stage === 'status' ? pending() : null;
+          const pendingTable = record && state.tables?.find(t => String(t.id) === String(record.tableId));
+          const contextName = record ? (pendingTable?.name || pendingTable?.label || (pendingTable?.number != null ? 'Mesa ' + pendingTable.number : 'Pedido pendiente')) : tableName;
+          el('stageTable').textContent = contextName;
+          el('stageContext').hidden = !modern || stage === 'tables';
+          el('stageBack').hidden = stage === 'status' || (stage === 'catalog' && !!quantity);
+          el('stageBack').disabled = locked || (stage === 'review' && !tableDetail && !tableError);
+          el('stageBack').textContent = stage === 'review' ? (tableError ? 'Actualizar mesa' : '‹ Volver a la carta') : stage === 'catalog' ? '‹ Detalle de mesa' : '‹ Mesas';
+          el('contextHint').hidden = !el('stageBack').hidden;
+          el('contextHint').textContent = stage === 'status' ? 'Seguimiento' : 'Mesa del borrador';
+          el('dockTable').textContent = (stage === 'catalog' ? 'Borrador · ' : '') + contextName;
+          el('dockCount').textContent = stage === 'catalog' ? 'Sin confirmar' : units + (quantity === 1 ? ' nueva' : ' nuevas');
+          el('reviewUnits').textContent = String(quantity);
+          const notice = !tableDetail ? (tableError || 'Consultando mesa…') :
+            (tableDetail.orderId || null) !== draft.expectedOrderId ? 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.' :
+            !tableDetail.canPrint ? 'Sin comandero disponible. Podés confirmar el pedido sin imprimir.' : '';
+          el('reviewNotice').hidden = !notice || stage !== 'review';
+          el('reviewNotice').textContent = notice;
+          el('reviewHistory').hidden = stage !== 'review' || !tableDetail;
+          if (!modern || !draft.tableId) return;
+          el('tableTitle').textContent = tableName;
           const rows = tableDetail?.items || [];
           const total = rows.reduce((n, item) => n + item.quantity, 0);
           el('tableCount').textContent = tableDetail
             ? (total ? total + (total === 1 ? ' unidad confirmada' : ' unidades confirmadas') : 'Mesa sin productos confirmados.') +
-              (tableDetail.canPrint ? '' : ' Sin comandero disponible: podés usar Confirmar.')
+              (tableDetail.canPrint ? '' : ' Sin comandero disponible: podés confirmar sin imprimir.')
             : tableError || 'Consultando mesa…';
           renderIfChanged(el('tableSummary'), JSON.stringify(rows), () => {
             el('tableSummary').replaceChildren(...rows.map((item) => {
@@ -885,11 +971,13 @@ export const waiterHtml = String.raw`<!doctype html>
               li.textContent = item.quantity + ' × ' + item.name + (item.note ? ' · ' + item.note : '');
               return li;
             }));
+            el('historyItems').replaceChildren(...Array.from(el('tableSummary').children, li => li.cloneNode(true)));
+            el('historyCount').textContent = ' · ' + total + (total === 1 ? ' unidad' : ' unidades');
           });
           el('openMenu').disabled = !tableDetail || locked;
           el('reprint').hidden = !tableDetail?.canReprint;
           el('reprint').textContent = tableDetail?.hasPrinted === false ? 'Imprimir comanda' : 'Reimprimir comanda';
-          el('reprint').disabled = locked || !tableDetail?.canPrint;
+          el('reprint').disabled = locked || !tableDetail?.canPrint || !navigator.onLine;
         }
         function render() {
           if (!state) return;
@@ -901,7 +989,9 @@ export const waiterHtml = String.raw`<!doctype html>
             : state.expiresAt
               ? 'Sesión hasta ' + new Date(state.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
               : '';
-          el('welcome').textContent = 'Hola, ' + (state.waiter?.name || 'mozo/a');
+          el('tablesExpiry').textContent = el('sessionExpiry').textContent;
+          el('welcome').textContent = state.waiter?.name || 'Mozo/a';
+          el('sessionTitle').textContent = state.waiter?.name || 'Mi sesión';
           const locked = busy || !!pending(),
             ts = state.tables || [];
           const sel = el('table');
@@ -956,19 +1046,17 @@ export const waiterHtml = String.raw`<!doctype html>
           syncTableNumber();
           const mine = ts.filter(t => t.servedByMe && t.openOrderId);
           el('myTablesSection').hidden = !mine.length;
-          const list = el('myTables');
-          renderIfChanged(list, JSON.stringify(mine.map(t => [t.id,t.name,t.number])), () => {
-            list.replaceChildren(...mine.map(t => {
-              const b = document.createElement('button');
-              b.type = 'button'; b.className = 'secondary';
-              b.textContent = t.name || 'Mesa ' + (t.number ?? t.id);
-              b.onclick = () => { if (!sel.disabled) { sel.value = String(t.id); sel.onchange(); } };
-              return b;
-            }));
-          });
-          for (const button of list.children) button.disabled = sel.disabled;
-          renderTableDetail(locked);
-          renderMenu(locked);
+          const stage = activeStage(), modernMode = stage !== 'legacy';
+          const quantity = draft.lines.reduce((n, item) => n + item.quantity, 0);
+          const others = ts.filter(t => !(t.servedByMe && t.openOrderId));
+          renderTableTiles(el('myTables'), mine, sel.disabled, modernMode);
+          renderTableTiles(el('otherTables'), modernMode ? others : [], sel.disabled, modernMode);
+          el('myTablesCount').textContent = String(mine.length);
+          el('otherTablesCount').textContent = String(others.length);
+          el('otherTablesSection').hidden = !modernMode || !others.length;
+          el('noTables').hidden = !!ts.length;
+          renderTableDetail(locked, stage, quantity);
+          renderMenu(locked || (modernMode && !tableDetail));
           const box = el('draft');
           box.replaceChildren();
           if (!draft.lines.length) {
@@ -985,20 +1073,38 @@ export const waiterHtml = String.raw`<!doctype html>
             head.className = 'row split';
             const name = document.createElement('strong');
             const lineName = displayLineName(line, p);
-            name.textContent = lineName + ' × ' + line.quantity;
+            name.textContent = modernMode ? lineName : lineName + ' × ' + line.quantity;
             const step = document.createElement('div');
             step.className = 'stepper';
             const minus = document.createElement('button');
             minus.textContent = '−';
+            minus.setAttribute('aria-label', 'Quitar una unidad de ' + lineName);
             minus.disabled = locked;
             minus.onclick = () => changeQuantity(line, -1);
             const plus = document.createElement('button');
             plus.textContent = '+';
+            plus.setAttribute('aria-label', 'Sumar una unidad de ' + lineName);
             plus.disabled = locked;
             plus.onclick = () => changeQuantity(line, 1);
-            step.append(minus, plus);
+            step.append(minus);
+            if (modernMode) {
+              const count = document.createElement('output');
+              count.setAttribute('aria-label', 'Cantidad de ' + lineName);
+              count.textContent = '× ' + line.quantity;
+              step.append(count);
+            }
+            step.append(plus);
             head.append(name, step);
             row.append(head);
+            if (modernMode) {
+              const noteButton = document.createElement('button');
+              noteButton.type = 'button'; noteButton.className = 'secondary edit-line-note';
+              noteButton.textContent = line.note?.trim() || 'Agregar nota';
+              noteButton.setAttribute('aria-label', 'Editar nota de ' + lineName + (line.note ? ': ' + line.note : ''));
+              noteButton.disabled = locked || !p;
+              noteButton.onclick = () => openItem(p, line, false, true);
+              row.append(noteButton); box.append(row); continue;
+            }
             const note = document.createElement('textarea');
             note.maxLength = 300;
             note.placeholder = 'Nota para cocina (opcional)';
@@ -1018,21 +1124,29 @@ export const waiterHtml = String.raw`<!doctype html>
           el('clearDraft').disabled = locked;
           const action = primaryAction(!!pending(), busy, draft.lines.length > 0, checkingPending);
           el('send').disabled = action.disabled;
+          el('send').hidden = false;
           el('send').textContent = action.label;
           el('checkPending').disabled = checkingPending;
           el('send').onclick = pending() ? () => checkPending(true) : () => sendBatch();
           const modern = state.waiterTableWorkflow && !pending();
           el('confirmOnly').hidden = !modern;
+          el('reviewOrder').hidden = stage !== 'catalog' || !quantity;
+          el('reviewOrder').disabled = locked;
+          el('dockSummary').hidden = !modern || !quantity;
           if (modern) {
-            el('sendBar').hidden = !draft.lines.length;
+            el('sendBar').hidden = !quantity || (stage !== 'review' && stage !== 'catalog');
             const changed = !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId;
-            el('send').textContent = busy ? 'Procesando…' : 'Confirmar e imprimir';
-            el('send').disabled = action.disabled || changed || !tableDetail?.canPrint;
-            el('confirmOnly').disabled = action.disabled || changed;
+            el('send').hidden = stage !== 'review' || !tableDetail?.canPrint;
+            el('confirmOnly').hidden = stage !== 'review';
+            el('send').textContent = busy ? 'Procesando…' : 'Elegir qué imprimir';
+            el('send').disabled = action.disabled || changed || !tableDetail?.canPrint || !navigator.onLine;
+            el('confirmOnly').disabled = action.disabled || changed || !navigator.onLine;
             el('send').onclick = () => askPrint('confirm');
             if (changed && tableDetail && draft.lines.length)
               setMsg('appMessage', 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.', 'warn');
           }
+          // Recovery actions belong to the status card, not to a second send button.
+          if (stage === 'status') el('sendBar').hidden = true;
         }
         const productId = (p) => String(p.id ?? p.productId);
         let editingProductId = '', noteTarget = null;
@@ -1092,7 +1206,7 @@ export const waiterHtml = String.raw`<!doctype html>
           noteTarget = existingLine && { lineId: existingLine.lineId, note: existingLine.note || '' };
           const others = otherHalfProducts();
           if (startHalf && !others.length) return;
-          el('itemTitle').textContent = product.name || product.label;
+          el('itemTitle').textContent = existingLine ? displayLineName(existingLine, product) : product.name || product.label;
           el('halfOptions').hidden = noteMode || !!noteTarget || !others.length;
           el('secondChoice').hidden = !startHalf;
           const select = el('secondProduct');
@@ -1200,8 +1314,11 @@ export const waiterHtml = String.raw`<!doctype html>
           line.quantity = Math.max(0, Math.min(99, line.quantity + delta));
           if (line.quantity === previous) return;
           if (line.quantity <= 0) draft.lines = draft.lines.filter((x) => x !== line);
+          const emptyReview = !draft.lines.length && workView === 'review' && state?.waiterTableWorkflow;
+          if (emptyReview) workView = tableDetail ? 'catalog' : 'detail';
           saveDraft();
           render();
+          if (emptyReview) stageFocus(tableDetail ? 'catalogTitle' : 'tableTitle');
           if (delta > 0) showAddedToast(line);
         }
         function pending() {
@@ -1232,10 +1349,14 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         // Negotiate on the existing RPC: an older desktop ignores menuProtocol
         // and still returns a complete menu. Never install a partial catalog.
-        async function readSessionWithMenu(live) {
+        async function readSessionWithMenu(live, signal) {
           for (let attempt = 0; attempt < 2 && live(); attempt++) {
-            const next = await rpc('waiter.getState', {menuProtocol: 2});
+            const next = await rpc('waiter.getState', {menuProtocol: 2}, undefined, signal);
             if (!live()) return null;
+            // Missing fields are not evidence of a different waiter or shift.
+            if (typeof next?.waiter?.id !== 'string' || !next.waiter.id ||
+                typeof next.cashSessionId !== 'string' || !next.cashSessionId)
+              throw new Error('Caja no pudo comprobar el turno.');
             if (device?.waiterId && device.waiterId !== next.waiter?.id) { replaceTab(); return null; }
             if (device?.cashSessionId && device.cashSessionId !== next.cashSessionId) {
               endAccess('Cambió el turno de caja. Escaneá un QR nuevo para ingresar.'); return null;
@@ -1255,7 +1376,7 @@ export const waiterHtml = String.raw`<!doctype html>
             if (menu.products.length === menu.productCount) return next;
             const loaded = [];
             while (live()) {
-              const chunk = await rpc('waiter.getMenuPage', {version: menu.version, offset: loaded.length});
+              const chunk = await rpc('waiter.getMenuPage', {version: menu.version, offset: loaded.length}, undefined, signal);
               if (!live()) return null;
               if (chunk.version !== menu.version) break; // Restart from fresh session metadata, once.
               if (!Array.isArray(chunk.products) || !chunk.products.length || chunk.products.length > 1000 ||
@@ -1271,12 +1392,11 @@ export const waiterHtml = String.raw`<!doctype html>
           if (live()) throw new Error('El menú cambió mientras se cargaba.');
           return null;
         }
-        let refreshSequence = 0;
-        async function refresh() {
-          const version = accessVersion, sequence = ++refreshSequence;
-          const live = () => sequence === refreshSequence && version === accessVersion && !tabReplaced;
+        async function refresh(signal) {
+          const version = accessVersion;
+          const live = () => !signal.aborted && version === accessVersion && !tabReplaced;
           try {
-            const nextState = await readSessionWithMenu(live);
+            const nextState = await readSessionWithMenu(live, signal);
             if (!nextState || !live()) return;
             state = nextState;
             const nextDevice = {...device, tenantId, terminalId, waiterId: state.waiter?.id, cashSessionId: state.cashSessionId,
@@ -1315,8 +1435,9 @@ export const waiterHtml = String.raw`<!doctype html>
             WATCH_KEY = 'waiter:watch:v1:' + scope;
             draft = loadDraft();
             tableDetail = null; detailVersion++;
-            if (draft.lines.length) menuOpen = true;
+            if (draft.lines.length && workView === 'detail') workView = 'review';
             el('connection').textContent = 'En línea';
+            el('connection').dataset.state = 'online';
             el('appMessage').hidden = true;
             render();
             if (state.waiterTableWorkflow && draft.tableId) void loadTable();
@@ -1326,6 +1447,7 @@ export const waiterHtml = String.raw`<!doctype html>
           } catch (e) {
             if (!live()) return;
             el('connection').textContent = 'Desconectado';
+            el('connection').dataset.state = 'offline';
             setMsg('appMessage', 'Sin conexión con caja. Tu pedido sigue guardado; tocá «Actualizar» para comprobarlo.', 'warn');
             if (!challengeId && (token || device)) {
               if (!state) {
@@ -1365,8 +1487,10 @@ export const waiterHtml = String.raw`<!doctype html>
             safeSet(sessionStorage, TOKEN_KEY, token);
             challengeId = ''; pairReceipt = '';
             el('pairForm').hidden = true; el('pairGuide').hidden = true;
-            setMsg('pairMessage', 'PIN aceptado. Cargando tus mesas…');
-            await refresh();
+            // The PIN has been accepted. From now on this is a normal, resumable
+            // session read, even if the phone sleeps before the tables arrive.
+            pairPending = false;
+            await resume({ paired: true });
           } catch (err) {
             if (err.finished || err.code === 'pairing_expired' || err.status === 404 || err.status === 401) {
               challengeId = ''; pairReceipt = ''; el('pin').value = '';
@@ -1404,7 +1528,7 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           const matches = (state.tables || []).filter(t => t.number != null && Number(t.number) === Number(value));
           if (matches.length !== 1) {
-            setMsg('tableLookupMessage', matches.length ? 'Hay más de una mesa con ese número. Elegila de la lista.'
+            setMsg('tableLookupMessage', matches.length ? 'Hay más de una mesa con ese número. Elegila por su nombre en la lista.'
               : 'No existe la mesa ' + Number(value) + '. Revisá el número o actualizá las mesas.', 'warn'); return;
           }
           el('table').value = String(matches[0].id);
@@ -1421,36 +1545,71 @@ export const waiterHtml = String.raw`<!doctype html>
           delete el('tableNumber').dataset.tableId;
           syncTableNumber();
           if (state.waiterTableWorkflow) {
-            menuOpen = false;
+            workView = 'detail';
             el('productSearch').value = '';
             el('printCard').hidden = true;
             void loadTable();
+            stageFocus(draft.tableId ? 'tableTitle' : 'tablesTitle');
           }
         };
         el('openMenu').onclick = () => {
-          menuOpen = true; render();
+          if (!tableDetail || busy || pending()) return;
+          workView = 'catalog'; render();
+          window.scrollTo({ top: 0, behavior: 'instant' });
           el('productSearch').focus({ preventScroll: true });
-          el('menuCard').scrollIntoView({ block: 'start', behavior: 'instant' });
+        };
+        el('reviewOrder').onclick = () => {
+          if (busy || pending() || !draft.lines.length) return;
+          workView = 'review'; render(); el('addedToast').hidden = true; stageFocus('draftTitle');
+        };
+        el('stageBack').onclick = () => {
+          if (busy || pending()) return;
+          const stage = activeStage();
+          if (stage === 'review') {
+            if (!tableDetail || tableError) { void loadTable(); return; }
+            workView = 'catalog'; render(); stageFocus('catalogTitle');
+          } else if (stage === 'catalog' && !draft.lines.length) {
+            workView = 'detail'; render(); stageFocus('tableTitle');
+          } else if (stage === 'detail' && !draft.lines.length) {
+            el('table').value = ''; el('table').onchange();
+          }
         };
         el('confirmOnly').onclick = () => sendBatch('NONE');
         el('reprint').onclick = () => askPrint('copy');
         function askPrint(kind) {
-          if (!tableDetail?.canPrint || pending() || busy) return;
-          printIntent = { kind, tableId: draft.tableId, orderId: tableDetail.orderId };
+          if (!tableDetail?.canPrint || pending() || busy || !navigator.onLine) return;
+          const canPrintAdded = kind !== 'copy' || tableDetail.canPrintLast !== false;
+          printIntent = { kind, tableId: draft.tableId, orderId: tableDetail.orderId, scope: canPrintAdded ? 'ADDED' : 'FULL' };
+          el('printTableName').textContent = 'Impresión · ' + el('stageTable').textContent;
           el('scopeHint').textContent = kind === 'copy'
             ? 'Esta impresión usa los productos ya confirmados. No agrega productos a la mesa.'
             : 'El pedido se confirma una sola vez. Elegí qué recibe cocina.';
-          el('scopeAdded').disabled = kind === 'copy' && tableDetail.canPrintLast === false;
+          el('scopeAdded').disabled = !canPrintAdded;
+          const added = draft.lines.reduce((n, l) => n + l.quantity, 0);
+          const confirmed = tableDetail.items.reduce((n, item) => n + item.quantity, 0);
+          const units = n => n + (n === 1 ? ' unidad' : ' unidades');
+          el('addedPrintCount').textContent = kind === 'copy' ? 'Última tanda confirmada' : units(added) + ' del borrador';
+          el('fullPrintCount').textContent = units(confirmed + (kind === 'copy' ? 0 : added)) + ' en total';
+          el('scopeSubmit').textContent = kind === 'copy' ? 'Imprimir comanda' : 'Confirmar e imprimir';
+          selectScope(printIntent.scope);
           el('printDialog').showModal();
         }
+        function selectScope(scope) {
+          if (!printIntent || (scope === 'ADDED' && el('scopeAdded').disabled)) return;
+          printIntent.scope = scope;
+          el('scopeAdded').setAttribute('aria-pressed', String(scope === 'ADDED'));
+          el('scopeFull').setAttribute('aria-pressed', String(scope === 'FULL'));
+        }
+        el('printDialog').onclose = () => { if (!el('printDialog').open) printIntent = null; };
         el('scopeCancel').onclick = () => el('printDialog').close();
-        el('scopeFull').onclick = () => chooseScope('FULL');
-        el('scopeAdded').onclick = () => chooseScope('ADDED');
+        el('scopeFull').onclick = () => selectScope('FULL');
+        el('scopeAdded').onclick = () => selectScope('ADDED');
+        el('scopeSubmit').onclick = () => { if (printIntent) void chooseScope(printIntent.scope); };
         async function chooseScope(scope) {
           const intent = printIntent;
           printIntent = null;
           el('printDialog').close();
-          if (!intent || busy || pending() || !tableDetail || draft.tableId !== intent.tableId || tableDetail.orderId !== intent.orderId) return;
+          if (!intent || busy || pending() || !navigator.onLine || !tableDetail?.canPrint || draft.tableId !== intent.tableId || tableDetail.orderId !== intent.orderId) return;
           if (intent.kind === 'confirm') return sendBatch(scope);
           const key = DRAFT_KEY + ':copy:' + intent.orderId + ':' + scope;
           const requestId = safeGet(sessionStorage, key) || newRequestId();
@@ -1473,14 +1632,19 @@ export const waiterHtml = String.raw`<!doctype html>
           if (busy || pending()) return;
           if (!draft.lines.length || confirm('¿Quitar los productos que todavía no enviaste?')) {
             draft = { tableId: draft.tableId, expectedOrderId: draft.expectedOrderId, lines: [] };
+            workView = tableDetail ? 'catalog' : 'detail';
             saveDraft();
             render();
+            if (state?.waiterTableWorkflow) stageFocus(activeStage() === 'catalog' ? 'catalogTitle' : activeStage() === 'tables' ? 'tablesTitle' : 'tableTitle');
           }
         };
         el('reconnect').onclick = resume;
+        el('sessionMenuTrigger').onclick = () => el('sessionDialog').showModal();
+        el('closeSession').onclick = () => el('sessionDialog').close();
+        el('sessionRefresh').onclick = () => { el('sessionDialog').close(); void resume(); };
         async function sendBatch(printMode) {
           if (!state || busy || pending() || !draft.lines.length) return;
-          if (state.waiterTableWorkflow && (!tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId ||
+          if (state.waiterTableWorkflow && (!navigator.onLine || !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId ||
               !['NONE','FULL','ADDED'].includes(printMode) || (printMode !== 'NONE' && !tableDetail.canPrint))) return;
           if (
             draft.lines.some(
@@ -1588,7 +1752,7 @@ export const waiterHtml = String.raw`<!doctype html>
             schedulePrintCheck();
           }
           if (sameCashSession && state?.waiterTableWorkflow) {
-            menuOpen = false;
+            workView = draft.lines.length ? 'review' : 'detail';
             void loadTable();
           } else render();
         }
@@ -1783,6 +1947,8 @@ export const waiterHtml = String.raw`<!doctype html>
           }
         };
         el('logout').onclick = async () => {
+          if (!confirm('¿Desvincular este dispositivo? Necesitarás un nuevo QR para ingresar.')) return;
+          el('sessionDialog').close();
           try {
             await rpc('waiter.revoke');
           } catch (e) {
@@ -1793,7 +1959,13 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           endAccess('Dispositivo desvinculado. Escaneá un QR nuevo para volver a ingresar.');
         };
-        let resuming = false, resumeTimer = null, resumeDelay = 3000;
+        let resumeRead = null, resumeTimer = null, resumeDelay = 3000;
+        function suspendSessionRead() {
+          clearTimeout(resumeTimer);
+          // Never abort or replay a pairing, order, print or revoke on wake.
+          resumeRead?.abort();
+          resumeRead = null;
+        }
         function scheduleResume() {
           clearTimeout(resumeTimer);
           if (!document.hidden) {
@@ -1801,25 +1973,26 @@ export const waiterHtml = String.raw`<!doctype html>
             resumeDelay = Math.min(30000, resumeDelay * 2);
           }
         }
-        async function resume() {
-          if (resuming || pairPending || tabReplaced || challengeId || !(token || device || canDiscoverSession)) return;
+        async function resume({ paired = false } = {}) {
+          if (resumeRead || pairPending || tabReplaced || challengeId || !(token || device || canDiscoverSession)) return;
           clearTimeout(resumeTimer);
-          resuming = true;
+          const read = new AbortController();
+          resumeRead = read;
           if (!state) {
             el('pairForm').hidden = true; el('pairGuide').hidden = true;
             el('retrySession').hidden = true;
-            setMsg('pairMessage','Reconectando con caja…');
+            setMsg('pairMessage', paired ? 'PIN aceptado. Cargando tus mesas…' : 'Reconectando con caja…');
           }
           try {
             if (!token && !device) {
               const version = accessVersion;
               try {
-                if (!await recoverCookieSession(version)) {
-                  if (version === accessVersion) endAccess('Escaneá un QR nuevo en caja para ingresar.', false);
+                if (!await recoverCookieSession(version, read.signal)) {
+                  if (!read.signal.aborted && version === accessVersion) endAccess('Escaneá un QR nuevo en caja para ingresar.', false);
                   return;
                 }
               } catch {
-                if (version === accessVersion) {
+                if (!read.signal.aborted && version === accessVersion) {
                   el('retrySession').hidden = false;
                   setMsg('pairMessage', 'No pudimos comprobar el acceso. Reintentá la conexión con caja.', 'warn');
                   scheduleResume();
@@ -1827,13 +2000,24 @@ export const waiterHtml = String.raw`<!doctype html>
                 return;
               }
             }
-            await refresh();
-          } finally { resuming = false; }
+            await refresh(read.signal);
+          } finally { if (resumeRead === read) resumeRead = null; }
         }
         el('retrySession').onclick = resume;
+        window.addEventListener('offline', () => {
+          suspendSessionRead();
+          if (!state) return;
+          if (el('printDialog').open) el('printDialog').close();
+          el('connection').textContent = 'Sin conexión';
+          el('connection').dataset.state = 'offline';
+          setMsg('appMessage', pending() ? 'Sin conexión. Consultá el estado cuando vuelva la conexión; no repitas el envío.' :
+            'Sin conexión. Conservá el borrador y esperá a recuperar la conexión para confirmar.', 'warn');
+          render();
+        });
         window.addEventListener('online', resume);
+        window.addEventListener('pagehide', suspendSessionRead);
         window.addEventListener('pageshow', e => { if (e.persisted) void resume(); });
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) void resume(); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) suspendSessionRead(); else void resume(); });
         async function start() {
           if (challengeId) {
             // Invitations are per waiter, not per terminal. Remember only a digest

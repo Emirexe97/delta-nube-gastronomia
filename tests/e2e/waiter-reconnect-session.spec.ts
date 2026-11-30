@@ -1,114 +1,5 @@
-import { test, expect, type Page, type BrowserContext } from "@playwright/test";
-import { createServer } from "node:http";
-
-type Rpc = { method: string; params?: Record<string, unknown> };
-
-async function fixture(context: BrowserContext, state: Record<string, any>) {
-  const { waiterHtml } = await import("../../apps/orders-service/dist/waiter-page.js");
-  const calls: Rpc[] = [];
-  const pairSubmits: Array<{ tenantId: string; terminalId: string; challengeId: string; pin: string }> = [];
-  let pairMode: "success" | "invalid" = "success";
-  const authEvidence: string[] = [];
-  const authModes: Array<"normal" | "offline-once" | "unauthorized" | "closed" | "infra-unauthorized-once" | "stale-bearer"> = ["normal"];
-  let offlineConsumed = false;
-  let infraUnauthorizedConsumed = false;
-  const sessionCalls: string[] = [];
-  const tableDetail = { tableId: "table-owned", orderId: "order-1", items: [], canPrint: true, canReprint: false };
-  const server = createServer((req, res) => {
-    if (req.url === "/waiter") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(waiterHtml); return;
-    }
-    res.writeHead(404); res.end("Not found");
-  });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Missing test server");
-  const origin = `http://127.0.0.1:${address.port}`;
-  await context.route("**/v1/waiter/**", async route => {
-    const request = route.request(), url = new URL(request.url());
-    const headers = request.headers();
-    if (url.pathname === "/v1/waiter/pair" && request.method() === "POST") {
-      pairSubmits.push(request.postDataJSON());
-      await route.fulfill({ status: 202, json: { requestId: `pair-${pairSubmits.length}` } });
-      return;
-    }
-    if (url.pathname === "/v1/waiter/session" && request.method() === "GET") {
-      const hasCookie = headers.cookie?.includes("waiter_session=");
-      if (!hasCookie) {
-        await route.fulfill({ status: 401, json: { error: "unauthorized" } });
-        return;
-      }
-      sessionCalls.push(headers.authorization?.startsWith("Bearer ") ? "bearer" : "cookie");
-      await route.fulfill({
-        status: 200,
-        json: { tenantId: "test-tenant", terminalId: "test-terminal", cashSessionId: state.cashSessionId },
-      });
-      return;
-    }
-    if (url.pathname.startsWith("/v1/waiter/pair/") && request.method() === "GET") {
-      if (pairMode === "invalid") {
-        await route.fulfill({ json: { status: "failed", error: { code: "invalid_pin", message: "El PIN del mozo es incorrecto." } } });
-      } else {
-        await route.fulfill({ json: { status: "completed", result: { sessionToken: "test-token" } }, headers: { "set-cookie": `waiter_session=${"A".repeat(48)}; Path=/v1/waiter; HttpOnly; SameSite=Strict` } });
-      }
-      return;
-    }
-    const authenticated = Boolean(headers.authorization?.startsWith("Bearer ") || headers.cookie?.includes("waiter_session="));
-    if (!authenticated) {
-      await route.fulfill({ status: 401, json: { error: "unauthorized" } });
-      return;
-    }
-    authEvidence.push(headers.authorization?.startsWith("Bearer ") ? "bearer" : "cookie");
-    if (url.pathname === "/v1/waiter/rpc" && request.method() === "POST") {
-      const call = request.postDataJSON() as Rpc;
-      calls.push(call);
-      const mode = authModes.at(-1);
-      if (mode === "stale-bearer" && headers.authorization?.startsWith("Bearer ")) {
-        await route.fulfill({ status: 401, json: { error: "unauthorized" } });
-        return;
-      }
-      if (mode === "offline-once" && call.method === "waiter.getState" && !offlineConsumed) {
-        offlineConsumed = true;
-        await route.fulfill({ status: 503, json: { error: "offline" } });
-        return;
-      }
-      if (mode === "infra-unauthorized-once" && call.method === "waiter.getState" && !infraUnauthorizedConsumed) {
-        infraUnauthorizedConsumed = true;
-        await route.fulfill({ status: 401, body: "upstream unavailable", headers: { "content-type": "text/plain" } });
-        return;
-      }
-      if (mode === "unauthorized" && call.method === "waiter.getState") {
-        await route.fulfill({ status: 401, json: { error: "unauthorized" } });
-        return;
-      }
-      await route.fulfill({ status: 200, json: { requestId: `r${calls.length}` } });
-      return;
-    }
-    if (url.pathname.startsWith("/v1/waiter/requests/") && request.method() === "GET") {
-      const id = url.pathname.split("/").at(-1) ?? "";
-      const call = calls[Number(id.slice(1)) - 1];
-      const result = call?.method === "waiter.getState" ? (authModes.at(-1) === "closed" ? { ...state, cashSessionId: "cash-closed" } : state)
-        : call?.method === "waiter.getTable" ? tableDetail : { ok: true };
-      await route.fulfill({
-        json: { status: "completed", result },
-        ...(call?.method === "waiter.getState" ? { headers: { "set-cookie": `waiter_session=${"A".repeat(48)}; Path=/v1/waiter; HttpOnly; SameSite=Strict` } } : {}),
-      });
-      return;
-    }
-    await route.fulfill({ status: 500, json: { error: "Unmocked request" } });
-  });
-  return { origin, server, calls, authModes, authEvidence, sessionCalls, pairSubmits, setPairMode: (mode: "success" | "invalid") => { pairMode = mode; } };
-}
-
-const state = () => ({
-  serverNow: new Date().toISOString(), cashSessionId: "cash", validUntil: "CASH_CLOSE",
-  waiter: { id: "waiter-1", name: "Ana" }, waiterTableWorkflow: true,
-  tables: [
-    { id: "table-owned", number: 4, name: "Mesa 4", openOrderId: "order-1", servedByMe: true },
-    { id: "table-other", number: 5, name: "Mesa 5", openOrderId: "order-2", servedByMe: false },
-  ],
-  menu: { categories: [{ id: "food", name: "Comidas" }], products: [{ id: "dish", name: "Milanesa", categoryId: "food" }] },
-});
+import { test, expect, type Page } from "@playwright/test";
+import { fixture, sampleState as state } from "./waiter-session-fixture";
 
 async function addSession(page: Page) {
   await page.addInitScript(() => {
@@ -120,7 +11,7 @@ async function addSession(page: Page) {
 
 test("Mis mesas muestra solo mesas asignadas y permite abrir una", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   const page = await context.newPage();
   await addSession(page);
   try {
@@ -136,7 +27,7 @@ test("Mis mesas muestra solo mesas asignadas y permite abrir una", async ({ brow
     await expect(search).toBeVisible();
     await expect(search).toBeFocused();
     await expect(page.locator("#products")).toBeInViewport();
-    expect(await page.locator("#products").evaluate(node => node.previousElementSibling?.id)).toBe("catalogSearch");
+    expect(await page.locator("#products").evaluate(node => node.previousElementSibling?.id)).toBe("categories");
     await expect(search).toBeInViewport();
   } finally {
     await context.close(); mock.server.closeAllConnections();
@@ -147,7 +38,7 @@ test("Mis mesas muestra solo mesas asignadas y permite abrir una", async ({ brow
 test("reabrir una pestaña vinculada restablece la sesión sin pedir PIN", async ({ browser }) => {
   const context = await browser.newContext();
   const liveState = state();
-  const mock = await fixture(context, liveState);
+  const mock = await fixture(liveState);
   try {
     const first = await context.newPage();
     await first.goto(`${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-paired`);
@@ -195,7 +86,7 @@ test("reabrir una pestaña vinculada restablece la sesión sin pedir PIN", async
 
 test("recuperar una pestaña sin datos JS usa la cookie HttpOnly y conserva el mozo", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   try {
     const first = await context.newPage();
     await first.goto(`${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-cookie-recovery`);
@@ -228,7 +119,7 @@ test("recuperar una pestaña sin datos JS usa la cookie HttpOnly y conserva el m
 
 test("un 401 de infraestructura conserva el vínculo y permite reintentar sin QR", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   try {
     const page = await context.newPage();
     await page.goto(`${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-infra-401`);
@@ -238,13 +129,17 @@ test("un 401 de infraestructura conserva el vínculo y permite reintentar sin QR
 
     mock.authModes.push("infra-unauthorized-once");
     const stateCallsBefore = mock.calls.filter(call => call.method === "waiter.getState").length;
-    await page.locator("#reconnect").click();
+    await page.locator("#myTables").getByRole("button", { name: "Mesa 4", exact: true }).click();
+    await page.locator("#openMenu").click();
+    await page.locator("#sessionMenuTrigger").click();
+    await page.locator("#sessionRefresh").click();
     await expect(page.locator("#app")).toBeVisible();
     await expect(page.locator("#pairing")).toBeHidden();
     await expect(page.locator("#pairForm")).toBeHidden();
     await expect(page.locator("#pairMessage")).not.toContainText(/QR nuevo/i);
 
-    await page.locator("#reconnect").click();
+    await page.locator("#sessionMenuTrigger").click();
+    await page.locator("#sessionRefresh").click();
     await expect.poll(() => mock.calls.filter(call => call.method === "waiter.getState").length)
       .toBe(stateCallsBefore + 2);
     await expect(page.locator("#app")).toBeVisible();
@@ -257,7 +152,7 @@ test("un 401 de infraestructura conserva el vínculo y permite reintentar sin QR
 
 test("un bearer viejo rechazado cae a cookie vigente en modo lectura sin escanear otra vez", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   try {
     const page = await context.newPage();
     await page.goto(`${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-stale-bearer`);
@@ -282,7 +177,7 @@ test("un bearer viejo rechazado cae a cookie vigente en modo lectura sin escanea
 
 test("reabrir el QR vigente del mismo terminal conserva el vínculo", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   const qrUrl = `${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-original`;
   try {
     const first = await context.newPage();
@@ -317,7 +212,7 @@ test("reabrir el QR vigente del mismo terminal conserva el vínculo", async ({ b
 
 test("un PIN inválido consume el QR y pide uno nuevo", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   mock.setPairMode("invalid");
   try {
     const page = await context.newPage();
@@ -339,7 +234,7 @@ test("un PIN inválido consume el QR y pide uno nuevo", async ({ browser }) => {
 
 test("el cierre de caja bloquea una sesión del mozo y exige QR nuevo", async ({ browser }) => {
   const context = await browser.newContext();
-  const mock = await fixture(context, state());
+  const mock = await fixture(state());
   try {
     const page = await context.newPage();
     await page.goto(`${mock.origin}/waiter#tenant=test-tenant&terminal=test-terminal&challenge=challenge-before-close`);

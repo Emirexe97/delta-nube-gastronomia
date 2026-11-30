@@ -51,8 +51,8 @@ async function openWaiter(page: import("@playwright/test").Page) {
     sessionStorage.setItem("waiter:session:v1", "test-token");
   });
   await page.goto(`http://127.0.0.1:${address.port}/waiter`);
-  await page.locator("#table").waitFor();
-  await page.locator("#table").selectOption("table-1");
+  await page.locator("#tableNumber").waitFor();
+  await page.locator("#otherTables").getByRole("button", { name: "Mesa 1", exact: true }).click();
   await expect.poll(() => calls.some(call => call.method === "waiter.getTable")).toBe(true);
   await page.locator("#openMenu").click();
   return { server, calls };
@@ -76,8 +76,11 @@ for (const units of [0, 1, 2]) {
         await dialog.getByLabel("Observaciones").fill("mostaza");
         await dialog.getByRole("button", { name: "Cancelar" }).click();
       }
+      await page.locator("#reviewOrder").click();
+      await expect(page.locator("#draftCard")).toBeVisible();
       await page.locator("#send").click();
       await page.locator("#scopeAdded").click();
+      await page.locator("#scopeSubmit").click();
       const expected = [{ productId: "superpancho", quantity: 1, note: "mayonesa" }];
       if (units === 2) expected.unshift({ productId: "superpancho", quantity: 1, note: "" });
       await expect.poll(() => calls.filter(call => call.method === "waiter.submitBatch").map(call => call.params?.lines))
