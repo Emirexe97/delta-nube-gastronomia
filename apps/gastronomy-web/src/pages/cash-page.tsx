@@ -53,8 +53,8 @@ import {
   formatMoney,
   moneyInputValue,
   humanError,
-  paymentText,
   parseMoneyInput,
+  salesRowsForShift,
   statusLabels,
   typeLabels,
 } from "../lib";
@@ -99,41 +99,21 @@ export function CashPage({ data }: { data: BootstrapDto }) {
     () => (session?.movements ?? []).filter((m) => m.type !== "SALE"),
     [session?.movements],
   );
-  const paidOrders = useMemo(() => {
-    const filtered = data.orders.filter(
-      (order) =>
-        order.lifecycleStatus === "CONFIRMED" &&
-        order.operationalStatus !== "CANCELLED" &&
-        order.paidMinor > 0 &&
-        (!session || order.cashSessionPaidId === session.id),
-    );
-    return filtered
-      .map((order) => ({ order, updatedAtMs: Date.parse(order.updatedAt) }))
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-      .map((entry) => entry.order);
-  }, [data.orders, session]);
+  const paidOrders = useMemo(() => salesRowsForShift(data.orders, session?.salesByOrder), [data.orders, session?.salesByOrder]);
   const salesPages = Math.max(1, Math.ceil(paidOrders.length / 20));
   const visibleSalesPage = Math.min(salesPage, salesPages);
   const channelTotals = useMemo(() => {
     const totals = { DINE_IN: 0, TAKEAWAY: 0, DELIVERY: 0 };
-    for (const order of paidOrders) {
-      totals[order.type] += order.paidMinor;
+    for (const { order, sale } of paidOrders) {
+      totals[order.type] += sale.amountMinor;
     }
     return totals;
   }, [paidOrders]);
   const methodItems = useMemo(() => {
     if (!session) return [];
-    // Native sessions attribute payments to this drawer, even across business days.
-    // Older snapshots can lack this aggregate: fall back to the session's paid orders only.
-    const sales = session.salesByPaymentMethod ?? paidOrders.flatMap((order) =>
-      order.payments.filter((payment) => payment.status !== "REFUNDED").map((payment) => ({
-        code: payment.methodCode,
-        name: payment.methodName || payment.methodCode,
-        amountMinor: payment.amountMinor - payment.refundedMinor,
-      })),
-    );
+    const sales = session.salesByPaymentMethod ?? [];
     return cashMethodSummary(sales, session.movements ?? [], data.paymentMethods);
-  }, [session, paidOrders, data.paymentMethods]);
+  }, [session, data.paymentMethods]);
   const {
     pendingDeliveryLedger,
     pendingDriverOwesMinor,
@@ -228,7 +208,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {paidOrders.slice((visibleSalesPage-1)*20, visibleSalesPage*20).map((order) => (
+                    {paidOrders.slice((visibleSalesPage-1)*20, visibleSalesPage*20).map(({ order, sale }) => (
                       <tr key={order.id}>
                         <td className="font-bold">#{order.number}</td>
                         <td>{typeLabels[order.type]}</td>
@@ -237,7 +217,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
                             ? `Mesa ${order.tableNumber}`
                             : order.customerNameSnapshot || "Sin cliente"}
                         </td>
-                        <td>{paymentText(order)}</td>
+                        <td>{sale.methodNames.join(" · ") || "Sin cobro neto"}</td>
                         <td>
                           <Badge tone="green">
                             {order.type === "DINE_IN" &&
@@ -247,7 +227,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
                           </Badge>
                         </td>
                         <td className="whitespace-nowrap text-right font-bold">
-                          {formatMoney(order.paidMinor)}
+                          {formatMoney(sale.amountMinor)}
                         </td>
                       </tr>
                     ))}
@@ -256,7 +236,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
               </div>
             ) : (
               <p className="p-8 text-center text-sm text-slate-500">
-                No hay ventas cobradas en esta caja.
+                {session.salesByOrder ? "No hay ventas cobradas en esta caja." : "El detalle por turno no está disponible. Consultá el informe de caja."}
               </p>
             )}
             {salesPages > 1 && <div className="flex items-center justify-end gap-3 p-3 text-xs"><span>Página {visibleSalesPage} de {salesPages}</span><Button variant="secondary" disabled={visibleSalesPage===1} onClick={()=>setSalesPage(visibleSalesPage-1)}>Anterior</Button><Button variant="secondary" disabled={visibleSalesPage===salesPages} onClick={()=>setSalesPage(visibleSalesPage+1)}>Siguiente</Button></div>}

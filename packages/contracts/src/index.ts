@@ -677,6 +677,8 @@ export interface CashSessionDto {
   /** Ventas cobradas netas asociadas exclusivamente a esta caja. */
   salesTotalMinor?: MoneyMinor;
   salesByType?: Record<OrderType, MoneyMinor>;
+  /** Netos por pedido de la caja abierta; no son los totales de toda la vida del pedido. */
+  salesByOrder?: Array<{ orderId: Id; amountMinor: MoneyMinor; methodNames: string[] }>;
   salesByPaymentMethod?: Array<{
     code: string;
     name: string;

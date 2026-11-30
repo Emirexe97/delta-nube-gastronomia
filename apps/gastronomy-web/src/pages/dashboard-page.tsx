@@ -12,8 +12,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   formatMoney,
-  paidOrdersForSession,
-  paymentText,
+  salesRowsForShift,
   statusLabels,
   typeLabels,
 } from "../lib";
@@ -188,7 +187,7 @@ function PaymentLedger({
   orders,
   hasSession,
 }: {
-  orders: OrderDto[];
+  orders: ReturnType<typeof salesRowsForShift>;
   hasSession: boolean;
 }) {
   return (
@@ -226,7 +225,7 @@ function PaymentLedger({
               </tr>
             </thead>
             <tbody>
-              {orders.slice(0, 12).map((order) => (
+              {orders.slice(0, 12).map(({ order, sale }) => (
                 <tr key={order.id} data-order-id={order.id}>
                   <td>
                     <b>#{order.number}</b>
@@ -237,7 +236,7 @@ function PaymentLedger({
                       ? tableName(order)
                       : order.customerNameSnapshot || "Sin cliente"}
                   </td>
-                  <td>{paymentText(order)}</td>
+                  <td>{sale.methodNames.join(" · ") || "Sin cobro neto"}</td>
                   <td>
                     {order.type === "DINE_IN" &&
                     order.operationalStatus === "DELIVERED"
@@ -245,7 +244,7 @@ function PaymentLedger({
                       : statusLabels[order.operationalStatus]}
                   </td>
                   <td className="right amount">
-                    <b>{formatMoney(order.paidMinor)}</b>
+                    <b>{formatMoney(sale.amountMinor)}</b>
                   </td>
                 </tr>
               ))}
@@ -280,8 +279,8 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
   );
   const session = data.cashSession;
   const payments = useMemo(
-    () => (session ? paidOrdersForSession(data.orders, session) : []),
-    [data.orders, session],
+    () => salesRowsForShift(data.orders, session?.salesByOrder),
+    [data.orders, session?.salesByOrder],
   );
   const date = day.format(
     session ? new Date(session.businessDate + "T12:00:00") : now,

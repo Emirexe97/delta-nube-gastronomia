@@ -154,6 +154,7 @@ interface DemoState {
   priceBooks?: PriceBookDto[];
   priceBookAssignments?: Record<PriceChannel, string>;
   orderNumbersByCashSession?: Record<string, number>;
+  paymentCashSessionById?: Record<string, string | null>;
   data: BootstrapDto;
   printSnapshots?: Record<string, { ticket: OrderDto; kitchenQuantities: Record<string, number> }>;
   historicalSessions: CashSessionDto[];
@@ -600,6 +601,7 @@ function loadState(storage: DemoStorage): DemoState {
     // Older demo profiles contain the same summary-only sample, without this metadata.
     parsed.summaryOnlyCashSessionIds ??= [SUMMARY_ONLY_SEED_SESSION];
     parsed.orderCloseSnapshots ??= {};
+    parsed.paymentCashSessionById ??= {};
     parsed.movements ??= [];
     parsed.purchases ??= [];
     parsed.ingredients ??= [];
@@ -1028,6 +1030,32 @@ function makeDriverDeliveryActivity(
   );
 }
 
+function resolvePaymentSessionAssignments(state: DemoState): Map<string, string | null> {
+  const assignments = new Map<string, string | null>();
+  const usedSales = new Set<string>();
+  for (const order of state.data.orders) {
+    for (const payment of order.payments) {
+      if (Object.prototype.hasOwnProperty.call(state.paymentCashSessionById ?? {}, payment.id)) {
+        assignments.set(payment.id, state.paymentCashSessionById?.[payment.id] ?? null);
+        continue;
+      }
+      const candidates = state.movements
+        .filter((movement) => movement.type === "SALE" && movement.orderId === order.id &&
+          movement.paymentMethodCode === payment.methodCode && movement.amountMinor === payment.amountMinor &&
+          !usedSales.has(movement.id))
+        .sort((left, right) => Math.abs(Date.parse(left.createdAt) - Date.parse(payment.createdAt)) - Math.abs(Date.parse(right.createdAt) - Date.parse(payment.createdAt)));
+      const movement = candidates[0];
+      if (movement) {
+        usedSales.add(movement.id);
+        assignments.set(payment.id, movement.sessionId);
+      } else {
+        assignments.set(payment.id, order.cashSessionPaidId ?? null);
+      }
+    }
+  }
+  return assignments;
+}
+
 function normalize(state: DemoState) {
   const orderNumbers = state.orderNumbersByCashSession ?? {};
   for (const order of state.data.orders) {
@@ -1074,63 +1102,85 @@ function normalize(state: DemoState) {
     order.updatedAt = updatedAt;
   }
   state.data.tables.sort((left, right) => left.number - right.number);
-  if (state.data.cashSession) {
-    const paid = state.data.orders.filter(
-      (order) =>
-        order.cashSessionPaidId === state.data.cashSession?.id &&
-        order.lifecycleStatus === "CONFIRMED" &&
-        order.operationalStatus !== "CANCELLED" &&
-        order.paidMinor > 0,
-    );
-    state.data.cashSession.salesTotalMinor = paid.reduce(
-      (sum, order) => sum + order.paidMinor,
-      0,
-    );
-    state.data.cashSession.salesByType = {
-      DINE_IN: 0,
-      TAKEAWAY: 0,
-      DELIVERY: 0,
+  const allSessions = [...state.historicalSessions, ...(state.data.cashSession ? [state.data.cashSession] : [])];
+  const paymentSessionById = resolvePaymentSessionAssignments(state);
+  const confirmedOrders = new Map(state.data.orders
+    .filter(order => order.lifecycleStatus === "CONFIRMED" && order.operationalStatus !== "CANCELLED")
+    .map(order => [order.id, order]));
+  for (const session of allSessions) {
+    // Summary-only imports intentionally have no transaction lineage; preserve
+    // their supplied totals instead of replacing them with an empty projection.
+    if (!hasCashDetail(state, session.id)) continue;
+    const salesByOrder = new Map<string, { amountMinor: number; methods: Map<string, { name: string; amountMinor: number }> }>();
+    let hasPaymentSource = false;
+    const addSale = (order: OrderDto, payment: OrderDto["payments"][number]) => {
+      const amountMinor = Math.max(0, payment.amountMinor - (payment.refundedMinor ?? 0));
+      const row = salesByOrder.get(order.id) ?? { amountMinor: 0, methods: new Map() };
+      row.amountMinor += amountMinor;
+      const method = row.methods.get(payment.methodCode) ?? { name: payment.methodName, amountMinor: 0 };
+      method.amountMinor += amountMinor;
+      row.methods.set(payment.methodCode, method);
+      salesByOrder.set(order.id, row);
     };
-    for (const order of paid)
-      state.data.cashSession.salesByType[order.type] += order.paidMinor;
-    const byMethod = new Map<
-      string,
-      { code: string; name: string; amountMinor: number }
-    >();
-    for (const order of paid)
+    for (const order of confirmedOrders.values()) {
       for (const payment of order.payments) {
-        const item = byMethod.get(payment.methodCode) ?? {
-          code: payment.methodCode,
-          name: payment.methodName,
-          amountMinor: 0,
-        };
-        item.amountMinor += payment.amountMinor - payment.refundedMinor;
-        byMethod.set(payment.methodCode, item);
+        if (paymentSessionById.get(payment.id) === session.id) {
+          addSale(order, payment);
+          hasPaymentSource = true;
+        }
       }
-    state.data.cashSession.salesByPaymentMethod = [...byMethod.values()];
-    state.data.cashSession.movements = state.movements
-      .filter((m) => m.sessionId === state.data.cashSession?.id)
+    }
+    const changeMovements = state.movements.filter((movement) => movement.sessionId === session.id &&
+      movement.type === "REFUND" && movement.orderId && confirmedOrders.has(movement.orderId) &&
+      movement.reason?.startsWith("Vuelto cobro pedido"));
+    for (const movement of changeMovements) {
+      const orderId = movement.orderId!;
+      const row = salesByOrder.get(orderId) ?? { amountMinor: 0, methods: new Map() };
+      row.amountMinor -= movement.amountMinor;
+      if (movement.paymentMethodCode) {
+        const name = methodName(state.data, movement.paymentMethodCode);
+        const method = row.methods.get(movement.paymentMethodCode) ?? { name, amountMinor: 0 };
+        method.amountMinor -= movement.amountMinor;
+        row.methods.set(movement.paymentMethodCode, method);
+      }
+      salesByOrder.set(orderId, row);
+      hasPaymentSource = true;
+    }
+    if (!hasPaymentSource && changeMovements.length === 0 && session.id !== state.data.cashSession?.id) continue;
+    const projectedSales = [...salesByOrder.entries()]
+      .filter(([, row]) => row.amountMinor !== 0)
+      .map(([orderId, row]) => ({
+        orderId,
+        amountMinor: row.amountMinor,
+        methodNames: [...row.methods.values()].filter((method) => method.amountMinor > 0).map((method) => method.name),
+      }));
+    session.salesByOrder = projectedSales;
+    session.salesTotalMinor = projectedSales.reduce((sum, order) => sum + order.amountMinor, 0);
+    session.salesByType = { DINE_IN: 0, TAKEAWAY: 0, DELIVERY: 0 };
+    for (const sale of projectedSales) {
+      const order = confirmedOrders.get(sale.orderId);
+      if (order) session.salesByType[order.type] += sale.amountMinor;
+    }
+    const byMethod = new Map<string, { code: string; name: string; amountMinor: number }>();
+    for (const row of salesByOrder.values()) {
+      for (const [code, method] of row.methods) {
+        const item = byMethod.get(code) ?? { code, name: method.name, amountMinor: 0 };
+        item.amountMinor += method.amountMinor;
+        byMethod.set(code, item);
+      }
+    }
+    session.salesByPaymentMethod = [...byMethod.values()].filter((item) => item.amountMinor !== 0);
+    session.movements = state.movements
+      .filter((m) => m.sessionId === session.id)
       .map((m) => {
-        const method = state.data.paymentMethods.find(
-          (p) => p.code === m.paymentMethodCode,
-        );
+        const method = state.data.paymentMethods.find((p) => p.code === m.paymentMethodCode);
         return {
-          id: m.id,
-          type: m.type,
-          amountMinor: m.amountMinor,
-          affectsCash: m.affectsCash,
+          id: m.id, type: m.type, amountMinor: m.amountMinor, affectsCash: m.affectsCash,
           paymentMethodCode: m.paymentMethodCode,
-          paymentMethodName:
-            method?.name ??
-            (m.paymentMethodCode === "CASH" ? "Efectivo" : m.paymentMethodCode),
-          orderId: m.orderId,
-          userId: m.userId,
-          reason: m.reason,
-          createdAt: m.createdAt,
+          paymentMethodName: method?.name ?? (m.paymentMethodCode === "CASH" ? "Efectivo" : m.paymentMethodCode),
+          orderId: m.orderId, userId: m.userId, reason: m.reason, createdAt: m.createdAt,
           referenceId: (m as any).referenceId ?? null,
-          reversedById:
-            state.movements.find((other) => (other as any).referenceId === m.id)
-              ?.id ?? null,
+          reversedById: state.movements.find((other) => (other as any).referenceId === m.id)?.id ?? null,
         };
       })
       .reverse();
@@ -1186,12 +1236,22 @@ function sessionReport(
   );
   if (!session) throw new Error("No se encontró la caja.");
   const detailAvailable = hasCashDetail(state, session.id);
-  const base = state.data.orders.filter(
-    (order) =>
-      order.cashSessionPaidId === session.id &&
-      order.paidMinor > 0 &&
+  const paymentSessions = resolvePaymentSessionAssignments(state);
+  const orderSales = new Map((session.salesByOrder ?? []).map((sale) => [sale.orderId, sale.amountMinor]));
+  const base = state.data.orders
+    .filter((order) =>
+      (session.salesByOrder
+        ? orderSales.has(order.id) && orderSales.get(order.id) !== 0
+        : order.cashSessionPaidId === session.id && order.paidMinor > 0) &&
       order.operationalStatus !== "CANCELLED",
-  );
+    )
+    .map((order) => session.salesByOrder
+      ? {
+          ...order,
+          paidMinor: orderSales.get(order.id) ?? 0,
+          payments: order.payments.filter((payment) => paymentSessions.get(payment.id) === session.id),
+        }
+      : order);
   const orders = detailAvailable
     ? base.filter(
         (order) =>
@@ -3527,8 +3587,10 @@ export function createDemoApi(
             throw new Error(
               "El efectivo recibido no alcanza para cubrir el importe.",
             );
+          const paymentId = uid("payment", state);
+          (state.paymentCashSessionById ??= {})[paymentId] = state.data.cashSession?.id ?? null;
           order.payments.push({
-            id: uid("payment", state),
+            id: paymentId,
             methodCode: payment.methodCode,
             methodName: methodName(state.data, payment.methodCode),
             amountMinor: payment.amountMinor,

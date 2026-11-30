@@ -1622,13 +1622,17 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       .prepare("SELECT full_name FROM users WHERE id = ?")
       .get(row.closed_by_user_id) as Row | undefined;
     const sessionPayments = scopedPayments ?? this.reportOrderPayments(String(row.id));
-    const sales = new Map<string, { type: string; amount: number }>();
+    const sales = new Map<string, { type: string; amount: number; methodNames: string[] }>();
     for (const payment of sessionPayments) {
       const entry = sales.get(String(payment.order_id)) ?? {
         type: String(payment.type),
         amount: 0,
+        methodNames: [],
       };
       entry.amount += Number(payment.net_minor);
+      // Rows are already grouped by order, drawer and method. A change-only
+      // or fully refunded tender is not a collection method in this drawer.
+      if (Number(payment.net_minor) > 0) entry.methodNames.push(String(payment.method_name));
       sales.set(String(payment.order_id), entry);
     }
     const salesByType: Record<OrderType, number> = {
@@ -1693,6 +1697,11 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         0,
       ),
       salesByType,
+      ...(row.status === "OPEN" ? {
+        salesByOrder: Array.from(sales, ([orderId, sale]) => ({
+          orderId, amountMinor: sale.amount, methodNames: sale.methodNames,
+        })).filter((sale) => sale.amountMinor !== 0),
+      } : {}),
       salesByPaymentMethod: salesByPaymentMethod.map((sale) => ({
         code: String(sale.code),
         name: String(sale.name),
@@ -1719,11 +1728,29 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     };
   }
 
-  /** Read sales from transactions registered in this shift, including its own returns. */
+  /** A historical drawer shows the transactions of that shift, not subsequent refunds.
+   * An order opened and cancelled within that same shift is not a sale (its
+   * change remains in the drawer movements / counted cash, not in net sales). */
+  private shiftLedgerSales(ids: string[]): Map<string, number> {
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`
+      SELECT cm.cash_session_id AS session_id,
+        SUM(CASE cm.type WHEN 'SALE' THEN cm.amount_minor ELSE -cm.amount_minor END) AS amount
+      FROM cash_movements cm
+      JOIN cash_sessions cs ON cs.id = cm.cash_session_id
+      JOIN orders o ON o.id = cm.order_id
+      WHERE cm.cash_session_id IN (${ids.map(() => "?").join(",")})
+        AND cm.type IN ('SALE','REFUND')
+        AND NOT (o.cash_session_created_id = cs.id AND o.cancelled_at IS NOT NULL
+          AND (cs.closed_at IS NULL OR o.cancelled_at <= cs.closed_at))
+      GROUP BY cm.cash_session_id
+    `).all(...ids) as Row[];
+    return new Map(rows.map(row => [String(row.session_id), Number(row.amount)]));
+  }
+
   private cashSessionAsOfClose(row: Row): CashSessionDto {
     const dto = this.cashSessionDto(row);
-    const net = (dto.movements ?? []).filter(m => m.orderId && (m.type === "SALE" || m.type === "REFUND"))
-      .reduce((sum,m) => sum + (m.type === "SALE" ? m.amountMinor : -m.amountMinor), 0);
+    const net = this.shiftLedgerSales([dto.id]).get(dto.id) ?? 0;
     const closing = dto.status === "CLOSED" ? this.db.prepare(`SELECT a.action,a.reason,u.full_name
       FROM audit_log a LEFT JOIN users u ON u.id=a.authorizer_user_id
       WHERE a.entity_type='CASH_SESSION' AND a.entity_id=? AND a.action IN ('CASH_FORCE_CLOSED','CASH_CLOSED')
@@ -11958,16 +11985,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       LIMIT ? OFFSET ?
     `).all(...searchArgs, pageSize, offset) as Row[];
     const ids = rows.map((row) => String(row.id));
-    const sales = new Map<string, number>();
-    if (ids.length) {
-      const placeholders = ids.map(() => "?").join(",");
-      const saleRows = this.db.prepare(`
-        SELECT cash_session_id AS session_id,SUM(CASE type WHEN 'SALE' THEN amount_minor ELSE -amount_minor END) amount
-        FROM cash_movements WHERE cash_session_id IN (${placeholders}) AND order_id IS NOT NULL
-          AND type IN ('SALE','REFUND') GROUP BY cash_session_id
-      `).all(...ids) as Row[];
-      for(const row of saleRows) sales.set(String(row.session_id),Number(row.amount));
-    }
+    const sales = this.shiftLedgerSales(ids);
     return {
       page,
       pageSize,

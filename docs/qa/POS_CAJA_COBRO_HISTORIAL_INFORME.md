@@ -1,5 +1,11 @@
 # Caja: cobro, historial e informe del turno
 
+## Regresión: un pedido cobrado en dos turnos
+
+En **Caja → Ventas** y **Resumen → Últimos pedidos con pago**, el importe y los medios de cada fila corresponden al turno, no al acumulado del pedido. La proyección usa la misma atribución de pagos, reintegros y vuelto que el total; no modifica movimientos.
+
+Prueba: cobrar $4.500 en efectivo en A, reintegrar $2.250, cerrar A y cobrar los $2.250 restantes por transferencia en B. El informe de A indica $2.250 netos en efectivo; en B el informe, el encabezado y la fila indican $2.250, sólo por transferencia. Regresión: `tests/e2e/cash-split-shift-sales.spec.ts`. El historial registra los movimientos propios de cada cierre: un reintegro posterior no reescribe el turno anterior.
+
 ## Resultado local
 
 Medianas en Windows con Ryzen 9 7900, Electron 39.8.10 y SQLite en archivos temporales. Se ejecutaron ambas implementaciones sobre copias de la **misma base sintética**. No se midió el tiempo de pintar la pantalla ni se usaron datos de un comercio.

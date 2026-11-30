@@ -101,6 +101,7 @@ test("closed summary excludes both the tender and the change of a cancelled sale
     assert.equal(full.totals.salesMinor, 0);
     assert.equal(full.session.expectedAmountMinor, balance);
     assert.equal(repo.listCashSessionHistoryPage().items[0]!.salesTotalMinor, 0);
+    assert.equal(repo.getShiftAudit({cashSessionId: session.id, section: "movements"}).session.salesTotalMinor, 0);
     const plan = repo.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM cash_movements WHERE reference_id=?").all("any") as { detail: string }[];
     assert.ok(plan.some(step => step.detail.includes("cash_movements_reference_idx")));
   } finally { repo.close(); }

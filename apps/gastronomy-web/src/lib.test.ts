@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProductDto } from "@gastronomy/contracts";
 import {
-  paidOrdersForSession,
+  salesRowsForShift,
   paymentText,
   salesByChannel,
   parseMoneyInput,
@@ -198,7 +198,9 @@ describe("ventas cobradas por caja", () => {
       { ...paidOrder("old", "DINE_IN", 999), cashSessionPaidId: "old" },
     ];
     expect(
-      paidOrdersForSession(orders, { id: "s1" } as any).map((o) => o.type),
+      salesRowsForShift(orders, orders.slice(0, 3).reverse().map((order) => ({
+        orderId: order.id, amountMinor: order.paidMinor, methodNames: ["Efectivo"],
+      }))).map(({order}) => order.type),
     ).toEqual(["DINE_IN", "TAKEAWAY", "DELIVERY"]);
     expect(
       salesByChannel(orders.filter((o) => o.cashSessionPaidId === "s1")),

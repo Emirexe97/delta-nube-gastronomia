@@ -337,22 +337,12 @@ export function countPendingCashOrders(orders: readonly OrderDto[], sessionId?: 
   ).length;
 }
 
-export function paidOrdersForSession(
-  orders: OrderDto[],
-  session: CashSessionDto | null,
-) {
-  return orders
-    .filter(
-      (order) =>
-        order.lifecycleStatus === "CONFIRMED" &&
-        order.operationalStatus !== "CANCELLED" &&
-        order.paidMinor > 0 &&
-        (!session || order.cashSessionPaidId === session.id),
-    )
-    .sort(
-      (a, b) =>
-        new Date(b.updatedAt).valueOf() - new Date(a.updatedAt).valueOf(),
-    );
+export function salesRowsForShift(orders: OrderDto[], sales: CashSessionDto["salesByOrder"]) {
+  const byId = new Map(orders.map((order) => [order.id, order]));
+  return (sales ?? []).flatMap((sale) => {
+    const order = byId.get(sale.orderId);
+    return order ? [{ order, sale, updatedAtMs: Date.parse(order.updatedAt) }] : [];
+  }).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 }
 
 export function salesByChannel(orders: OrderDto[]) {
