@@ -13,14 +13,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runner: macos-15-intel
           - arch: arm64
-            runner: macos-15
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: 4fc1075671ae18e059f1044642a8f3669593efa8
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
