@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { LicenseStatusDto } from "@gastronomy/contracts";
 import { Button, Card, Field, Input } from "@gastronomy/ui";
@@ -41,7 +42,7 @@ function remainingDays(value: string | null) {
   return Math.max(0, Math.ceil((end - Date.now()) / 86_400_000));
 }
 
-export function LicensePanel() {
+export function LicensePanel({ preparingLocal = false }: { preparingLocal?: boolean }) {
   const queryClient = useQueryClient();
   const statusQuery = useLicenseStatus();
   const [businessName, setBusinessName] = useState("");
@@ -52,6 +53,7 @@ export function LicensePanel() {
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [reenter, setReenter] = useState(false);
   const signIn = useMutation({
     mutationFn: () => {
       const credentials = { email: email.trim(), password };
@@ -60,6 +62,7 @@ export function LicensePanel() {
     },
     onSuccess: (status) => {
       queryClient.setQueryData(licenseQueryKey, status);
+      setReenter(false);
       setError(null);
     },
     onError: (value) => setError(humanError(value)),
@@ -87,6 +90,7 @@ export function LicensePanel() {
     onError: (value) => setError(humanError(value)),
   });
   const status = statusQuery.data;
+  const linked = status?.state === "ACTIVE" && Boolean(status.account?.email);
   const busy = request.isPending || refresh.isPending || signIn.isPending;
   const canRequest =
     status &&
@@ -137,7 +141,18 @@ export function LicensePanel() {
               </p>
             ) : null}
             {status.account?.email ? <Info label="Cuenta de licencia" value={status.account.email} extra="Este equipo conserva su permiso local. No necesita iniciar sesión en cada venta." /> : null}
-            {status.state !== "DEVELOPMENT" ? (
+            {linked && (
+              <div className="flex flex-wrap items-center gap-4">
+                <Link to="/resumen" className="rounded-lg bg-brand-700 px-4 py-2 font-bold text-white">
+                  {preparingLocal ? "Preparar mi local" : "Ir al resumen"}
+                </Link>
+                <button type="button" className="text-sm underline" aria-expanded={reenter}
+                  onClick={() => { setReenter(!reenter); setPassword(""); setError(null); }}>
+                  {reenter ? "Cancelar reingreso" : "Volver a ingresar con mi cuenta"}
+                </button>
+              </div>
+            )}
+            {status.state !== "DEVELOPMENT" && (!linked || reenter) ? (
               <form className="grid gap-3 rounded-xl border border-brand-100 bg-brand-50/30 p-3" onSubmit={(event) => {
                 event.preventDefault();
                 if (busy) return;

@@ -44,6 +44,9 @@ test("cuenta con contraseña de 8 caracteres activa una PC nueva y permite caja 
     await pos.getByLabel("Contraseña de la cuenta", { exact: true }).fill(password);
     await pos.getByRole("button", { name: "Ingresar y activar este equipo" }).click();
     await expect.poll(() => pos.evaluate(() => window.gastronomy.getLicenseStatus())).toMatchObject({ state: "ACTIVE", canOperate: true, account: { email } });
+    await expect(pos.getByLabel("Contraseña de la cuenta", { exact: true })).toHaveCount(0);
+    await pos.getByRole("button", {name:"Omitir por ahora"}).click();
+    await pos.getByRole("button", {name:"Volver a ingresar con mi cuenta"}).click();
     await expect(pos.getByLabel("Contraseña de la cuenta", { exact: true })).toHaveValue("");
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.destroy()));
     await app!.close(); app = undefined;

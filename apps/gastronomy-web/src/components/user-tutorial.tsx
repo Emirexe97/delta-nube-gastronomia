@@ -47,11 +47,13 @@ export function TutorialProvider({
   data,
   accountKey,
   ready,
+  autoOffer,
 }: {
   children: ReactNode;
   data: BootstrapDto;
   accountKey: string;
   ready: boolean;
+  autoOffer: boolean;
 }) {
   const client = useQueryClient();
   const scope = JSON.stringify([data.currentUser.id, accountKey]);
@@ -84,7 +86,7 @@ export function TutorialProvider({
     setStep(0);
   }, [scope]);
   useEffect(() => {
-    if (!ready || !progress.data || offered.current) return;
+    if (!ready || !autoOffer || !progress.data || offered.current) return;
     offered.current = true;
     if (
       progress.data.status === "NOT_STARTED" ||
@@ -97,7 +99,7 @@ export function TutorialProvider({
       setStep(tutorialStepIndex(progress.data.stepId));
       setOpen(true);
     }
-  }, [progress.data, scope, ready]);
+  }, [progress.data, scope, ready, autoOffer]);
   useEffect(() => {
     if (!open) return;
     const frame = requestAnimationFrame(() => {

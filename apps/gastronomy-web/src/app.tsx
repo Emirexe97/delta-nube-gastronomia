@@ -56,6 +56,7 @@ import { RouteErrorBoundary } from "./components/route-error-boundary";
 import { AppState } from "./components/app-state";
 import { resetDemoAndReload } from "./demo/startup";
 import { TutorialProvider } from "./components/user-tutorial";
+import { FirstSaleGuide } from "./components/first-sale-guide";
 
 const navigation = [
   { to: "/resumen", label: "Resumen", icon: ChartPieSlice, group: "General" },
@@ -499,11 +500,17 @@ export function App() {
     return <AppState kind="error" eyebrow="Inicio seguro" title="No se pudo iniciar" message="No pudimos cargar la información del negocio. Revisá la conexión e intentá nuevamente." detail={bootstrap.error instanceof Error ? bootstrap.error.message : undefined} onRetry={() => bootstrap.refetch()} />;
   }
 
+  // The persistent flag spans closed shifts; targeted payment cache updates may
+  // already contain the first paid order before the next bootstrap.
+  const preparingLocal = license.data?.state === "ACTIVE" &&
+    bootstrap.data.hasRecordedSale === false && !bootstrap.data.orders.some((order) => order.payments.length > 0);
+
   return (
     <TutorialProvider
       data={bootstrap.data}
       accountKey={license.data?.account?.email?.trim().toLowerCase() ?? "local"}
       ready={!license.isLoading}
+      autoOffer={license.data?.canOperate === true}
     >
     <div
       data-dispatch-chrome={location.pathname === "/pedidos" ? (collapsed ? "compact" : "expanded") : undefined}
@@ -742,7 +749,10 @@ export function App() {
             <Route path="/" element={<Navigate to="/resumen" replace />} />
             <Route
               path="/resumen"
-              element={<DashboardPage data={bootstrap.data} />}
+              element={<>
+                {preparingLocal && <FirstSaleGuide data={bootstrap.data} businessName={license.data?.businessName} />}
+                <DashboardPage data={bootstrap.data} />
+              </>}
             />
             <Route path="/salon" element={null} />
             <Route path="/pedidos" element={null} />
@@ -796,7 +806,7 @@ export function App() {
             <Route path="/auditoria" element={<AuditPage />} />
             <Route
               path="/configuracion"
-              element={<SettingsPage data={bootstrap.data} />}
+              element={<SettingsPage data={bootstrap.data} preparingLocal={preparingLocal} suggestedBusinessName={license.data?.businessName} />}
             />
             <Route path="*" element={<Navigate to="/resumen" replace />} />
           </Routes>

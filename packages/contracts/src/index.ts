@@ -967,6 +967,8 @@ export interface AuditEntryDto {
 }
 
 export interface BootstrapDto {
+  /** At least one sale payment was recorded in this database, across shifts. */
+  hasRecordedSale?: boolean;
   settings: AppSettingsDto;
   currentUser: UserDto;
   cashSession: CashSessionDto | null;

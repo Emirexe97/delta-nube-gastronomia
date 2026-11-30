@@ -59,7 +59,9 @@ const MODULE_OPTIONS = [
   ["advancedStatuses", "Estados avanzados"],
 ] as const;
 
-export function SettingsPage({ data }: { data: BootstrapDto }) {
+export function SettingsPage({ data, preparingLocal = false, suggestedBusinessName }: {
+  data: BootstrapDto; preparingLocal?: boolean; suggestedBusinessName?: string | null;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
   const [settings, setSettings] = useState<AppSettingsDto>(data.settings);
@@ -233,6 +235,7 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
         <Card className="cfg-tile cfg-business">
           <div className="cfg-tile-head cfg-business-head"><div><p className="cfg-kicker">Identidad y venta</p><h3>Datos generales</h3></div><span className="cfg-tile-icon"><Storefront size={21} aria-hidden="true"/></span></div>
           <div className="cfg-fields">
+            <div>
             <Field label="Nombre visible">
               <Input
                 value={settings.businessName}
@@ -244,6 +247,13 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
                 }
               />
             </Field>
+              {preparingLocal && settings.businessName === "Delta Nube Gastronomía" && suggestedBusinessName?.trim() && suggestedBusinessName !== settings.businessName && (
+                <button type="button" className="mt-1 text-left text-xs font-semibold underline"
+                  onClick={() => setSettings((current) => ({ ...current, businessName: suggestedBusinessName.trim() }))}>
+                  Usar el nombre de mi cuenta: {suggestedBusinessName}
+                </button>
+              )}
+            </div>
             <Field label="Cajas simultáneas">
               <Input
                 type="number"
@@ -484,7 +494,7 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
       {visitedSections.has("settings-print-texts") ? <PrintTextSettingsCard settings={settings} onChange={setSettings} /> : null}
       </div>
       <div id="panel-settings-license" role="tabpanel" aria-labelledby="tab-settings-license" hidden={activeSection !== "settings-license"}>
-      {visitedSections.has("settings-license") ? <LicensePanel /> : null}
+      {visitedSections.has("settings-license") ? <LicensePanel preparingLocal={preparingLocal} /> : null}
       </div>
       <div id="panel-settings-waiter" role="tabpanel" aria-labelledby="tab-settings-waiter" hidden={activeSection !== "settings-waiter"}>
       {visitedSections.has("settings-waiter") ? <WaiterDeskPanel data={data} active={activeSection === "settings-waiter"} /> : null}

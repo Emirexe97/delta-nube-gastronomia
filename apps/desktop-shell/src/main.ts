@@ -193,6 +193,11 @@ async function pollWebSiteProvisioning() {
   finally { release?.(); }
 }
 
+// Let local acceptance profiles exercise a blank catalog without changing release defaults.
+function shouldSeedStarterCatalog() {
+  return !app.isPackaged && process.env.GASTRONOMY_DEV_EMPTY_CATALOG !== "1";
+}
+
 function services() {
   if (!application || !repository)
     throw new Error("La aplicación no está inicializada.");
@@ -1103,7 +1108,7 @@ function registerIpcHandlers() {
         },
         open: () => {
           repository = new SqliteGastronomyRepository(databasePath, {
-            seedStarterCatalog: !app.isPackaged,
+            seedStarterCatalog: shouldSeedStarterCatalog(),
           });
           // A restored snapshot must never resurrect a previously revoked phone.
           repository.resetWaiterAccess();
@@ -1245,7 +1250,7 @@ app
     });
     databasePath = join(app.getPath("userData"), "gastronomy.sqlite");
     repository = new SqliteGastronomyRepository(databasePath, {
-      seedStarterCatalog: !app.isPackaged,
+      seedStarterCatalog: shouldSeedStarterCatalog(),
     });
     application = new GastronomyApplication(repository);
     const pilotLicenseOptions = await localPilotLicenseOptions({ enabled: process.env.GASTRONOMY_LOCAL_PILOT, hostedOrigin: process.env.GASTRONOMY_HOSTED_PILOT_ORIGIN, isPackaged: app.isPackaged, userDataPath: app.getPath("userData") });

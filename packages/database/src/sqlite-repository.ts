@@ -1823,6 +1823,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     const currentCash = this.getOpenCashSessionRow();
     const operationalDelivery = options?.deliveryScope === "OPERATIONAL";
     return {
+      hasRecordedSale: Boolean(this.db.prepare("SELECT 1 FROM payments LIMIT 1").get()),
       settings: this.getSettings(),
       currentUser: this.currentUser(),
       cashSession: currentCash ? this.cashSessionDto(currentCash) : null,
