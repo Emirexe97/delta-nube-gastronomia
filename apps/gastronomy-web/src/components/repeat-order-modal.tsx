@@ -5,7 +5,8 @@ import {
   MapPin,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { Button, Card, Modal } from "@gastronomy/ui";
+import { Button, Card } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import { useApiMutation } from "../api";
 import { formatMoney, humanError } from "../lib";
 import { isRepeatOrderEligible } from "../repeat-order";
@@ -67,14 +68,16 @@ export function RepeatOrderModal({
     setError(null);
   };
   return (
-    <Modal
+    <OperationDialog
       open={Boolean(source)}
       onClose={() => {
         if (!mutation.isPending) onClose();
       }}
-      width="max-w-2xl"
+      area="Pedidos"
+      crumb="Repetir"
       title="Repetir pedido"
       description="Revisá el pedido anterior y elegí cómo querés prepararlo hoy."
+      width={760}
     >
       {source && customer ? (
         <form
@@ -258,6 +261,6 @@ export function RepeatOrderModal({
           </div>
         </form>
       ) : null}
-    </Modal>
+    </OperationDialog>
   );
 }

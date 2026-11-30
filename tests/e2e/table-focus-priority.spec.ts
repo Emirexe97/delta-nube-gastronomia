@@ -184,6 +184,7 @@ for (const width of [1100, 1366]) {
 }
 
 test("reabrir pedido antes del retorno pendiente conserva foco en editor y no inhibe otra entrada", async () => {
+  await page.getByRole("button", { name: "Ver historial", exact: true }).click();
   const editor = await openFromQuickEntry(68);
   await addAndPay(editor);
   await page.evaluate(() => {
@@ -197,7 +198,7 @@ test("reabrir pedido antes del retorno pendiente conserva foco en editor y no in
   await expect(row).toBeVisible();
   await page.evaluate(() => {
     const table = document.querySelector<HTMLInputElement>(
-      'input[placeholder="Ej.: 12"]',
+      '#salon-quick-table-number',
     )!;
     if (document.activeElement === table || table.disabled)
       throw new Error(
@@ -250,7 +251,7 @@ test("salir a Salón principal mientras restaura y volver no deja el mozo pegado
     .getByRole("link", { name: "Resumen", exact: true })
     .evaluate((link) => {
       const table = document.querySelector<HTMLInputElement>(
-        'input[placeholder="Ej.: 12"]',
+        '#salon-quick-table-number',
       )!;
       if (document.activeElement === table || table.disabled)
         throw new Error(

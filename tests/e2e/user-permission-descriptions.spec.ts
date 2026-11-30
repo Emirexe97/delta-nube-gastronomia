@@ -84,6 +84,7 @@ async function setWindow(width: number, zoom = 1) {
 }
 
 async function capture(name: string, payload: unknown) {
+  await mkdir(evidence, { recursive: true });
   const image = await app.evaluate(async ({ BrowserWindow }) => {
     const bitmap =
       await BrowserWindow.getAllWindows()[0]!.webContents.capturePage();
@@ -116,7 +117,64 @@ const expectedByRole: Record<string, string> = {
   DELIVERY_DRIVER: "Sin permisos asignados",
 };
 
-test("muestra capacidades reales del usuario sin conteos a 1100, 1366 y 200%", async () => {
+async function assertNoTruncation(locator: ReturnType<Page["locator"]>) {
+  const measurements = await locator.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    textOverflow: getComputedStyle(element).textOverflow,
+  }));
+  expect(measurements.textOverflow).not.toBe("ellipsis");
+  expect(measurements.scrollWidth).toBeLessThanOrEqual(
+    measurements.clientWidth + 1,
+  );
+}
+
+async function checkRows(
+  users: Array<{ fullName: string; roleCode: string }>,
+) {
+  const root = page.locator("main .panel-enter");
+  const snapshots: Array<{ name: string; permissions: string }> = [];
+  for (const user of users) {
+    const rowHeader = page.getByRole("rowheader", {
+      name: user.fullName,
+      exact: true,
+    });
+    const row = root.getByRole("row").filter({ has: rowHeader });
+    await expect(row, `${user.fullName} row`).toHaveCount(1);
+    await expect(rowHeader).toBeVisible();
+    const summary = row.locator("details > summary");
+    if (await summary.count()) {
+      await expect(summary).toHaveAccessibleName(
+        new RegExp(`^\\d+ permisos de ${user.fullName}$`),
+      );
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      const details = row.locator("details");
+      await expect(details).toHaveJSProperty("open", true);
+      const items = details.locator("li");
+      const descriptions = (await items.allTextContents()).map((text) =>
+        text.trim(),
+      );
+      const text = descriptions.join(" · ");
+      expect(text).toBe(expectedByRole[user.roleCode]);
+      for (const item of await items.all()) await assertNoTruncation(item);
+      snapshots.push({ name: user.fullName, permissions: text });
+      await page.keyboard.press("Enter");
+      await expect(details).toHaveJSProperty("open", false);
+    } else {
+      const permission = row.locator("td").nth(2).locator(".ua-perm-copy");
+      await expect(permission).toHaveText(expectedByRole[user.roleCode]);
+      await assertNoTruncation(permission);
+      snapshots.push({
+        name: user.fullName,
+        permissions: expectedByRole[user.roleCode],
+      });
+    }
+  }
+  return snapshots;
+}
+
+test("permite leer permisos completos por teclado a 1100, 1366 y zoom 200%", async () => {
   test.setTimeout(90_000);
   const original = await page.evaluate(async () => {
     const api = window.gastronomy;
@@ -154,72 +212,23 @@ test("muestra capacidades reales del usuario sin conteos a 1100, 1366 y 200%", a
       root.getByRole("heading", { name: "Usuarios y permisos" }),
     ).toBeVisible();
 
-    const rows = await root.locator("tbody tr").evaluateAll((elements) =>
-      elements.map((row) => {
-        const cells = [...row.querySelectorAll("td")];
-        const permission = cells[3]?.querySelector("span");
-        return {
-          staff: cells[0]?.innerText.trim(),
-          name: cells[1]?.innerText.trim(),
-          role: cells[2]?.innerText.trim(),
-          text: permission?.innerText.trim() ?? "",
-          clientWidth: permission?.clientWidth ?? 0,
-          scrollWidth: permission?.scrollWidth ?? 0,
-          textOverflow: permission
-            ? getComputedStyle(permission).textOverflow
-            : "",
-          overflow: permission ? getComputedStyle(permission).overflow : "",
-        };
-      }),
-    );
-    await settle();
+    const rowSnapshots = await checkRows(original.users);
     await capture(`users-permissions-${width}`, {
       width,
       users: original.users,
-      rows,
+      rows: rowSnapshots,
     });
-    const users = original.users;
-    for (const user of users) {
-      const row = rows.find((candidate) => candidate.name === user.fullName)!;
-      expect(row, `${user.fullName} row`).toBeTruthy();
-      expect(
-        row.text,
-        `${user.fullName} permissions follow its actual permission set`,
-      ).toBe(expectedByRole[user.roleCode]);
-      expect(row.text).not.toMatch(/^\d+$/);
-      expect(row.textOverflow).not.toBe("ellipsis");
-      expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
-    }
     await settle();
   }
 
   await setWindow(1100, 2);
   await page.getByRole("link", { name: "Usuarios", exact: true }).click();
-  const zoomRows = await page
-    .locator("main .panel-enter tbody tr")
-    .evaluateAll((elements) =>
-      elements.map((row) => {
-        const cell = row
-          .querySelectorAll("td")[3]
-          ?.querySelector("span") as HTMLElement;
-        return {
-          text: cell?.innerText.trim() ?? "",
-          clientWidth: cell?.clientWidth ?? 0,
-          scrollWidth: cell?.scrollWidth ?? 0,
-          textOverflow: cell ? getComputedStyle(cell).textOverflow : "",
-        };
-      }),
-    );
-  await page
-    .getByRole("cell", { name: "Acceso total", exact: true })
-    .scrollIntoViewIfNeeded();
-  await settle();
-  await capture("users-permissions-zoom-200", { zoom: 2, rows: zoomRows });
-  for (const row of zoomRows) {
-    expect(row.text).not.toMatch(/^\d+$/);
-    expect(row.textOverflow).not.toBe("ellipsis");
-    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
-  }
+  const zoomSnapshots = await checkRows(original.users);
+  await capture("users-permissions-zoom-200", {
+    width: 1100,
+    zoom: 2,
+    rows: zoomSnapshots,
+  });
 });
 
 test("cancelar cambios de usuario conserva usuarios, usuario actual y permisos", async () => {

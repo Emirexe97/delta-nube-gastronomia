@@ -239,7 +239,11 @@ test("el informe financiero del período no incorpora compras fuera de sus fecha
   expect(setup.historyTotalMinor).toBe(57000);
   await expect(page.getByText(/Compras de inventario: \$\s*0/)).toBeVisible();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
-  await expect(page.getByText("US13-PERIOD", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Ver ingreso de Proveedor período US13 · US13-PERIOD",
+    }),
+  ).toBeVisible();
   const historicCard = page
     .getByText("Costo histórico de compras", { exact: true })
     .locator("..");
@@ -283,7 +287,9 @@ test("el informe financiero del período no incorpora compras fuera de sus fecha
     .click();
   await expect(modal).toBeHidden();
   await expect(
-    page.getByText("US13-UI-RECEIPT", { exact: true }),
+    page.getByRole("button", {
+      name: "Ver ingreso de US13 recepción confirmada · US13-UI-RECEIPT",
+    }),
   ).toBeVisible();
   const after = await page.evaluate(async () => ({
     boot: await window.gastronomy.bootstrap(),

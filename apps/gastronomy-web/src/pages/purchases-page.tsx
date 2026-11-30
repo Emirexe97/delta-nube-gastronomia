@@ -13,17 +13,25 @@ import type {
   ProductDto,
   PurchaseDto,
 } from "@gastronomy/contracts";
-import { Package, Plus, Receipt, Trash, Wallet } from "@phosphor-icons/react";
+import { PurchaseWorkspace } from "./purchase-workspace";
+import { filterPurchases, summarizePurchases, type PurchaseStatusFilter } from "./purchase-history";
+import { Plus, Trash } from "@phosphor-icons/react";
 import {
-  Badge,
   Button,
-  Card,
   Field,
   Input,
-  Modal,
   Select,
 } from "@gastronomy/ui";
 import { useApiMutation } from "../api";
+import {
+  OperationDialog,
+  OperationFooter,
+  OperationGrid,
+  OperationIdentity,
+  OperationMetric,
+  OperationNote,
+  OperationSection,
+} from "../components/operation-dialog";
 import {
   formatMoney,
   humanError,
@@ -34,13 +42,6 @@ import {
 
 const PRODUCT_OPTION_LIMIT = 100;
 const HISTORY_PAGE_SIZE = 50;
-const purchaseDateTimeFormatter = new Intl.DateTimeFormat("es-AR", {
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
 const purchaseDateFormatter = new Intl.DateTimeFormat("es-AR");
 
 type IndexedProduct = {
@@ -188,26 +189,32 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
   const [history, setHistory] = useState<PurchaseDto[]>([]);
   const [visibleHistoryLimit, setVisibleHistoryLimit] =
     useState(HISTORY_PAGE_SIZE);
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const selectPurchase = (id: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("ver", id);
+        return next;
+      },
+      { replace: true },
+    );
   const linkedPurchase = params.get("ver");
-  const linkedRow = useRef<HTMLDivElement>(null);
+  const [supplierSearch, setSupplierSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<PurchaseStatusFilter>("");
+  const matches = useMemo(
+    () => filterPurchases(history, supplierSearch, statusFilter),
+    [history, supplierSearch, statusFilter],
+  );
   const linkedIndex = linkedPurchase
-    ? history.findIndex((p) => p.id === linkedPurchase)
+    ? matches.findIndex((p) => p.id === linkedPurchase)
     : -1;
   const effectiveHistoryLimit =
-    linkedIndex >= visibleHistoryLimit
-      ? linkedIndex + 1
-      : visibleHistoryLimit;
+    linkedIndex >= visibleHistoryLimit ? linkedIndex + 1 : visibleHistoryLimit;
   const visibleHistory = useMemo(
-    () => history.slice(0, effectiveHistoryLimit),
-    [history, effectiveHistoryLimit],
+    () => matches.slice(0, effectiveHistoryLimit),
+    [matches, effectiveHistoryLimit],
   );
-  useEffect(() => {
-    if (linkedPurchase && linkedRow.current) {
-      linkedRow.current.scrollIntoView({ block: "center" });
-      linkedRow.current.focus({ preventScroll: true });
-    }
-  }, [linkedPurchase, visibleHistory]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [documentAction, setDocumentAction] = useState<{ purchase: PurchaseDto; itemId?: string } | null>(null);
@@ -341,6 +348,13 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
       window.gastronomy.createPurchase(input),
     {
       onSuccess: (purchase) => {
+        // Keep matching filters; don't hide the receipt we just registered.
+        if (!filterPurchases([purchase], supplierSearch, statusFilter).length) {
+          setSupplierSearch("");
+          setStatusFilter("");
+          setVisibleHistoryLimit(HISTORY_PAGE_SIZE);
+        }
+        selectPurchase(purchase.id);
         setOpen(false);
         setSupplier("");
         setInvoice("");
@@ -612,14 +626,7 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
         p.createdAt > costing.createdAt &&
         p.items.some((i) => i.productId === costItem.productId),
     );
-  const historyTotal = useMemo(
-    () =>
-      history.reduce(
-        (s, p) => s + (p.cancelledAt ? 0 : p.effectiveTotalMinor ?? p.totalMinor),
-        0,
-      ),
-    [history],
-  );
+  const { historicCost, cancelled } = useMemo(() => summarizePurchases(history), [history]);
 
   const quantityItem = quantityCorrection?.items.find(
     (item) => item.id === quantityItemId,
@@ -745,343 +752,163 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
   };
 
   return (
-    <div className="panel-enter mx-auto max-w-[1500px] space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-widest text-brand-700">
-            Inventario
-          </p>
-          <h2 className="text-xl font-extrabold tracking-tight text-slate-900">
-            Compras e ingresos
-          </h2>
-          <p className="text-xs text-slate-600 sm:text-sm">
-            Registrá mercadería y actualizá existencias en stock.
-          </p>
-        </div>
-        <Button
-          onClick={() => setOpen(true)}
-          className="gap-2 self-start sm:self-auto"
-        >
-          <Plus size={16} weight="bold" /> Registrar ingreso
-        </Button>
-      </div>
-
-      <section className="grid gap-3 sm:grid-cols-3">
-        <MetricCard
-          icon={<Receipt size={22} weight="duotone" />}
-          label="Ingresos registrados"
-          value={String(history.length)}
-          tone="brand"
-        />
-        <MetricCard
-          icon={<Wallet size={22} weight="duotone" />}
-          label="Costo histórico de compras"
-          value={formatMoney(historyTotal)}
-          tone="green"
-        />
-        <MetricCard
-          icon={<Package size={22} weight="duotone" />}
-          label="Productos en catálogo"
-          value={String(data.products.length)}
-          tone="blue"
-        />
-      </section>
-
-      <Card className="overflow-hidden">
-        <div className="border-b border-slate-100 px-4 py-3 sm:px-5 sm:py-3.5">
-          <h3 className="text-sm font-bold text-slate-900">
-            Historial de ingresos
-          </h3>
-          <p className="text-xs text-slate-600">
-            Comprobantes y compras de mercadería registrados
-          </p>
-        </div>
-        {loadingHistory ? (
-          <p className="p-8 text-center text-sm font-medium text-slate-600">
-            Cargando ingresos…
-          </p>
-        ) : historyError ? (
-          <p
-            role="alert"
-            className="p-8 text-center text-sm font-semibold text-rose-600"
-          >
-            {historyError}
-          </p>
-        ) : history.length === 0 ? (
-          <div className="grid place-items-center gap-2 p-12 text-center">
-            <div className="grid h-12 w-12 place-items-center rounded-2xl bg-slate-100 text-slate-400">
-              <Package size={28} />
-            </div>
-            <p className="text-sm font-semibold text-slate-600">
-              Todavía no hay ingresos registrados.
-            </p>
-            <p className="text-xs text-slate-600">
-              Los comprobantes de compra confirmados aparecerán listados aquí.
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {visibleHistory.map((p) => (
-              <div
-                key={p.id}
-                ref={p.id === linkedPurchase ? linkedRow : undefined}
-                tabIndex={p.id === linkedPurchase ? -1 : undefined}
-                className={`flex flex-col gap-3 p-4 transition-colors hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4 ${p.id === linkedPurchase ? "bg-amber-50 ring-2 ring-inset ring-amber-400" : ""}`}
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900">
-                      {p.supplierName}
-                    </span>
-                    {p.cancelledAt && <Badge tone="rose">Anulada</Badge>}
-                    {p.invoiceNumber ? (
-                      <span className="rounded-md border border-slate-200 bg-slate-100/70 px-1.5 py-0.5 text-xs font-semibold text-slate-600">
-                        {p.invoiceNumber}
-                      </span>
-                    ) : (
-                      <span className="text-xs italic text-slate-600">
-                        Sin comprobante
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    {purchaseDateTimeFormatter.format(new Date(p.createdAt))}{" "}
-                    · Registrado por{" "}
-                    <span className="font-medium text-slate-700">
-                      {p.createdByUserName}
-                    </span>
-                  </p>
-                  {p.items && p.items.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {p.items.map((item, idx) => (
-                        <span
-                          key={idx}
-                          className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600"
-                        >
-                          <span className="font-semibold text-slate-800">
-                            {((item.effectiveQuantityMinor ?? item.quantityMinor) / 1000).toLocaleString(
-                              "es-AR",
-                              {
-                                maximumFractionDigits: 3,
-                              },
-                            )}
-                          </span>
-                          {item.effectiveQuantityMinor !== undefined && (
-                            <span className="font-normal">
-                              (original: {(item.quantityMinor / 1000).toLocaleString(
-                                "es-AR",
-                                { maximumFractionDigits: 3 },
-                              )})
-                            </span>
-                          )}
-                          <span>{item.effectiveProductName ?? item.productName}</span>
-                          {item.effectiveProductName && <span className="font-normal">(original: {item.productName})</span>}
-                          {canCorrectPurchases && !p.cancelledAt && <button type="button" className="font-semibold text-brand-700 underline" onClick={() => openDocumentAction(p, item.id)}>Corregir producto</button>}
-                          {item.effectiveUnitCostMinor !== undefined && (
-                            <span className="font-normal">
-                              · Costo corregido:{" "}
-                              {formatMoney(item.effectiveUnitCostMinor)}{" "}
-                              (original: {formatMoney(item.unitCostMinor)})
-                            </span>
-                          )}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {p.notes ? (
-                    <p className="text-xs italic text-slate-500">
-                      Nota: {p.notes}
-                    </p>
-                  ) : null}
-                </div>
-                <div className="flex items-center justify-between sm:flex-col sm:items-end sm:justify-center">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600 sm:hidden">
-                    Total
-                  </span>
-                  <Badge tone="green">
-                    {formatMoney(p.effectiveTotalMinor ?? p.totalMinor)}
-                  </Badge>
-                  {p.effectiveTotalMinor !== undefined && (
-                    <span className="mt-1 text-xs text-slate-600">
-                      Original: {formatMoney(p.totalMinor)}
-                    </span>
-                  )}
-                  {canCorrectPurchases && !p.cancelledAt && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="mt-2"
-                      onClick={() => beginCorrection(p)}
-                    >
-                      Corregir datos
-                    </Button>
-                  )}
-                  {canCorrectPurchases && !p.cancelledAt && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="mt-2"
-                      onClick={() => beginCostCorrection(p)}
-                    >
-                      Corregir costo
-                    </Button>
-                  )}
-                  {canCorrectPurchases && !p.cancelledAt && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="mt-2"
-                      onClick={() => beginQuantityCorrection(p)}
-                    >
-                      Corregir cantidad
-                    </Button>
-                  )}
-                  {canCorrectPurchases && !p.cancelledAt && (
-                    <Button type="button" variant="secondary" className="mt-2" onClick={() => openDocumentAction(p)}>
-                      Anular compra
-                    </Button>
-                  )}
-                  {p.cancelledAt && <p className="mt-1 text-xs text-rose-700">{p.cancellationReason}</p>}
-                </div>
-              </div>
-            ))}
-            {history.length > visibleHistory.length && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
-                <span className="text-xs text-slate-600">
-                  Mostrando {visibleHistory.length} de {history.length} ingresos
-                </span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() =>
-                    setVisibleHistoryLimit(
-                      (current) =>
-                        Math.max(current, effectiveHistoryLimit) +
-                        HISTORY_PAGE_SIZE,
-                    )
-                  }
-                >
-                  Mostrar más ingresos
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
-
-      <Modal
+    <div className="panel-enter pur-page">
+      <PurchaseWorkspace
+        docs={visibleHistory}
+        count={history.length}
+        matched={matches.length}
+        cancelled={cancelled}
+        search={supplierSearch}
+        statusFilter={statusFilter}
+        changeSearch={(q) => {
+          setSupplierSearch(q);
+          setVisibleHistoryLimit(HISTORY_PAGE_SIZE);
+        }}
+        changeStatus={(s) => {
+          setStatusFilter(s);
+          setVisibleHistoryLimit(HISTORY_PAGE_SIZE);
+        }}
+        products={data.products.length}
+        historicCost={historicCost}
+        loading={loadingHistory}
+        error={historyError}
+        linked={linkedPurchase}
+        select={selectPurchase}
+        more={() =>
+          setVisibleHistoryLimit(
+            (current) =>
+              Math.max(current, effectiveHistoryLimit) + HISTORY_PAGE_SIZE,
+          )
+        }
+        create={() => setOpen(true)}
+        canCorrect={canCorrectPurchases}
+        correctData={beginCorrection}
+        correctCost={beginCostCorrection}
+        correctQuantity={beginQuantityCorrection}
+        documentAction={openDocumentAction}
+      />
+      <OperationDialog
         open={costing !== null}
         onClose={() => setCosting(null)}
         closeDisabled={costMutation.isPending}
         title="Corregir costo de compra"
         description="Los costos ya registrados en ventas se mantienen."
-        width="max-w-xl"
+        width={780}
+        area="Compras"
+        crumb="Correcciones · Costo"
       >
         <form
-          className="grid gap-4"
+          className="op-form grid gap-4"
           onSubmit={submitCost}
           aria-busy={costMutation.isPending}
         >
-          {costing && (
-            <p className="text-sm text-slate-700">
-              {costing.supplierName} · Ingreso original:{" "}
-              {purchaseDateFormatter.format(
-                new Date(costing.createdAt),
-              )}{" "}
-              · Registrado por {costing.createdByUserName}
-            </p>
-          )}
-          <Field label="Producto de la compra">
-            <Select
-              value={costItemId}
-              disabled={costMutation.isPending}
-              onChange={(e) =>
-                costing && chooseCostItem(costing, e.target.value)
-              }
-            >
-              {costing?.items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.productName}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {costItem && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-              <p>
-                Cantidad registrada:{" "}
-                {((costItem.effectiveQuantityMinor ?? costItem.quantityMinor) / 1000).toLocaleString("es-AR", {
-                  maximumFractionDigits: 3,
-                })}
-                {costItem.effectiveQuantityMinor !== undefined && (
-                  <> (original: {(costItem.quantityMinor / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })})</>
-                )}
-              </p>
-              <p>Costo original: {formatMoney(costItem.unitCostMinor)}</p>
-              <p>
-                Costo vigente de esta línea:{" "}
-                {formatMoney(
-                  costItem.effectiveUnitCostMinor ?? costItem.unitCostMinor,
-                )}
-              </p>
-              <p className="mt-1">Las cantidades y el stock no se modifican.</p>
-            </div>
-          )}
-          <Field label="Costo unitario correcto">
-            <Input
-              inputMode="decimal"
-              disabled={costMutation.isPending}
-              value={costValue}
-              onChange={(e) => setCostValue(e.target.value)}
-            />
-          </Field>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-            <p>
-              Importe de la línea:{" "}
-              {proposedLine == null ? "—" : formatMoney(proposedLine)}
-            </p>
-            <p className="font-semibold">
-              Importe corregido del ingreso:{" "}
-              {proposedTotal == null ? "—" : formatMoney(proposedTotal)}
-            </p>
-          </div>
-          <p className="text-sm text-slate-600">
-            {costSource === "MANUAL"
-              ? "El producto tiene un costo manual; no se cambiará."
-              : costSource === "RECIPE"
-                ? "El costo del producto se calcula con su receta de ingredientes."
-              : newerPurchase
-                ? "Hay una compra más nueva: el costo vigente del producto se conserva."
-                : "El costo vigente respeta las compras más recientes y cualquier costo manual."}
-          </p>
-          <Field label="Motivo">
-            <Input
-              maxLength={500}
-              disabled={costMutation.isPending}
-              value={costReason}
-              onChange={(e) => setCostReason(e.target.value)}
-            />
-          </Field>
-          <Field
-            label="PIN autorizador"
-            hint="Código de usuario autorizado para gestionar compras."
-          >
-            <Input
-              aria-label="PIN autorizador"
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              disabled={costMutation.isPending}
-              value={costPin}
-              onChange={(e) => setCostPin(e.target.value.replace(/\D/g, ""))}
-            />
-          </Field>
+          <OperationSection title="Ingreso seleccionado">
+            {costing && (
+              <OperationIdentity
+                name={costing.supplierName}
+                detail={`${costing.invoiceNumber || "Sin comprobante"} · ${purchaseDateFormatter.format(new Date(costing.createdAt))} · Registrado por ${costing.createdByUserName}`}
+                badge={
+                  costing.items.length === 1
+                    ? "1 artículo"
+                    : `${costing.items.length} artículos`
+                }
+              />
+            )}
+            <OperationGrid columns={2}>
+              <Field label="Producto de la compra">
+                <Select
+                  value={costItemId}
+                  disabled={costMutation.isPending}
+                  onChange={(e) => costing && chooseCostItem(costing, e.target.value)}
+                >
+                  {costing?.items.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.productName}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {costItem && (
+                <OperationMetric
+                  label="Cantidad registrada"
+                  value={`${((costItem.effectiveQuantityMinor ?? costItem.quantityMinor) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} unidades`}
+                  hint={
+                    costItem.effectiveQuantityMinor !== undefined
+                      ? `Original: ${(costItem.quantityMinor / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })}`
+                      : undefined
+                  }
+                />
+              )}
+            </OperationGrid>
+          </OperationSection>
+          <OperationSection title="Costo y efecto en el ingreso">
+            <OperationGrid columns={3}>
+              {costItem && (
+                <OperationMetric
+                  label="Costo vigente por unidad"
+                  value={formatMoney(
+                    costItem.effectiveUnitCostMinor ?? costItem.unitCostMinor,
+                  )}
+                  hint={`Costo original: ${formatMoney(costItem.unitCostMinor)}`}
+                />
+              )}
+              <Field label="Costo unitario correcto">
+                <Input
+                  inputMode="decimal"
+                  disabled={costMutation.isPending}
+                  value={costValue}
+                  onChange={(e) => setCostValue(e.target.value)}
+                />
+              </Field>
+              <OperationMetric
+                label="Importe corregido del ingreso"
+                value={proposedTotal == null ? "—" : formatMoney(proposedTotal)}
+                hint={`Importe de la línea: ${proposedLine == null ? "—" : formatMoney(proposedLine)}`}
+                tone="positive"
+              />
+            </OperationGrid>
+            <OperationNote>
+              {costSource === "MANUAL"
+                ? "El producto tiene un costo manual; no se cambiará."
+                : costSource === "RECIPE"
+                  ? "El costo del producto se calcula con su receta de ingredientes."
+                  : newerPurchase
+                    ? "Hay una compra más nueva: el costo vigente del producto se conserva."
+                    : "El costo vigente respeta las compras más recientes y cualquier costo manual."}
+            </OperationNote>
+          </OperationSection>
+          <OperationSection title="Autorización">
+            <OperationGrid columns={2}>
+              <Field label="Motivo">
+                <Input
+                  maxLength={500}
+                  disabled={costMutation.isPending}
+                  value={costReason}
+                  onChange={(e) => setCostReason(e.target.value)}
+                />
+              </Field>
+              <Field
+                label="PIN autorizador"
+                hint="Código de usuario autorizado para gestionar compras."
+              >
+                <Input
+                  aria-label="PIN autorizador"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  disabled={costMutation.isPending}
+                  value={costPin}
+                  onChange={(e) => setCostPin(e.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
           {costError && (
             <p role="alert" className="text-sm font-semibold text-rose-700">
               {costError}
             </p>
           )}
-          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1093,114 +920,130 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
             <Button type="submit" disabled={costMutation.isPending}>
               {costMutation.isPending ? "Guardando…" : "Guardar costo"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={quantityCorrection !== null}
         onClose={() => setQuantityCorrection(null)}
         closeDisabled={quantityMutation.isPending}
         title="Corregir cantidad de compra"
         description="Corrige la compra registrada. Las existencias actuales no se modifican."
-        width="max-w-xl"
+        width={780}
+        area="Compras"
+        crumb="Correcciones · Cantidad"
       >
         <form
-          className="grid gap-4"
+          className="op-form grid gap-4"
           onSubmit={submitQuantityCorrection}
           aria-busy={quantityMutation.isPending}
         >
-          {quantityCorrection && (
-            <p className="text-sm text-slate-700">
-              {quantityCorrection.supplierName} · Ingreso original:{" "}
-              {purchaseDateFormatter.format(
-                new Date(quantityCorrection.createdAt),
-              )}{" "}
-              · Registrado por {quantityCorrection.createdByUserName}
-            </p>
-          )}
-          <Field label="Producto de la compra">
-            <Select
-              aria-label="Producto de la compra"
-              value={quantityItemId}
-              disabled={quantityMutation.isPending}
-              onChange={(event) =>
-                quantityCorrection &&
-                chooseQuantityItem(quantityCorrection, event.target.value)
-              }
-            >
-              {quantityCorrection?.items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.productName}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {quantityItem && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-              <p>
-                Cantidad original: {(quantityItem.quantityMinor / 1000).toLocaleString("es-AR", {
-                  maximumFractionDigits: 3,
-                })}
-              </p>
-              <p className="font-semibold">
-                Cantidad efectiva actual: {(
-                  (quantityItem.effectiveQuantityMinor ?? quantityItem.quantityMinor) /
-                  1000
-                ).toLocaleString("es-AR", { maximumFractionDigits: 3 })}
-              </p>
-              <p>Costo unitario efectivo: {formatMoney(quantityItem.effectiveUnitCostMinor ?? quantityItem.unitCostMinor)}</p>
-            </div>
-          )}
-          <Field label="Cantidad correcta">
-            <Input
-              inputMode="decimal"
-              disabled={quantityMutation.isPending}
-              value={quantityValue}
-              onChange={(event) => setQuantityValue(event.target.value)}
-            />
-          </Field>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-            <p>
-              Importe efectivo de la línea: {" "}
-              {proposedQuantityLine == null ? "—" : formatMoney(proposedQuantityLine)}
-            </p>
-            <p className="font-semibold">
-              Importe efectivo del ingreso: {" "}
-              {proposedQuantityTotal == null ? "—" : formatMoney(proposedQuantityTotal)}
-            </p>
-            <p className="mt-1">
-              Corrige la compra registrada. Las existencias actuales no se modifican.
-            </p>
-          </div>
-          <Field label="Motivo">
-            <Input
-              maxLength={500}
-              disabled={quantityMutation.isPending}
-              value={quantityReason}
-              onChange={(event) => setQuantityReason(event.target.value)}
-            />
-          </Field>
-          <Field
-            label="PIN autorizador"
-            hint="Código de usuario autorizado para gestionar compras."
-          >
-            <Input
-              aria-label="PIN autorizador"
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              disabled={quantityMutation.isPending}
-              value={quantityPin}
-              onChange={(event) => setQuantityPin(event.target.value.replace(/\D/g, ""))}
-            />
-          </Field>
+          <OperationSection title="Ingreso seleccionado">
+            {quantityCorrection && (
+              <OperationIdentity
+                name={quantityCorrection.supplierName}
+                detail={`${quantityCorrection.invoiceNumber || "Sin comprobante"} · ${purchaseDateFormatter.format(new Date(quantityCorrection.createdAt))} · Registrado por ${quantityCorrection.createdByUserName}`}
+                badge={
+                  quantityCorrection.items.length === 1
+                    ? "1 artículo"
+                    : `${quantityCorrection.items.length} artículos`
+                }
+              />
+            )}
+            <OperationGrid columns={2}>
+              <Field label="Producto de la compra">
+                <Select
+                  aria-label="Producto de la compra"
+                  value={quantityItemId}
+                  disabled={quantityMutation.isPending}
+                  onChange={(event) =>
+                    quantityCorrection &&
+                    chooseQuantityItem(quantityCorrection, event.target.value)
+                  }
+                >
+                  {quantityCorrection?.items.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.productName}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {quantityItem && (
+                <OperationMetric
+                  label="Costo unitario efectivo"
+                  value={formatMoney(
+                    quantityItem.effectiveUnitCostMinor ?? quantityItem.unitCostMinor,
+                  )}
+                />
+              )}
+            </OperationGrid>
+          </OperationSection>
+          <OperationSection title="Cantidad y total efectivo">
+            <OperationGrid columns={3}>
+              {quantityItem && (
+                <OperationMetric
+                  label="Cantidad vigente"
+                  value={`${((quantityItem.effectiveQuantityMinor ?? quantityItem.quantityMinor) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} unidades`}
+                  hint={`Cantidad original: ${(quantityItem.quantityMinor / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })}`}
+                />
+              )}
+              <Field label="Cantidad correcta">
+                <Input
+                  inputMode="decimal"
+                  disabled={quantityMutation.isPending}
+                  value={quantityValue}
+                  onChange={(event) => setQuantityValue(event.target.value)}
+                />
+              </Field>
+              <OperationMetric
+                label="Importe efectivo del ingreso"
+                value={
+                  proposedQuantityTotal == null ? "—" : formatMoney(proposedQuantityTotal)
+                }
+                hint={`Importe efectivo de la línea: ${proposedQuantityLine == null ? "—" : formatMoney(proposedQuantityLine)}`}
+                tone="positive"
+              />
+            </OperationGrid>
+          </OperationSection>
+          <OperationNote>
+            La corrección actualiza la cantidad documental de la compra; no mueve las
+            existencias actuales ni reescribe ventas anteriores.
+          </OperationNote>
+          <OperationSection title="Autorización">
+            <OperationGrid columns={2}>
+              <Field label="Motivo">
+                <Input
+                  maxLength={500}
+                  disabled={quantityMutation.isPending}
+                  value={quantityReason}
+                  onChange={(event) => setQuantityReason(event.target.value)}
+                />
+              </Field>
+              <Field
+                label="PIN autorizador"
+                hint="Código de usuario autorizado para gestionar compras."
+              >
+                <Input
+                  aria-label="PIN autorizador"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  disabled={quantityMutation.isPending}
+                  value={quantityPin}
+                  onChange={(event) =>
+                    setQuantityPin(event.target.value.replace(/\D/g, ""))
+                  }
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
           {quantityError && (
             <p role="alert" className="text-sm font-semibold text-rose-700">
               {quantityError}
             </p>
           )}
-          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1212,100 +1055,117 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
             <Button type="submit" disabled={quantityMutation.isPending}>
               {quantityMutation.isPending ? "Guardando…" : "Guardar cantidad"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={correcting !== null}
         onClose={() => setCorrecting(null)}
         closeDisabled={correction.isPending}
         title="Corregir datos de compra"
         description="No cambia cantidades, costos ni stock."
-        width="max-w-xl"
+        width={780}
+        area="Compras"
+        crumb="Correcciones · Datos del comprobante"
       >
         <form
-          className="grid gap-4"
+          className="op-form grid gap-4"
           onSubmit={submitCorrection}
           aria-busy={correction.isPending}
         >
           {correcting && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-              <p>
-                Ingreso original:{" "}
-                {purchaseDateFormatter.format(
-                  new Date(correcting.createdAt),
-                )}{" "}
-                · Registrado por {correcting.createdByUserName}
-              </p>
-              <p className="mt-1 font-semibold">
-                Total: {formatMoney(correcting.totalMinor)}
-              </p>
-              {correcting.items.map((item) => (
-                <p key={item.id}>
-                  {(item.quantityMinor / 1000).toLocaleString("es-AR", {
-                    maximumFractionDigits: 3,
-                  })}{" "}
-                  × {item.productName} · {formatMoney(item.unitCostMinor)} por
-                  unidad
-                </p>
-              ))}
-            </div>
+            <OperationIdentity
+              name={correcting.supplierName}
+              detail={`${correcting.invoiceNumber || "Sin comprobante"} · ${purchaseDateFormatter.format(new Date(correcting.createdAt))} · Registrado por ${correcting.createdByUserName}`}
+              badge="Ingreso original"
+            />
           )}
-          <Field label="Proveedor">
-            <Input
-              disabled={correction.isPending}
-              maxLength={160}
-              value={correctionSupplier}
-              onChange={(e) => setCorrectionSupplier(e.target.value)}
-            />
-          </Field>
-          <Field label="Comprobante">
-            <Input
-              disabled={correction.isPending}
-              maxLength={160}
-              value={correctionInvoice}
-              onChange={(e) => setCorrectionInvoice(e.target.value)}
-            />
-          </Field>
-          <Field label="Notas">
-            <Input
-              disabled={correction.isPending}
-              maxLength={1000}
-              value={correctionNotes}
-              onChange={(e) => setCorrectionNotes(e.target.value)}
-            />
-          </Field>
-          <Field label="Motivo">
-            <Input
-              disabled={correction.isPending}
-              maxLength={500}
-              value={correctionReason}
-              onChange={(e) => setCorrectionReason(e.target.value)}
-            />
-          </Field>
-          <Field
-            label="PIN autorizador"
-            hint="Código de usuario autorizado para gestionar compras."
-          >
-            <Input
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              disabled={correction.isPending}
-              aria-label="PIN autorizador"
-              value={correctionPin}
-              onChange={(e) =>
-                setCorrectionPin(e.target.value.replace(/\D/g, ""))
-              }
-            />
-          </Field>
+          {correcting && (
+            <OperationSection title="Ingreso original">
+              <OperationGrid columns={2}>
+                <OperationMetric
+                  label="Total original"
+                  value={formatMoney(correcting.totalMinor)}
+                  hint={`${correcting.items.length} ${correcting.items.length === 1 ? "artículo" : "artículos"}`}
+                />
+                <OperationNote>
+                  {correcting.items.map((item) => (
+                    <span key={item.id} className="block">
+                      {(item.quantityMinor / 1000).toLocaleString("es-AR", {
+                        maximumFractionDigits: 3,
+                      })}{" "}
+                      × {item.productName} · {formatMoney(item.unitCostMinor)} por unidad
+                    </span>
+                  ))}
+                </OperationNote>
+              </OperationGrid>
+            </OperationSection>
+          )}
+          <OperationSection title="Datos del comprobante">
+            <OperationGrid columns={2}>
+              <Field label="Proveedor">
+                <Input
+                  disabled={correction.isPending}
+                  maxLength={160}
+                  value={correctionSupplier}
+                  onChange={(e) => setCorrectionSupplier(e.target.value)}
+                />
+              </Field>
+              <Field label="Comprobante">
+                <Input
+                  disabled={correction.isPending}
+                  maxLength={160}
+                  value={correctionInvoice}
+                  onChange={(e) => setCorrectionInvoice(e.target.value)}
+                />
+              </Field>
+              <Field label="Notas">
+                <Input
+                  disabled={correction.isPending}
+                  maxLength={1000}
+                  value={correctionNotes}
+                  onChange={(e) => setCorrectionNotes(e.target.value)}
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
+          <OperationNote>
+            Esta corrección solo actualiza los datos del documento; no cambia cantidades,
+            costos ni existencias.
+          </OperationNote>
+          <OperationSection title="Autorización">
+            <OperationGrid columns={2}>
+              <Field label="Motivo">
+                <Input
+                  disabled={correction.isPending}
+                  maxLength={500}
+                  value={correctionReason}
+                  onChange={(e) => setCorrectionReason(e.target.value)}
+                />
+              </Field>
+              <Field
+                label="PIN autorizador"
+                hint="Código de usuario autorizado para gestionar compras."
+              >
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  disabled={correction.isPending}
+                  aria-label="PIN autorizador"
+                  value={correctionPin}
+                  onChange={(e) => setCorrectionPin(e.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
           {correctionError && (
             <p role="alert" className="text-sm font-semibold text-rose-700">
               {correctionError}
             </p>
           )}
-          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1317,126 +1177,135 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
             <Button type="submit" disabled={correction.isPending}>
               {correction.isPending ? "Guardando…" : "Guardar cambios"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={open}
         onClose={() => setOpen(false)}
         closeDisabled={mutation.isPending}
-        width="max-w-3xl"
+        width={860}
         title="Registrar ingreso"
         description="El stock y costo de los artículos se actualizarán al confirmar el ingreso."
+        area="Compras"
+        crumb="Recepción de mercadería"
       >
         <form
-          className="grid gap-4"
+          className="op-form grid gap-4"
           onSubmit={submit}
           aria-busy={mutation.isPending}
         >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Proveedor">
-              <Input
-                value={supplier}
-                onChange={(e) => setSupplier(e.target.value)}
-                autoFocus
-                placeholder="Nombre o razón social"
-              />
-            </Field>
-            <Field label="Comprobante">
-              <Input
-                value={invoice}
-                onChange={(e) => setInvoice(e.target.value)}
-                placeholder="Ej. Factura A-0001-00001234"
-              />
-            </Field>
-          </div>
-          <Field label="Notas">
-            <Input
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Observaciones o detalle adicional (opcional)"
-            />
-          </Field>
-
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-700">
-              Líneas del comprobante
-            </label>
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-3">
-              {needsProductFilter && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Input
-                    aria-label="Filtrar producto del ingreso"
-                    placeholder="Buscar producto por nombre o código…"
-                    value={productFilter}
-                    onChange={(e) => setProductFilter(e.target.value)}
-                    className="h-9 max-w-sm"
-                  />
-                  <span className="text-xs text-slate-600">
-                    Mostrando hasta {PRODUCT_OPTION_LIMIT} de{" "}
-                    {eligibleProducts.length} productos
-                  </span>
-                </div>
-              )}
-              {lines.map((l, i) => (
-                <PurchaseLineRow
-                  key={i}
-                  index={i}
-                  line={l}
-                  canRemove={lines.length > 1}
-                  filteredProducts={filteredEligibleProducts}
-                  filteredProductIds={filteredEligibleProductIds}
-                  eligibleProductsById={eligibleProductsById}
-                  onUpdate={updateLine}
-                  onRemove={removeLine}
+          <OperationSection title="Datos de recepción">
+            <OperationGrid columns={2}>
+              <Field label="Proveedor">
+                <Input
+                  value={supplier}
+                  onChange={(e) => setSupplier(e.target.value)}
+                  autoFocus
+                  placeholder="Nombre o razón social"
                 />
-              ))}
-              <div className="pt-1">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="gap-1.5"
-                  onClick={() =>
-                    setLines((ls) => [
-                      ...ls,
-                      { productId: "", quantity: "", cost: "" },
-                    ])
-                  }
-                >
-                  <Plus size={15} weight="bold" /> Agregar línea
-                </Button>
+              </Field>
+              <Field label="Comprobante">
+                <Input
+                  value={invoice}
+                  onChange={(e) => setInvoice(e.target.value)}
+                  placeholder="Ej. Factura A-0001-00001234"
+                />
+              </Field>
+              <Field label="Notas">
+                <Input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Observaciones o detalle adicional (opcional)"
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
+
+          <OperationSection
+            title="Líneas del ingreso"
+            aside={`${lines.length} ${lines.length === 1 ? "línea" : "líneas"}`}
+          >
+            <div className="space-y-2">
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+                {needsProductFilter && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Input
+                      aria-label="Filtrar producto del ingreso"
+                      placeholder="Buscar producto por nombre o código…"
+                      value={productFilter}
+                      onChange={(e) => setProductFilter(e.target.value)}
+                      className="h-9 max-w-sm"
+                    />
+                    <span className="text-xs text-slate-600">
+                      Mostrando hasta {PRODUCT_OPTION_LIMIT} de {eligibleProducts.length}{" "}
+                      productos
+                    </span>
+                  </div>
+                )}
+                {lines.map((l, i) => (
+                  <PurchaseLineRow
+                    key={i}
+                    index={i}
+                    line={l}
+                    canRemove={lines.length > 1}
+                    filteredProducts={filteredEligibleProducts}
+                    filteredProductIds={filteredEligibleProductIds}
+                    eligibleProductsById={eligibleProductsById}
+                    onUpdate={updateLine}
+                    onRemove={removeLine}
+                  />
+                ))}
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="gap-1.5"
+                    onClick={() =>
+                      setLines((ls) => [...ls, { productId: "", quantity: "", cost: "" }])
+                    }
+                  >
+                    <Plus size={15} weight="bold" /> Agregar línea
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
+          </OperationSection>
 
-          <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-            <div>
-              <span className="text-xs font-bold text-slate-600">
-                Total del ingreso
-              </span>
-              <p className="text-xs text-slate-600">
-                Suma calculada según cantidades y costos
-              </p>
-            </div>
-            <span className="text-xl font-extrabold tracking-tight text-slate-900">
-              {formatMoney(total)}
-            </span>
-          </div>
+          <OperationSection title="Resumen">
+            <OperationGrid columns={2}>
+              <OperationMetric
+                label="Artículos"
+                value={`${lines.length} ${lines.length === 1 ? "línea" : "líneas"}`}
+                hint={`${lines.reduce((sum, line) => sum + (parseStockInput(line.quantity) || 0), 0) / 1000} unidades`}
+              />
+              <OperationMetric
+                label="Total del ingreso"
+                value={formatMoney(total)}
+                hint="Según cantidades y costos"
+                tone="positive"
+              />
+            </OperationGrid>
+          </OperationSection>
 
-          <Field
-            label="PIN autorizador"
-            hint="Código numérico de usuario autorizado para registrar compras."
-          >
-            <Input
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              placeholder="••••"
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-            />
-          </Field>
+          <OperationSection title="Autorización">
+            <OperationGrid columns={2}>
+              <Field
+                label="PIN autorizador"
+                hint="Código numérico de usuario autorizado para registrar compras."
+              >
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="••••"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
 
           {error && (
             <p role="alert" className="text-xs font-semibold text-rose-600">
@@ -1444,7 +1313,7 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1456,104 +1325,189 @@ export function PurchasesPage({ data }: { data: BootstrapDto }) {
             <Button type="submit" disabled={mutation.isPending}>
               {mutation.isPending ? "Guardando…" : "Confirmar ingreso"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
-      <Modal
+      </OperationDialog>
+      <OperationDialog
         open={documentAction !== null}
-        onClose={() => { if (!documentActionPending) setDocumentAction(null); }}
+        onClose={() => {
+          if (!documentActionPending) setDocumentAction(null);
+        }}
         closeDisabled={documentActionPending}
         title={documentAction?.itemId ? "Corregir producto de compra" : "Anular compra"}
-        description={documentAction?.itemId ? "Sólo cambia la referencia documental futura; no mueve existencias ni revalúa ventas anteriores." : "Se excluye del total de compras y de costos de referencia nuevos. No modifica stock ni caja."}
-        width="max-w-xl"
+        description={
+          documentAction?.itemId
+            ? "Sólo cambia la referencia documental futura; no mueve existencias ni revalúa ventas anteriores."
+            : "Se excluye del total de compras y de costos de referencia nuevos. No modifica stock ni caja."
+        }
+        width={760}
+        area="Compras"
+        crumb={
+          documentAction?.itemId
+            ? "Correcciones · Referencia documental"
+            : "Correcciones · Confirmación"
+        }
       >
-        {documentAction && <form className="grid gap-4" onSubmit={submitDocumentAction} aria-busy={documentActionPending}>
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-            <strong>Vista previa:</strong> {documentAction.itemId ? "Se conservará el producto original; sólo cambiará el producto vigente para referencias futuras válidas." : `El importe vigente ${formatMoney(documentAction.purchase.effectiveTotalMinor ?? documentAction.purchase.totalMinor)} dejará de contarse como compra. Existencias, ventas, costo de ventas y caja permanecen intactos.`}
-          </div>
-          {documentAction.itemId && (
-            <>
-              {needsDocumentActionFilter && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Input
-                    aria-label="Buscar producto vigente"
-                    placeholder="Buscar producto por nombre o código…"
-                    value={documentActionProductFilter}
-                    onChange={(event) =>
-                      setDocumentActionProductFilter(event.target.value)
-                    }
-                    className="h-9 max-w-sm"
+        {documentAction && (
+          <form
+            className="op-form grid gap-4"
+            onSubmit={submitDocumentAction}
+            aria-busy={documentActionPending}
+          >
+            <OperationIdentity
+              name={documentAction.purchase.supplierName}
+              detail={`${documentAction.purchase.invoiceNumber || "Sin comprobante"} · ${purchaseDateFormatter.format(new Date(documentAction.purchase.createdAt))} · ${documentAction.purchase.items.length} ${documentAction.purchase.items.length === 1 ? "artículo" : "artículos"}`}
+              badge={documentAction.itemId ? "Referencia original" : "Vigente"}
+            />
+            <OperationSection
+              title={documentAction.itemId ? "Línea del ingreso" : "Ingreso que se anulará"}
+            >
+              <OperationGrid columns={2}>
+                {documentAction.itemId ? (
+                  <>
+                    <OperationMetric
+                      label="Producto original"
+                      value={
+                        documentAction.purchase.items.find(
+                          (item) => item.id === documentAction.itemId,
+                        )?.productName ?? "—"
+                      }
+                    />
+                    <OperationMetric
+                      label="Producto vigente"
+                      value={
+                        documentActionProductId
+                          ? (activeProductsById.get(documentActionProductId)?.product
+                              .name ?? "—")
+                          : "Elegí el producto corregido"
+                      }
+                    />
+                  </>
+                ) : (
+                  <>
+                    <OperationMetric
+                      label="Importe vigente"
+                      value={formatMoney(
+                        documentAction.purchase.effectiveTotalMinor ??
+                          documentAction.purchase.totalMinor,
+                      )}
+                      hint="Se excluye del total de compras"
+                      tone="warning"
+                    />
+                    <OperationMetric label="Estado" value="Vigente" />
+                  </>
+                )}
+              </OperationGrid>
+            </OperationSection>
+            {documentAction.itemId && (
+              <>
+                <OperationSection title="Referencia documental corregida">
+                  {needsDocumentActionFilter && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Input
+                        aria-label="Buscar producto vigente"
+                        placeholder="Buscar producto por nombre o código…"
+                        value={documentActionProductFilter}
+                        onChange={(event) =>
+                          setDocumentActionProductFilter(event.target.value)
+                        }
+                        className="h-9 max-w-sm"
+                      />
+                      <span className="text-xs text-slate-600">
+                        Mostrando hasta {PRODUCT_OPTION_LIMIT} de {activeProducts.length}{" "}
+                        productos
+                      </span>
+                    </div>
+                  )}
+                  <Field label="Producto vigente">
+                    <Select
+                      value={documentActionProductId}
+                      onChange={(event) => setDocumentActionProductId(event.target.value)}
+                    >
+                      <option value="">Elegir producto…</option>
+                      {documentActionSelectProducts.map(({ product }) => (
+                        <option key={product.id} value={product.id}>
+                          {product.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </OperationSection>
+              </>
+            )}
+            {!documentAction.itemId && (
+              <OperationSection title="Qué cambia al anular">
+                <OperationGrid columns={2}>
+                  <OperationMetric
+                    label="Total de compras"
+                    value={`Se excluyen ${formatMoney(documentAction.purchase.effectiveTotalMinor ?? documentAction.purchase.totalMinor)}`}
                   />
-                  <span className="text-xs text-slate-600">
-                    Mostrando hasta {PRODUCT_OPTION_LIMIT} de{" "}
-                    {activeProducts.length} productos
-                  </span>
-                </div>
-              )}
-              <Field label="Producto vigente">
-                <Select
-                  value={documentActionProductId}
-                  onChange={(event) =>
-                    setDocumentActionProductId(event.target.value)
-                  }
+                  <OperationMetric
+                    label="Costo de referencia futuro"
+                    value="Esta compra deja de contar"
+                  />
+                  <OperationMetric
+                    label="Stock, ventas previas y caja"
+                    value="Sin cambios"
+                  />
+                </OperationGrid>
+              </OperationSection>
+            )}
+            <OperationNote tone={documentAction.itemId ? "info" : "warning"}>
+              {documentAction.itemId
+                ? "La línea original permanece intacta para auditoría. El producto vigente se usará únicamente como referencia documental futura."
+                : "La compra original y su historial se conservan para auditoría. Existencias, ventas, costo de ventas y caja permanecen intactos."}
+            </OperationNote>
+            <OperationSection title="Autorización">
+              <OperationGrid columns={2}>
+                <Field
+                  label="Motivo"
+                  hint="Quedará registrado en el historial de auditoría."
                 >
-                  <option value="">Elegir producto…</option>
-                  {documentActionSelectProducts.map(({ product }) => (
-                    <option key={product.id} value={product.id}>
-                      {product.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </>
-          )}
-          <Field label="Motivo" hint="Quedará registrado en el historial de auditoría.">
-            <Input value={documentActionReason} maxLength={500} onChange={(event) => setDocumentActionReason(event.target.value)} />
-          </Field>
-          <Field label="PIN autorizador">
-            <Input type="password" inputMode="numeric" maxLength={8} value={documentActionPin} onChange={(event) => setDocumentActionPin(event.target.value.replace(/\D/g, ""))} />
-          </Field>
-          {documentActionError && <p role="alert" className="text-sm font-semibold text-rose-700">{documentActionError}</p>}
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <Button type="button" variant="secondary" disabled={documentActionPending} onClick={() => setDocumentAction(null)}>Volver</Button>
-            <Button type="submit" disabled={documentActionPending}>{documentActionPending ? "Guardando…" : documentAction.itemId ? "Guardar corrección" : "Anular compra"}</Button>
-          </div>
-        </form>}
-      </Modal>
+                  <Input
+                    value={documentActionReason}
+                    maxLength={500}
+                    onChange={(event) => setDocumentActionReason(event.target.value)}
+                  />
+                </Field>
+                <Field label="PIN autorizador">
+                  <Input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={documentActionPin}
+                    onChange={(event) =>
+                      setDocumentActionPin(event.target.value.replace(/\D/g, ""))
+                    }
+                  />
+                </Field>
+              </OperationGrid>
+            </OperationSection>
+            {documentActionError && (
+              <p role="alert" className="text-sm font-semibold text-rose-700">
+                {documentActionError}
+              </p>
+            )}
+            <OperationFooter>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={documentActionPending}
+                onClick={() => setDocumentAction(null)}
+              >
+                Volver
+              </Button>
+              <Button type="submit" disabled={documentActionPending}>
+                {documentActionPending
+                  ? "Guardando…"
+                  : documentAction.itemId
+                    ? "Guardar corrección"
+                    : "Anular compra"}
+              </Button>
+            </OperationFooter>
+          </form>
+        )}
+      </OperationDialog>
     </div>
-  );
-}
-
-function MetricCard({
-  icon,
-  label,
-  value,
-  tone,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  tone: "brand" | "amber" | "green" | "blue";
-}) {
-  const tones = {
-    brand: "text-brand-600 bg-brand-50",
-    amber: "text-amber-600 bg-amber-50",
-    green: "text-emerald-600 bg-emerald-50",
-    blue: "text-sky-600 bg-sky-50",
-  };
-  return (
-    <Card className="p-4 sm:p-5">
-      <div
-        className={`grid h-10 w-10 place-items-center rounded-xl ${tones[tone]}`}
-      >
-        {icon}
-      </div>
-      <p className="mt-3 text-xs font-bold uppercase tracking-wider text-slate-600">
-        {label}
-      </p>
-      <p className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900">
-        {value}
-      </p>
-    </Card>
   );
 }

@@ -166,7 +166,7 @@ test("paga el envío desde Repartidores y lo descuenta en cierre, historial y ti
   }, setup);
   expect(closed.differenceMinor).toBe(0);
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: "Historial", exact: true }).click();
   await page.getByRole("button", { name: "Ver informe", exact: true }).click();
   const report = page.getByRole("dialog", { name: "Informe de caja" });
@@ -252,7 +252,7 @@ test("previsualiza el informe sin cerrar y lo conserva en el historial al cerrar
   });
 
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: "Cerrar caja" }).click();
   await page
     .getByRole("dialog", { name: "Cerrar caja" })
@@ -320,9 +320,13 @@ test("previsualiza el informe sin cerrar y lo conserva en el historial al cerrar
     )
     .toBeNull();
   await page.keyboard.press("Escape");
-  await expect(
-    page.getByText(`#${setup.sessionNumber}`, { exact: true }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "Historial", exact: true }).click();
+  const historyRow = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: `#${setup.sessionNumber}`, exact: true }),
+  });
+  await expect(historyRow).toBeVisible();
+  await historyRow.getByRole("button", { name: "Ver informe", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Informe de caja" })).toBeVisible();
 });
 
 test("permite seleccionar secciones del informe y desglosa mesas por mozo con vista previa", async () => {
@@ -366,7 +370,7 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
   });
 
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: "Cerrar caja" }).click();
   await page
     .getByRole("dialog", { name: "Cerrar caja" })
@@ -457,7 +461,7 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
   });
 
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: /Conciliar y cerrar caja/ }).click();
   const closeDialog = page.getByRole("dialog", {
     name: "Conciliar y cerrar caja",
@@ -550,10 +554,11 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
   await expect(printModal).toBeHidden();
   await report.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(report).toBeHidden();
-  await expect(
-    page.getByText(`#${session.number}`, { exact: true }),
-  ).toBeVisible();
   await page.getByRole("button", { name: "Historial", exact: true }).click();
+  const historyRow = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: `#${session.number}`, exact: true }),
+  });
+  await expect(historyRow).toBeVisible();
   await page.getByRole("button", { name: "Ver informe", exact: true }).click();
   const historyReport = page.getByRole("dialog", { name: "Informe de caja" });
   for (const value of ["$ 4.500", "$ 4.400", "$ 1.500"]) {
@@ -612,7 +617,7 @@ test("mantiene listas extensas del informe desplazables y conserva el encabezado
   });
 
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: "Cerrar caja" }).click();
   await page
     .getByRole("dialog", { name: "Cerrar caja" })

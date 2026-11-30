@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   test,
   expect,
@@ -36,10 +37,15 @@ test("producto nuevo y edición: Enter avanza y Shift+Enter vuelve", async () =>
     .click();
   const create = page.getByRole("dialog", { name: "Nuevo producto" });
   const createName = create.getByLabel("Nombre", { exact: true });
+  const createCategory = create.getByLabel("Categoría", { exact: true });
   const createCode = create.getByLabel("Código", { exact: true });
   await createName.press("Enter");
+  await expect(createCategory).toBeFocused();
+  await createCategory.press("Enter");
   await expect(createCode).toBeFocused();
   await createCode.press("Shift+Enter");
+  await expect(createCategory).toBeFocused();
+  await createCategory.press("Shift+Enter");
   await expect(createName).toBeFocused();
   await create.getByRole("button", { name: "Cancelar" }).click();
 
@@ -49,12 +55,17 @@ test("producto nuevo y edición: Enter avanza y Shift+Enter vuelve", async () =>
     .click();
   const edit = page.getByRole("dialog", { name: /Editar ·/ });
   const editName = edit.getByLabel("Nombre", { exact: true });
+  const editCategory = edit.getByLabel("Categoría", { exact: true });
   const editCode = edit.getByLabel("Código", { exact: true });
   await expect(editName).toHaveValue(/\S/);
   const originalEditName = await editName.inputValue();
   await editName.press("Enter");
+  await expect(editCategory).toBeFocused();
+  await editCategory.press("Enter");
   await expect(editCode).toBeFocused();
   await editCode.press("Shift+Enter");
+  await expect(editCategory).toBeFocused();
+  await editCategory.press("Shift+Enter");
   await expect(editName).toBeFocused();
   await editName.fill("Borrador teclado E2E");
   await edit.getByRole("tab", { name: "Precios", exact: true }).click();
@@ -95,10 +106,7 @@ test("textarea conserva Enter y Shift+Enter sin cambiar el foco", async () => {
   await expect(notes).toBeFocused();
   await expect(notes).toHaveValue("\n\n");
   await dialog.getByRole("button", { name: "Cancelar" }).click();
-  await page
-    .getByRole("dialog", { name: "Cambios sin guardar" })
-    .getByRole("button", { name: "Descartar cambios" })
-    .click();
+  await resolveDiscardConfirmation(page, "discard");
 });
 
 test("Enter en el último campo de un formulario válido conserva el submit nativo", async () => {
@@ -165,7 +173,7 @@ test("combobox abierto: Enter selecciona la opción y no salta el campo", async 
     "11 5555-9900",
   );
   await expect(delivery).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
   await delivery.getByRole("button", { name: "Cerrar" }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(delivery).toBeHidden();
 });

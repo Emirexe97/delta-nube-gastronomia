@@ -74,7 +74,7 @@ test("dashboard loads first; route chunks load on demand and every route renders
   expect(initialRequests.some(url => /settings-page|reports-page/.test(url))).toBe(false);
 
   const routes = [
-    ["Salón", "salon", "tables-page", "Salón"], ["Pedidos", "pedidos", "orders-page", "Para retirar y envíos"], ["Productos", "catalogo", "catalog-page", "Catálogo, modificadores y stock"],
+    ["Salón", "salon", "tables-page", "Salón"], ["Pedidos", "pedidos", "orders-page", "Retiros y envíos"], ["Productos", "catalogo", "catalog-page", "Catálogo, modificadores y stock"],
     ["Compras", "compras", "purchases-page", "Compras e ingresos"], ["Clientes", "clientes", "customers-page", "Clientes"], ["Repartidores", "repartidores", "deliveries-page", "Repartidores y rendiciones"],
     ["Usuarios", "usuarios", "users-page", "Usuarios y permisos"], ["Caja", "caja", "cash-page", "Caja y día comercial"], ["Finanzas", "finanzas", "finance-page", "Finanzas"],
     ["Informes", "informes", "reports-page", "Informes operativos"], ["Auditoría", "auditoria", "audit-page", "Auditoría operativa"], ["Configuración", "configuracion", "settings-page", "Configuración de Gastronomía"],
@@ -100,6 +100,7 @@ test("a failed lazy route stays isolated and leaves navigation available", async
 
 test("preserves Salón and Pedidos workspace search drafts across navigation", async () => {
   await page.getByRole("link", { name: "Salón", exact: true }).click();
+  await page.getByRole("button", { name: "Ver historial", exact: true }).click();
   const salonSearch = page.getByPlaceholder("Buscar por mozo, mesa o producto...");
   await salonSearch.fill("mesa temporal sin guardar");
   await page.getByRole("link", { name: "Resumen", exact: true }).click();

@@ -256,6 +256,7 @@ test("ingredientes calcula recetas por peso y volumen, recalcula ventas futuras 
   expect(config.recipeItems).toHaveLength(2);
   await page.reload();
   await page.getByRole("link", { name: "Finanzas", exact: true }).click();
+  await page.getByRole("button", { name: "Resultados y costos", exact: true }).click();
   await page
     .getByLabel("Producto para costo", { exact: true })
     .selectOption(product.id);

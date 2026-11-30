@@ -280,14 +280,26 @@ for (const width of [1100, 1366]) {
         name: new RegExp(`Ver ficha de ${customer.name}`),
       })
       .click();
-    const profileDialog = page.getByRole("dialog", { name: /Ficha ·/ });
+    const profileDialog = page.getByRole("dialog", {
+      name: `Ficha · ${customer.name}`,
+    });
     await expect(
-      profileDialog.getByRole("heading", { name: "Historial completo" }),
+      profileDialog.getByRole("heading", { name: "Historial de pedidos" }),
     ).toBeVisible();
     await expect(profileDialog.getByText("Ticket promedio")).toBeVisible();
     await expect(profileDialog.getByText(/1 registro/)).toBeVisible();
     await expect(
+      profileDialog.getByRole("heading", { name: "Direcciones de entrega" }),
+    ).toBeVisible();
+    await expect(
       profileDialog.getByText("Sin picante", { exact: true }),
+    ).toBeVisible();
+    await expect(profileDialog.getByText(customer.name, { exact: true })).toBeVisible();
+    await expect(
+      profileDialog.locator(`a[href="tel:${customer.phone}"]`),
+    ).toHaveText(customer.phone);
+    await expect(
+      profileDialog.getByText("Preferencia de contacto por teléfono", { exact: true }),
     ).toBeVisible();
     const profileLabels = await readable(
       profileDialog.locator(
@@ -295,7 +307,10 @@ for (const width of [1100, 1366]) {
       ),
       "customer profile",
     );
-    await fits(profileDialog.locator("p"), "customer profile");
+    await fits(
+      profileDialog.locator("p, h2, h3, h4, dt, dd, button"),
+      "customer profile",
+    );
     await capture(`customers-profile-${width}`);
     await profileDialog.getByRole("button", { name: "Cerrar" }).last().click();
     await root

@@ -27,16 +27,16 @@ const permissionLabels: Record<Permission, string> = {
   "finance.manage": "Gestionar finanzas",
 };
 
-export function describeUserPermissions(
+export function userPermissionLabels(
   permissions: readonly string[],
-): string {
+): string[] {
   const granted = new Set(permissions);
-  if (!granted.size) return "Sin permisos asignados";
+  if (!granted.size) return ["Sin permisos asignados"];
   if (
     granted.has("*") ||
     SYSTEM_PERMISSIONS.every((permission) => granted.has(permission))
   ) {
-    return "Acceso total";
+    return ["Acceso total"];
   }
   const withoutUserManagement = SYSTEM_PERMISSIONS.filter(
     (permission) => permission !== "users.manage",
@@ -45,7 +45,7 @@ export function describeUserPermissions(
     granted.size === withoutUserManagement.length &&
     withoutUserManagement.every((permission) => granted.has(permission))
   ) {
-    return "Todas las operaciones excepto administrar usuarios";
+    return ["Todas las operaciones excepto administrar usuarios"];
   }
   const descriptions = SYSTEM_PERMISSIONS.filter((permission) =>
     granted.has(permission),
@@ -61,5 +61,9 @@ export function describeUserPermissions(
   ) {
     descriptions.push("Otros permisos asignados");
   }
-  return descriptions.join(" · ");
+  return descriptions;
+}
+
+export function describeUserPermissions(permissions: readonly string[]): string {
+  return userPermissionLabels(permissions).join(" · ");
 }

@@ -41,7 +41,7 @@ test.beforeEach(async () => {
     window.gastronomy.openCashSession({ openingAmountMinor: 0 }),
   );
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByRole("tab", { name: "Plano por sectores" }).click();
   await expect(mainContent()).toHaveCount(1);
 });

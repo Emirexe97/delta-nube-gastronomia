@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import { test, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -129,12 +130,12 @@ test("dirty inline respeta cancelar y descartar; error IPC conserva datos y perm
   const before = await draftWithOneItem();
   await search.fill("GAS15");
   let panel = await fillInlineCustomer(editor, "Cliente no guardado");
-  page.once("dialog", (dialog) => dialog.dismiss());
   await panel.getByRole("button", { name: "Volver a productos", exact: true }).click();
+  await resolveDiscardConfirmation(page, "keep-editing");
   await expect(panel).toBeVisible();
   await expect(panel.getByLabel("Nombre del cliente *", { exact: true })).toHaveValue("Cliente no guardado");
-  page.once("dialog", (dialog) => dialog.accept());
   await panel.getByRole("button", { name: "Volver a productos", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(panel).toBeHidden();
   await expect(editor.getByLabel("Cantidad de Gaseosa 1,5 L")).toHaveValue("1");
   await expect(search).toHaveValue("GAS15");

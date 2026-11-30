@@ -202,16 +202,14 @@ test("compara venta real con respuesta IA visible en Electron empaquetado QA", a
   await expect(
     page.getByText("Informes operativos", { exact: true }),
   ).toBeVisible();
-  const salesKpi = page
-    .getByText("Venta total", { exact: true })
-    .locator("xpath=..")
-    .locator("p")
-    .nth(1);
-  await expect(salesKpi).toHaveText(visibleReportAmount);
+  const salesReadout = page
+    .getByRole("heading", { name: "Ventas netas del período", exact: true })
+    .locator("xpath=following-sibling::p[1]");
+  await expect(salesReadout).toHaveText(visibleReportAmount);
   const moneyText = (value: string) => value.replace(/\s+/g, " ").trim();
-  const reportReadout = moneyText(await salesKpi.innerText());
+  const reportReadout = moneyText(await salesReadout.innerText());
   await page.screenshot({
-    path: testInfo.outputPath("pos-live-qa-report-kpi.png"),
+    path: testInfo.outputPath("pos-live-qa-report-sales-net.png"),
     fullPage: false,
   });
 

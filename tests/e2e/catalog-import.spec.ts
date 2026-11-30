@@ -46,9 +46,41 @@ async function seedProduct(code: string, name = "Producto previo") {
   }, { code, name });
 }
 async function confirmAndImport(modal: Locator, label: string) {
-  page.once("dialog", (dialog) => dialog.accept());
   await modal.getByRole("button", { name: label, exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Importar productos", exact: true });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: /^Crear \d+ productos?$/ }).click();
 }
+
+test("cancelar confirmación no escribe; confirmar una sola vez crea una sola vez", async () => {
+  const modal = await importDialog();
+  await modal.getByLabel("Archivo CSV").setInputFiles(csvFile("confirm.csv", `${header}IMP-CONFIRM;Confirmado;Bebidas;1`));
+  await app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => Promise<any>>;
+    const original = handlers.get("gastronomy:importProducts");
+    (globalThis as any).__confirmImportCount = 0;
+    handlers.set("gastronomy:importProducts", async (...args: any[]) => {
+      (globalThis as any).__confirmImportCount += 1;
+      return original!(...args);
+    });
+  });
+  await modal.getByRole("button", { name: "Importar 1 producto", exact: true }).click();
+  let confirm = page.getByRole("dialog", { name: "Importar productos", exact: true });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Volver a la vista previa" }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(await app.evaluate(() => (globalThis as any).__confirmImportCount)).toBe(0);
+  expect(await page.evaluate(async () => (await window.gastronomy.bootstrap()).products.some(p => p.code === "IMP-CONFIRM"))).toBe(false);
+  await modal.getByRole("button", { name: "Importar 1 producto", exact: true }).click();
+  confirm = page.getByRole("dialog", { name: "Importar productos", exact: true });
+  await confirm.getByRole("button", { name: "Crear 1 producto", exact: true }).evaluate((element) => {
+    // Even two synchronous activations before React paints must authorize just one IPC.
+    (element as HTMLButtonElement).click();
+    (element as HTMLButtonElement).click();
+  });
+  await expect(modal.getByRole("status")).toContainText("Se creó 1 producto.");
+  expect(await app.evaluate(() => (globalThis as any).__confirmImportCount)).toBe(1);
+});
 
 test("descarga plantilla UTF-8 BOM y previsualiza CSV con separador punto y coma, decimales con coma y comas entrecomilladas", async ({}, info) => {
   const modal = await importDialog();
@@ -75,7 +107,7 @@ test("una sola fila inválida bloquea todo el lote y el catálogo no recibe las 
   const modal = await importDialog();
   await modal.getByLabel("Archivo CSV").setInputFiles(csvFile("mixto.csv", `${header}IMP-VALIDA;Válido;Bebidas;2,00\r\nIMP-INVALIDA;Inválido;Bebidas;1.000`));
   await expect(modal.getByText(/Precio inválido/)).toBeVisible();
-  await expect(modal.getByRole("button", { name: "Importar 1 productos" })).toBeDisabled();
+  await expect(modal.getByRole("button", { name: "Importar 1 producto" })).toBeDisabled();
   const all = await page.evaluate(() => window.gastronomy.bootstrap());
   expect(all.products.some((product) => product.code === "IMP-VALIDA")).toBe(false);
 });
@@ -122,6 +154,11 @@ test("importa en SQLite con precio principal, stock inicial controlado y existen
   await confirmAndImport(modal, "Importar 2 productos");
   await expect(modal.getByRole("alert")).toContainText("Respuesta de importación perdida");
   await expect(modal.getByRole("button", { name: "Reintentar mismo lote" })).toBeEnabled();
+  await modal.getByRole("button", { name: /Descartar lote y elegir otro archivo/ }).click();
+  const discard = page.getByRole("dialog", { name: "¿Descartar este lote?", exact: true });
+  await expect(discard).toContainText("Descartar no elimina productos ya importados");
+  await discard.getByRole("button", { name: "Conservar lote" }).click();
+  await expect(discard).toHaveCount(0);
   await modal.getByRole("button", { name: "Reintentar mismo lote" }).click();
   await expect(modal.getByRole("status")).toContainText("Se crearon 2 productos");
   const evidence = await app.evaluate(() => ({ calls: (globalThis as any).__catalogImportCalls, ids: (globalThis as any).__catalogImportIds }));
@@ -142,6 +179,34 @@ test("importa en SQLite con precio principal, stock inicial controlado y existen
   expect(unchanged.name).toBe("No modificar");
   expect(unchanged.priceBook?.baseMinor).toBe(1234);
   expect(unchanged.stockMinor).toBe(0);
+});
+
+test("descartar una respuesta perdida libera el archivo sin borrar ni volver a importar el producto", async () => {
+  const modal = await importDialog();
+  const file = modal.getByLabel("Archivo CSV");
+  await file.setInputFiles(csvFile("perdida.csv", `${header}IMP-DISCARD;Producto ya creado;Bebidas;50`));
+  await app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...args: any[]) => Promise<any>>;
+    const original = handlers.get("gastronomy:importProducts")!;
+    (globalThis as any).__discardImportCount = 0;
+    handlers.set("gastronomy:importProducts", async (...args: any[]) => {
+      (globalThis as any).__discardImportCount++;
+      await original(...args);
+      throw new Error("Respuesta perdida después de guardar el lote");
+    });
+  });
+  await confirmAndImport(modal, "Importar 1 producto");
+  await expect(modal.getByRole("alert")).toContainText("Respuesta perdida");
+  await modal.getByRole("button", { name: /Descartar lote y elegir otro archivo/ }).click();
+  const confirm = page.getByRole("dialog", { name: "¿Descartar este lote?", exact: true });
+  await confirm.getByRole("button", { name: "Descartar lote", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(file).toBeEnabled();
+  await expect(modal.getByRole("button", { name: "Reintentar mismo lote" })).toHaveCount(0);
+  await expect(modal.getByRole("button", { name: "Importar 0 productos" })).toBeDisabled();
+  expect(await app.evaluate(() => (globalThis as any).__discardImportCount)).toBe(1);
+  const products = await page.evaluate(async () => (await window.gastronomy.bootstrap()).products);
+  expect(products.filter((product) => product.code === "IMP-DISCARD")).toHaveLength(1);
 });
 
 test("impide lotes de más de 500 filas", async () => {
@@ -235,12 +300,12 @@ test("bloquea doble envío y cierre mientras una importación está pendiente", 
       return original!(...args);
     });
   });
-  await confirmAndImport(modal, "Importar 1 productos");
+  await confirmAndImport(modal, "Importar 1 producto");
   await expect.poll(() => app.evaluate(() => (globalThis as any).__pendingImportCount)).toBe(1);
   const submit = modal.getByRole("button", { name: "Importando…" });
   await expect(submit).toBeDisabled();
   await expect(modal.getByRole("button", { name: "Cerrar", exact: true }).last()).toBeDisabled();
   await app.evaluate(() => (globalThis as any).__releaseCatalogImport());
-  await expect(modal.getByRole("status")).toContainText("Se crearon 1 productos");
+  await expect(modal.getByRole("status")).toContainText("Se creó 1 producto.");
   expect(await app.evaluate(() => (globalThis as any).__pendingImportCount)).toBe(1);
 });

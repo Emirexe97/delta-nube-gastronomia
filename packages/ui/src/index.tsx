@@ -1,6 +1,8 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import clsx, { type ClassValue } from "clsx";
+import { confirmPosAction } from "./pos-confirmation";
+export * from "./pos-confirmation";
 
 type ModalStackListener = () => void;
 
@@ -447,21 +449,28 @@ export function Badge({
 export function Modal({
   open,
   title,
+  renderHeading,
   description,
   children,
   onClose,
   width = "max-w-lg",
+  dialogStyle,
   closeDisabled = false,
+  initialFocusRef,
   confirmClose = false,
   closeConfirmationMessage = "Hay cambios sin guardar. ¿Querés cerrar igualmente?",
 }: {
   open: boolean;
   title: string;
+  /** Custom header content must put this id on its visible heading. */
+  renderHeading?: (titleId: string) => React.ReactNode;
   description?: string;
   children: React.ReactNode;
   onClose(): void;
   width?: string;
+  dialogStyle?: React.CSSProperties;
   closeDisabled?: boolean;
+  initialFocusRef?: React.RefObject<HTMLElement>;
   confirmClose?: boolean;
   closeConfirmationMessage?: string;
 }) {
@@ -480,6 +489,8 @@ export function Modal({
   const closeDisabledRef = React.useRef(closeDisabled);
   const confirmCloseRef = React.useRef(confirmClose);
   const confirmationMessageRef = React.useRef(closeConfirmationMessage);
+  const titleRef = React.useRef(title);
+  const closeScope = React.useRef<AbortController | null>(null);
   const modalId = React.useId();
   const titleId = React.useId();
   const descriptionId = React.useId();
@@ -490,12 +501,40 @@ export function Modal({
   );
   const depth = Math.max(0, stack.indexOf(modalId));
   const topModal = stack.at(-1) === modalId;
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     onCloseRef.current = onClose;
     closeDisabledRef.current = closeDisabled;
     confirmCloseRef.current = confirmClose;
     confirmationMessageRef.current = closeConfirmationMessage;
-  }, [closeConfirmationMessage, closeDisabled, confirmClose, onClose]);
+    titleRef.current = title;
+  }, [closeConfirmationMessage, closeDisabled, confirmClose, onClose, title]);
+  React.useLayoutEffect(() => {
+    if (!enabled || !confirmClose) return;
+    const scope = new AbortController();
+    closeScope.current = scope;
+    return () => {
+      scope.abort();
+      closeScope.current = null;
+    };
+  }, [enabled, confirmClose]);
+  const requestClose = React.useCallback(async () => {
+    if (closeDisabledRef.current) return;
+    const owner = dialogRef.current;
+    if (confirmCloseRef.current) {
+      const allowed = await confirmPosAction({
+        title: "¿Descartar los cambios?",
+        description: confirmationMessageRef.current,
+        context: titleRef.current,
+        cancelLabel: "Seguir editando",
+        confirmLabel: "Descartar cambios",
+        destructive: true,
+        signal: closeScope.current?.signal,
+      });
+      if (!allowed || !owner?.isConnected || owner !== dialogRef.current ||
+          owner.closest("[hidden]") || closeDisabledRef.current) return;
+    }
+    onCloseRef.current();
+  }, []);
   React.useEffect(() => {
     if (!enabled) return;
     registerModal(modalId, openingOrder.current);
@@ -507,20 +546,11 @@ export function Modal({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    const requestClose = () => {
-      if (closeDisabledRef.current) return;
-      if (
-        confirmCloseRef.current &&
-        !window.confirm(confirmationMessageRef.current)
-      )
-        return;
-      onCloseRef.current();
-    };
     const handler = (event: KeyboardEvent) => {
       if (!isTopModal(modalId)) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        requestClose();
+        if (!event.repeat) void requestClose();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
@@ -578,7 +608,9 @@ export function Modal({
       )
         return;
       const lastFocused = lastFocusedRef.current;
-      if (
+      if (initialFocusRef?.current && dialogRef.current?.contains(initialFocusRef.current)) {
+        initialFocusRef.current.focus({ preventScroll: true });
+      } else if (
         lastFocused?.isConnected &&
         !lastFocused.closest("[hidden], [inert]") &&
         lastFocused.getClientRects().length > 0
@@ -621,12 +653,7 @@ export function Modal({
         (fallback ?? topDialog)?.focus({ preventScroll: true });
       });
     };
-  }, [modalId, enabled, Boolean(workspace)]);
-  const requestClose = () => {
-    if (closeDisabled) return;
-    if (confirmClose && !window.confirm(closeConfirmationMessage)) return;
-    onClose();
-  };
+  }, [modalId, enabled, Boolean(workspace), initialFocusRef, requestClose]);
   if (!open || (workspace && !workspace.portalRoot)) return null;
   return createPortal(
     <div
@@ -642,6 +669,7 @@ export function Modal({
     >
       <section
         ref={dialogRef}
+        style={dialogStyle}
         tabIndex={-1}
         role="dialog"
         aria-modal={(enabled && topModal && !workspace) || undefined}
@@ -662,12 +690,16 @@ export function Modal({
         <header className="z-10 shrink-0 border-b border-slate-100 bg-white px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h2
-                id={titleId}
-                className="truncate text-base font-bold text-slate-950"
-              >
-                {title}
-              </h2>
+              {renderHeading ? (
+                renderHeading(titleId)
+              ) : (
+                <h2
+                  id={titleId}
+                  className="truncate text-base font-bold text-slate-950"
+                >
+                  {title}
+                </h2>
+              )}
               {description ? (
                 <p
                   id={descriptionId}

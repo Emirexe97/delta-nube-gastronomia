@@ -627,11 +627,19 @@ describe("API de demostración", () => {
   });
 
   it("mantiene resumen de cajas antiguas sin detalle", async () => {
-    const api = createDemoApi(new MemoryStorage());
+    const storage = new MemoryStorage();
+    await createDemoApi(storage).bootstrap();
+    // Existing profiles predate explicit detail availability.
+    const legacy = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
+    delete legacy.summaryOnlyCashSessionIds;
+    storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(legacy));
+    const api = createDemoApi(storage);
     const old = (await api.listCashSessionHistory()).find(
       (item) => item.session.id === "cash-demo-old",
     )!;
     expect(old.detailAvailable).toBe(false);
+    const page = await api.listCashSessionHistoryPage({ search: old.session.businessDate });
+    expect(page.items.find(item => item.id === old.session.id)?.detailAvailable).toBe(false);
     const report = await api.getCashSessionReport({
       cashSessionId: old.session.id,
       productId: "inexistente",
@@ -642,6 +650,30 @@ describe("API de demostración", () => {
       movements: [],
       totals: { salesMinor: 8_000_000 },
     });
+    expect(report.byPaymentMethod).toEqual(old.session.salesByPaymentMethod);
+    expect(report.byType.find(row => row.type === "DELIVERY")?.amountMinor).toBe(2_000_000);
+  });
+
+  it("la antigüedad no oculta pedidos ni deshabilita filtros de un cierre con detalle", async () => {
+    const storage = new MemoryStorage();
+    const api = createDemoApi(storage);
+    const session = (await api.bootstrap()).cashSession!;
+    const { orders, totals } = await api.getCashSessionReport({ cashSessionId: session.id });
+    expect(orders.length).toBeGreaterThan(0);
+    await api.closeCashSession({
+      countedAmountMinor: session.expectedAmountMinor, force: true, reason: "Cierre de prueba", authorizerPin: "1234",
+    });
+    const stored = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
+    stored.historicalSessions.find((item: { id: string }) => item.id === session.id).businessDate = "2020-01-01";
+    storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
+    const reopened = createDemoApi(storage);
+    expect((await reopened.listCashSessionHistory()).find(row => row.session.id === session.id)?.detailAvailable).toBe(true);
+    expect((await reopened.listCashSessionHistoryPage({ search: "2020-01-01" })).items[0]?.detailAvailable).toBe(true);
+    const full = await reopened.getCashSessionReport({ cashSessionId: session.id });
+    expect(full).toMatchObject({ detailAvailable: true, retentionCutoff: "", totals });
+    expect(full.orders.map(order => order.id)).toEqual(orders.map(order => order.id));
+    const filtered = await reopened.getCashSessionReport({ cashSessionId: session.id, productId: "inexistente" });
+    expect(filtered).toMatchObject({ detailAvailable: true, orders: [], totals: { orderCount: 0, salesMinor: 0 } });
   });
 
   it("elimina mesa libre, conserva id al reactivar y permite repetir", async () => {
@@ -1513,6 +1545,32 @@ describe("API de demostración", () => {
     expect(last.items[0]?.name).toBe("Cliente escala 20");
   });
 
+  it("exige motivo y PIN al archivar o reactivar y conserva el historial", async () => {
+    const api = createDemoApi(new MemoryStorage());
+    const client = await api.createCustomer({ name: "Ficha de prueba", phone: "11 5555-0123" });
+    const profile = () => api.getCustomerProfile({ customerId: client.id, page: 1, pageSize: 10 });
+    for (const active of [false, true]) {
+      const before = await profile();
+      const auditBefore = await api.getAuditLog({ limit: 100 });
+      const request = { customerId: client.id, active, reason: "  Cambio autorizado  ", authorizerPin: "1234" };
+      for (const reason of ["", " abc "]) {
+        await expect(api.setCustomerActive({ ...request, reason })).rejects.toThrow("motivo");
+      }
+      await expect(api.setCustomerActive({ ...request, authorizerPin: "0000" })).rejects.toThrow("PIN");
+      expect(await profile()).toEqual(before);
+      expect(await api.getAuditLog({ limit: 100 })).toEqual(auditBefore);
+      await expect(api.setCustomerActive(request)).resolves.toMatchObject({ id: client.id, active });
+      const after = await profile();
+      expect(after.history).toEqual(before.history);
+      expect(after.customer.active).toBe(active);
+      if (!active) {
+        expect(await api.getAuditLog({ limit: 100 })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ entityId: client.id, action: "CUSTOMER_ARCHIVED", reason: "Cambio autorizado" }),
+        ]));
+      }
+    }
+  });
+
   it("fusiona, archiva y calcula el perfil completo en demo", async () => {
     const api = createDemoApi(new MemoryStorage());
     const source = await api.createCustomer({
@@ -1529,6 +1587,12 @@ describe("API de demostración", () => {
       addresses: [{ label: "Trabajo", address: "Centro Demo 20" }],
     });
 
+    for (const reason of ["    ", " abc "]) {
+      await expect(api.mergeCustomers({
+        sourceCustomerId: source.id, targetCustomerId: target.id,
+        reason, authorizerPin: "1234",
+      })).rejects.toThrow("motivo");
+    }
     const merged = await api.mergeCustomers({
       sourceCustomerId: source.id,
       targetCustomerId: target.id,
@@ -1739,7 +1803,7 @@ describe("API de demostración", () => {
     ).rejects.toThrow("devolución");
   });
 
-  it("impide reabrir estados terminales y sincroniza repartidor del ledger pendiente", async () => {
+  it("genera el pendiente al entregar con el repartidor reasignado e impide reabrir el pedido", async () => {
     const api = createDemoApi(new MemoryStorage());
     const driverA = await api.createDriver({
       fullName: "Repartidor A",
@@ -1772,25 +1836,23 @@ describe("API de demostración", () => {
       collectedByDriver: true,
       payments: [{ methodCode: "CASH", amountMinor: populated.totalMinor }],
     });
-    const ledgerBefore = (await api.bootstrap()).deliveryLedger.find(
-      (row) => row.orderId === order.id,
-    )!;
-    expect(ledgerBefore.driverUserId).toBe(driverA.id);
+    const ledger = async () => (await api.bootstrap()).deliveryLedger.filter(row => row.orderId === order.id);
+    expect(paid.driverUserId).toBe(driverA.id);
+    expect(await ledger()).toEqual([]);
     await api.assignDeliveryDriver({
       orderId: order.id,
       driverUserId: driverB.id,
     });
-    expect(
-      (await api.bootstrap()).deliveryLedger.find(
-        (row) => row.orderId === order.id,
-      )?.driverUserId,
-    ).toBe(driverB.id);
     await api.updateOrderStatus({ orderId: order.id, status: "READY" });
     await api.updateOrderStatus({
       orderId: order.id,
       status: "OUT_FOR_DELIVERY",
     });
     await api.updateOrderStatus({ orderId: order.id, status: "DELIVERED" });
+    expect(await ledger()).toEqual([expect.objectContaining({
+      status: "PENDING", direction: "DRIVER_OWES_BUSINESS", driverUserId: driverB.id,
+      amountDueMinor: populated.totalMinor, settledAmountMinor: 0,
+    })]);
     await api.refundPayment({
       orderId: order.id,
       paymentId: paid.payments[0]!.id,
@@ -2244,52 +2306,72 @@ describe("API de demostración", () => {
     });
   });
 
-  it("elimina la liquidación del repartidor si se devuelve todo antes de entregar", async () => {
-    const api = createDemoApi(new MemoryStorage());
-    const bootstrap = await api.bootstrap();
-    await api.saveSettings({
-      ...bootstrap.settings,
-      deliveryFeeBelongsToDriver: false,
-    });
-    const driver = await api.createDriver({
-      fullName: "Repartidor no entregado",
-      authorizerPin: "1234",
-    });
-    const order = await api.createOrder({
-      type: "DELIVERY",
-      customerName: "Cliente sin entrega",
-      customerPhone: "11 4000-7878",
-      deliveryAddress: "Calle 8",
-      deliveryFeeMinor: 20_000,
-      driverUserId: driver.id,
-    });
-    const populated = await api.addOrderItem({
-      orderId: order.id,
-      productId: "prod-muzza",
-    });
-    await api.confirmOrder({ orderId: order.id });
-    const paid = await api.payOrder({
-      orderId: order.id,
-      collectedByDriver: true,
-      payments: [{ methodCode: "CASH", amountMinor: populated.totalMinor }],
-    });
-    expect(
-      (await api.bootstrap()).deliveryLedger.some(
-        (row) => row.orderId === order.id,
-      ),
-    ).toBe(true);
-    await api.refundPayment({
-      orderId: order.id,
-      paymentId: paid.payments[0]!.id,
-      reason: "Pedido cancelado antes de salir",
-      authorizerPin: "1234",
-    });
-    expect(
-      (await api.bootstrap()).deliveryLedger.some(
-        (row) => row.orderId === order.id,
-      ),
-    ).toBe(false);
-  });
+  it.each(["actual", "con pendiente heredado"] as const)(
+    "no deja una liquidación si se devuelve todo antes de entregar: perfil %s",
+    async (profile) => {
+      const storage = new MemoryStorage();
+      let api = createDemoApi(storage);
+      const bootstrap = await api.bootstrap();
+      await api.saveSettings({
+        ...bootstrap.settings,
+        deliveryFeeBelongsToDriver: false,
+      });
+      const driver = await api.createDriver({
+        fullName: "Repartidor no entregado",
+        authorizerPin: "1234",
+      });
+      const order = await api.createOrder({
+        type: "DELIVERY",
+        customerName: "Cliente sin entrega",
+        customerPhone: "11 4000-7878",
+        deliveryAddress: "Calle 8",
+        deliveryFeeMinor: 20_000,
+        driverUserId: driver.id,
+      });
+      const populated = await api.addOrderItem({
+        orderId: order.id,
+        productId: "prod-muzza",
+      });
+      await api.confirmOrder({ orderId: order.id });
+      const paid = await api.payOrder({
+        orderId: order.id,
+        collectedByDriver: true,
+        payments: [{ methodCode: "CASH", amountMinor: populated.totalMinor }],
+      });
+      const entries = async () => (await api.bootstrap()).deliveryLedger.filter(row => row.orderId === order.id);
+      expect(await entries()).toEqual([]);
+      if (profile === "con pendiente heredado") {
+        // Older profiles could already have a pending settlement before delivery.
+        const stored = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
+        const legacyId = "legacy-pending-" + order.id;
+        stored.data.deliveryLedger.push({
+          id: legacyId, orderId: order.id, orderNumber: order.number,
+          cashSessionId: bootstrap.cashSession!.id, businessDate: bootstrap.cashSession!.businessDate,
+          driverUserId: driver.id, driverName: driver.fullName,
+          restaurantAmountMinor: populated.totalMinor - order.deliveryFeeMinor, deliveryFeeMinor: order.deliveryFeeMinor,
+          direction: "DRIVER_OWES_BUSINESS", amountDueMinor: populated.totalMinor, settledAmountMinor: 0,
+          status: "PENDING", createdAt: paid.updatedAt, settledAt: null,
+        });
+        storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
+        api = createDemoApi(storage);
+        const other = await api.createDriver({ fullName: "Repartidor reasignado", authorizerPin: "1234" });
+        await api.assignDeliveryDriver({ orderId: order.id, driverUserId: other.id });
+        expect(await entries()).toEqual([expect.objectContaining({
+          id: legacyId, driverUserId: other.id, status: "PENDING", amountDueMinor: populated.totalMinor,
+        })]);
+      }
+      const refunded = await api.refundPayment({
+        orderId: order.id,
+        paymentId: paid.payments[0]!.id,
+        reason: "Pedido cancelado antes de salir",
+        authorizerPin: "1234",
+      });
+      expect(refunded.paidMinor).toBe(0);
+      api = createDemoApi(storage);
+      expect(await entries()).toEqual([]);
+      expect((await api.bootstrap()).cashSession?.expectedAmountMinor).toBe(bootstrap.cashSession!.expectedAmountMinor);
+    },
+  );
 
   it("rechaza cambiar a retiro si la seña excedería el nuevo total y no modifica nada", async () => {
     const api = createDemoApi(new MemoryStorage());

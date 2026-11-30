@@ -404,10 +404,8 @@ for (const width of [1100, 1366])
         .locator(".."),
     ).toContainText(formatMoney(net));
     await expect(
-      page.getByText("Ingreso, gasto, retiro o ajuste con motivo", {
-        exact: true,
-      }),
-    ).toBeVisible();
+      page.getByRole("button", { name: "Registrar movimiento", exact: true }),
+    ).toHaveAccessibleDescription("Ingreso, gasto, retiro o ajuste con motivo");
     const openMeasurements = await assertReadable(
       page
         .locator("main .panel-enter")

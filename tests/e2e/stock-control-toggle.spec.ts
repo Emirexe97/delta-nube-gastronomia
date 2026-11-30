@@ -96,7 +96,7 @@ test("edita producto para habilitar el control de stock con existencias", async 
   await expect(editDialog.getByText("Con control de stock")).toBeVisible();
 
   // Llenar stock actual
-  await editDialog.getByLabel("Stock actual").fill("25");
+  await editDialog.getByRole("textbox", { name: "Stock actual", exact: true }).fill("25");
 
   // Autorización
   await editDialog
@@ -192,7 +192,7 @@ test("permite desactivar el control de stock desde la categoría y vacía el sto
   await expect(prodDialog).toBeVisible();
   await prodDialog.getByLabel("Nombre").fill("Kombucha");
   await prodDialog.getByLabel("Precio Principal").fill("2000");
-  await prodDialog.getByLabel("Stock actual").fill("15");
+  await prodDialog.getByRole("textbox", { name: "Stock actual", exact: true }).fill("15");
   await prodDialog.getByRole("button", { name: "Guardar producto" }).click();
   await expect(prodDialog).not.toBeVisible();
 

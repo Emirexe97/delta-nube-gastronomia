@@ -168,7 +168,9 @@ test("Clientes pagina al pie y permite ajustar o eliminar deuda con caja cerrada
   await adjust.getByLabel("Motivo").fill("Condonación de saldo pendiente");
   await adjust.getByLabel("PIN de autorización").fill("748259");
   await adjust.getByRole("button", { name: "Guardar ajuste" }).click();
-  await expect(profile.getByText("Sin deuda pendiente.")).toBeVisible();
+  await expect(
+    profile.locator("p").filter({ hasText: "Deuda pendiente:" }),
+  ).toHaveText(/^Deuda pendiente:\s*\$\s*0$/);
   const after = await page.evaluate(async (customerId) => {
     const api = window.gastronomy;
     const profile = await api.getCustomerProfile({ customerId, page: 1, pageSize: 10 });

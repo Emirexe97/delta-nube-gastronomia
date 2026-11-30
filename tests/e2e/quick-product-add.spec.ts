@@ -13,7 +13,7 @@ test.beforeEach(async () => {
   app = await launchConfiguredPos({ args: ["apps/desktop-shell", `--user-data-dir=${userData}`], cwd: process.cwd() });
   page = await app.firstWindow();
   await expect(page.getByText("Delta Nube", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: /Abrir caja/ }).click();
   await page.getByLabel("Cambio / fondo inicial").fill("50000");
   await page.getByRole("dialog", { name: "Abrir caja" }).getByRole("button", { name: "Abrir caja", exact: true }).click();

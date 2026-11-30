@@ -1,18 +1,30 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BootstrapDto, DelayedWaiterBatch } from "@gastronomy/contracts";
-import { Button, HelpTip } from "@gastronomy/ui";
+import {
+  Check,
+  Clock,
+  PaperPlaneTilt,
+  Tray,
+  User,
+  Warning,
+} from "@phosphor-icons/react";
 import { humanError } from "../lib";
+import "./delayed-waiter-inbox.css";
 
 export const delayedWaiterKey = ["delayed-waiter-batches"] as const;
 export function waiterReceiptNotice(status: string) {
-  if (status.toUpperCase() === "RECORDED") return "Pedido registrado en la mesa, sin impresión.";
-  if (status.toUpperCase() === "QUEUED") return "Pedido incorporado a la mesa. Comanda en preparación.";
+  if (status.toUpperCase() === "RECORDED")
+    return "Pedido registrado en la mesa, sin impresión.";
+  if (status.toUpperCase() === "QUEUED")
+    return "Pedido incorporado a la mesa. Comanda en preparación.";
   return "Pedido incorporado a la mesa.";
 }
 export function canReviewDelayedWaiters(data: BootstrapDto) {
-  return ["ADMIN", "MANAGER", "CASHIER"].includes(data.currentUser.roleCode) &&
-    data.currentUser.permissions.includes("orders.create");
+  return (
+    ["ADMIN", "MANAGER", "CASHIER"].includes(data.currentUser.roleCode) &&
+    data.currentUser.permissions.includes("orders.create")
+  );
 }
 export function useDelayedWaiters(data: BootstrapDto, active: boolean) {
   return useQuery({
@@ -23,81 +35,334 @@ export function useDelayedWaiters(data: BootstrapDto, active: boolean) {
     retry: false,
   });
 }
-export function DelayedWaiterCount({ data, active }: { data: BootstrapDto; active: boolean }) {
+export function DelayedWaiterCount({
+  data,
+  active,
+}: {
+  data: BootstrapDto;
+  active: boolean;
+}) {
   const entries = useDelayedWaiters(data, active);
-  return entries.data?.length ? <span className="ml-1 rounded bg-amber-100 px-1.5 text-amber-950">{entries.data.length}</span> : null;
+  return entries.data?.length ? (
+    <span className="ml-1 rounded bg-amber-100 px-1.5 text-amber-950">
+      {entries.data.length}
+    </span>
+  ) : null;
 }
-function date(value: string | null) {
-  if (!value || !Number.isFinite(Date.parse(value))) return "Hora no verificable";
-  return new Date(value).toLocaleString("es-AR");
+const clock = new Intl.DateTimeFormat("es-AR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const day = new Intl.DateTimeFormat("es-AR", {
+  day: "2-digit",
+  month: "short",
+});
+
+function SentTime({
+  value,
+  withDay = false,
+}: {
+  value: string | null;
+  withDay?: boolean;
+}) {
+  const ts = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ts)) return <>Hora no verificable</>;
+  return (
+    <time dateTime={value!} title={new Date(ts).toLocaleString("es-AR")}>
+      {clock.format(ts)}
+      {withDay && <span> · {day.format(ts)}</span>}
+    </time>
+  );
 }
-export function DelayedWaiterInbox({ data, active }: { data: BootstrapDto; active: boolean }) {
+
+function unitCount(entry: DelayedWaiterBatch) {
+  const total = entry.lines.reduce((n, line) => n + line.quantity, 0);
+  return total + (total === 1 ? " unidad" : " unidades");
+}
+
+function DuplicateWarning({ id }: { id?: string }) {
+  return (
+    <div className="warn" role="note" id={id}>
+      <Warning aria-hidden="true" />
+      <div>
+        <b>Antes de aprobar, consultá con el mozo</b>
+        <p>
+          Preguntale si ya lo cargó manualmente para no duplicarlo. Este envío
+          todavía no se agregó a la mesa ni se mandó a cocina.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+type ReviewProps = {
+  entry: DelayedWaiterBatch;
+  cashOpen: boolean;
+  busy: boolean;
+  onResolve: (entry: DelayedWaiterBatch, accept: boolean) => void;
+};
+
+export function DelayedWaiterReview({
+  entry,
+  cashOpen,
+  busy,
+  onResolve,
+}: ReviewProps) {
+  const warningId = useId(),
+    cashHintId = useId();
+  return (
+    <article className="box" aria-label="Detalle del envío">
+      <header className="head">
+        <div>
+          <p className="k">Detalle del envío</p>
+          <h4>Mesa {entry.tableNumber}</h4>
+          <p className="by">
+            <User aria-hidden="true" />
+            {entry.waiterName}
+          </p>
+        </div>
+        <span className="pill">Sin aprobar</span>
+      </header>
+      <dl className="times">
+        <div>
+          <dt>
+            <PaperPlaneTilt aria-hidden="true" />
+            Enviado desde el celular
+          </dt>
+          <dd>
+            <SentTime value={entry.submittedAt} withDay />
+          </dd>
+        </div>
+        <div>
+          <dt>
+            <Tray aria-hidden="true" />
+            Recibido en caja
+          </dt>
+          <dd>
+            <SentTime value={entry.receivedAt} withDay />
+          </dd>
+        </div>
+      </dl>
+      <section className="products">
+        <div className="band">
+          <h4>Productos del envío</h4>
+          <small>{unitCount(entry)}</small>
+        </div>
+        <table aria-label="Productos del envío">
+          <thead>
+            <tr>
+              <th scope="col">Cant.</th>
+              <th scope="col">Producto</th>
+              <th scope="col">Nota del mozo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entry.lines.map((line, index) => (
+              <tr key={index}>
+                <td>
+                  <span className="qty">{line.quantity}</span>
+                </td>
+                <td>{line.name}</td>
+                <td>
+                  {line.note || (
+                    <>
+                      <span aria-hidden="true">—</span>
+                      <span className="sr-only">Sin nota</span>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+      <DuplicateWarning id={warningId} />
+      <footer className="act">
+        <button
+          type="button"
+          className="control reject"
+          disabled={busy}
+          onClick={() => onResolve(entry, false)}
+        >
+          Descartar pedido
+        </button>
+        <div className="actionblock">
+          {!cashOpen && (
+            <span id={cashHintId} className="explain">
+              Abrí caja para aprobar pedidos.
+            </span>
+          )}
+          <button
+            type="button"
+            className="control approve"
+            disabled={busy || !cashOpen}
+            aria-describedby={
+              cashOpen ? warningId : warningId + " " + cashHintId
+            }
+            onClick={() => onResolve(entry, true)}
+          >
+            <Check aria-hidden="true" />
+            Aprobar pedido
+          </button>
+        </div>
+      </footer>
+    </article>
+  );
+}
+
+export function DelayedWaiterInbox({
+  data,
+  active,
+}: {
+  data: BootstrapDto;
+  active: boolean;
+}) {
   const entries = useDelayedWaiters(data, active);
   const client = useQueryClient();
   const [selectedId, select] = useState<string | null>(null);
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const selected = entries.data?.find((e) => e.requestId === selectedId);
+  const cashOpen = data.cashSession?.status === "OPEN";
   if (!canReviewDelayedWaiters(data)) return null;
   async function resolve(entry: DelayedWaiterBatch, accept: boolean) {
-    setBusy(true); setError(""); setNotice("");
+    if (
+      inFlight.current ||
+      entry.requestId !== selectedId ||
+      (accept && !cashOpen)
+    )
+      return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
     try {
       if (accept) {
-        const receipt = await window.gastronomy.confirmDelayedWaiterBatch({ requestId: entry.requestId });
+        const receipt = await window.gastronomy.confirmDelayedWaiterBatch({
+          requestId: entry.requestId,
+        });
         setNotice(waiterReceiptNotice(receipt.status));
       } else {
-        await window.gastronomy.rejectDelayedWaiterBatch({ requestId: entry.requestId });
-        setNotice("Pedido descartado. No se creó el pedido.");
+        await window.gastronomy.rejectDelayedWaiterBatch({
+          requestId: entry.requestId,
+        });
+        setNotice("Pedido descartado. No se agregó a la mesa.");
       }
       select(null);
       await client.invalidateQueries({ queryKey: delayedWaiterKey });
       await client.invalidateQueries({ queryKey: ["bootstrap"] });
-    } catch (e) { setError(humanError(e)); }
-    finally { setBusy(false); }
+    } catch (e) {
+      setError(humanError(e));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
-  return <section className="space-y-3 p-4" aria-label="Pedidos de mozos">
-    <div className="space-y-1">
-      <h3 className="text-sm font-bold">Pedidos de mozos <HelpTip label="Pedidos enviados desde el teléfono">Revisalos antes de agregarlos a la mesa.</HelpTip></h3>
-    </div>
-    {!!entries.data?.length && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-      <h3 className="font-extrabold">Revisá antes de confirmar</h3>
-      <p>Estos pedidos todavía no se agregaron a la mesa ni se enviaron a cocina.</p>
-      <p className="mt-1 font-semibold">Antes de confirmar, consultá con el mozo si ya los cargó manualmente.</p>
-    </div>}
-    {entries.isLoading && <p>Cargando pedidos…</p>}
-    {entries.error && <p role="alert">{humanError(entries.error)} <Button onClick={() => void entries.refetch()}>Reintentar</Button></p>}
-    {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
-    {entries.data?.length === 0 && <div className="rounded-lg border border-dashed p-4 text-sm text-slate-600"><p>No hay pedidos pendientes de revisión.</p><p className="mt-1">Los pedidos ya aceptados aparecen dentro de su mesa.</p></div>}
-    <div className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_2fr]">
-      <ul className="space-y-2" aria-label="Pedidos por aprobar">
-        {entries.data?.map((entry) => <li key={entry.requestId}>
-          <button type="button" disabled={busy} aria-pressed={entry.requestId === selectedId}
-            className="w-full rounded-lg border p-3 text-left hover:bg-amber-50"
-            onClick={() => { select(entry.requestId); setError(""); setNotice(""); }}>
-            <strong>Mesa {entry.tableNumber} · {entry.waiterName}</strong>
-            <p className="text-xs">Enviado: {date(entry.submittedAt)}</p>
-            <span className="mt-2 inline-block text-xs font-bold text-brand-700">Ver detalle →</span>
-          </button>
-        </li>)}
-      </ul>
-      {!selected && !!entries.data?.length && <p className="rounded-lg border border-dashed p-4 text-sm text-slate-600">Elegí un pedido para ver sus productos.</p>}
-      {selected && <article className="space-y-3 rounded-lg border p-4">
-        <h4 className="font-bold">Mesa {selected.tableNumber} · {selected.waiterName}</h4>
-        <p className="text-xs">Enviado: {date(selected.submittedAt)} · Recibido: {date(selected.receivedAt)}</p>
-        <ul className="space-y-2">
-          {selected.lines.map((line, index) => <li key={index}>
-            <strong>{line.quantity} × {line.name}</strong>
-            {line.note && <p className="text-sm text-slate-600">{line.note}</p>}
-          </li>)}
-        </ul>
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={busy || data.cashSession?.status !== "OPEN"} onClick={() => void resolve(selected, true)}>Aprobar pedido</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => void resolve(selected, false)}>Descartar pedido</Button>
+
+  return (
+    <section className="mw" aria-label="Pedidos de mozos">
+      <header className="bar">
+        <div>
+          <p className="k">Recepción desde el celular</p>
+          <h3>Pedidos de mozos</h3>
+          <p className="sub">
+            Revisá los envíos demorados antes de agregarlos a la mesa.
+          </p>
         </div>
-        {data.cashSession?.status !== "OPEN" && <p className="text-sm">Abrí caja para aprobar pedidos.</p>}
-      </article>}
-    </div>
-  </section>;
+      </header>
+      {entries.isLoading && (
+        <p className="mw-state" role="status">
+          Cargando pedidos…
+        </p>
+      )}
+      {entries.error && (
+        <div className="mw-state error" role="alert">
+          {humanError(entries.error)}{" "}
+          <button
+            type="button"
+            className="control"
+            onClick={() => void entries.refetch()}
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mw-state error">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="mw-state success">
+          {notice}
+        </p>
+      )}
+      {entries.data?.length === 0 && (
+        <div className="empty">
+          <b>No hay pedidos pendientes de revisión.</b>
+          <p>Los pedidos ya aceptados aparecen dentro de su mesa.</p>
+        </div>
+      )}
+      {!!entries.data?.length && (
+        <div className="board">
+          <aside className="box" aria-label="Pendientes de revisión">
+            <div className="qtitle">
+              <h4>Pendientes de revisión</h4>
+              <span className="count">{entries.data.length}</span>
+            </div>
+            <ul className="queue" aria-label="Pedidos por aprobar">
+              {entries.data.map((entry) => {
+                const pressed = entry.requestId === selectedId;
+                return (
+                  <li key={entry.requestId}>
+                    <button
+                      type="button"
+                      className={"qrow" + (pressed ? " on" : "")}
+                      disabled={busy}
+                      aria-pressed={pressed}
+                      onClick={() => {
+                        select(entry.requestId);
+                        setError("");
+                        setNotice("");
+                      }}
+                    >
+                      <span className="qline">
+                        <strong>Mesa {entry.tableNumber}</strong>
+                        <span className="qt">
+                          <Clock aria-hidden="true" />
+                          <span className="sr-only">Enviado: </span>
+                          <SentTime value={entry.submittedAt} />
+                        </span>
+                      </span>
+                      <span className="by">
+                        <User aria-hidden="true" />
+                        {entry.waiterName}
+                      </span>
+                      <span className="small">{unitCount(entry)}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </aside>
+          {selected ? (
+            <DelayedWaiterReview
+              entry={selected}
+              cashOpen={cashOpen}
+              busy={busy}
+              onResolve={resolve}
+            />
+          ) : (
+            <div className="box">
+              <p className="empty">Elegí un pedido para ver sus productos.</p>
+              <DuplicateWarning />
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }

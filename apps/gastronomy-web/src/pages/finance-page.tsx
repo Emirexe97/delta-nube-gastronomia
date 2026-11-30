@@ -10,10 +10,8 @@ import type {
   FinanceExpenseKind,
 } from "@gastronomy/contracts";
 import {
-  ArrowClockwise,
   ChartBar,
   Coins,
-  DownloadSimple,
   Plus,
 } from "@phosphor-icons/react";
 import {
@@ -23,7 +21,6 @@ import {
   Field,
   Input,
   Select,
-  Modal,
 } from "@gastronomy/ui";
 import { csvCell } from "@gastronomy/domain";
 import {
@@ -33,22 +30,35 @@ import {
   parseMoneyInput,
   typeLabels,
 } from "../lib";
-import { fullMonthForRange, previousPeriodRange } from "./finance-period";
+import { fullMonthForRange, previousPeriodRange, today, thisMonth, monthEnd } from "./finance-period";
 import { ProductCostEditor } from "../components/product-cost-editor";
 import { FinanceBooksPanel } from "./finance-books-panel";
 
-type FinanceSection = "overview" | "expenses" | "treasury" | "results";
-type DueBucket = "all" | "overdue" | "today" | "upcoming" | "paid";
+import { FinanceWorkspaceHeader, FinanceRelatedLinks, type FinanceSection } from "./finance-workspace-header";
+import { FinanceOverviewBoard } from "./finance-overview-board";
+import { FinanceDueAgenda, type DueBucket } from "./finance-due-agenda";
+import {
+  OperationDialog,
+  OperationFooter,
+  OperationGrid,
+  OperationIdentity,
+  OperationMetric,
+  OperationNote,
+  OperationSection,
+} from "../components/operation-dialog";
+import { OperationReview } from "../components/operation-review";
 
-const today = () => {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
-const thisMonth = () => today().slice(0, 7);
-const monthEnd = (month: string) => {
-  const [year, value] = month.split("-").map(Number);
-  return `${month}-${new Date(year!, value!, 0).getDate()}`;
-};
+const recoveryViews = {
+  correct: ["fin-corregir-gasto", "Corrección"],
+  cancel: ["fin-anular-gasto", "Anulación"],
+  unmark: ["fin-deshacer-pago", "Pago externo"],
+  "cash-payment": ["fin-corregir-pago", "Caja abierta"],
+  "closed-payment": ["fin-pago-caja-cerrada", "Caja cerrada"],
+  "monthly-correct": ["fin-mensual-corregir", "Sólo este mes"],
+  "monthly-cancel": ["fin-mensual-anular", "Sólo este mes"],
+} as const;
+
+const comparisonDates = new Intl.DateTimeFormat("es-AR", { day: "numeric", month: "short", year: "numeric" });
 
 export function FinancePage({ data }: { data: BootstrapDto }) {
   const queryClient = useQueryClient();
@@ -85,7 +95,6 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
   const [repeat, setRepeat] = useState(false);
   const [dayOfMonth, setDayOfMonth] = useState(String(new Date().getDate()));
   const [payingId, setPayingId] = useState<string | null>(null);
-  const [agendaPayingId, setAgendaPayingId] = useState<string | null>(null);
   const [payingRevision, setPayingRevision] = useState<number | null>(null);
   const [payMethod, setPayMethod] = useState("CASH");
   const [paymentPin, setPaymentPin] = useState("");
@@ -680,100 +689,31 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
     </Card>
   );
 
-  return (
-    <div className="space-y-5 pb-8">
-      <header className="rounded-2xl bg-slate-950 px-5 py-5 text-white sm:px-7">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-300">
-              Control de gestión
-            </p>
-            <h1 className="mt-1 text-2xl font-black">Finanzas</h1>
-            <p className="mt-1 max-w-2xl text-xs text-slate-300">
-              Ventas, costo estimado de lo vendido, sueldos y gastos del
-              período. Las compras de stock se muestran aparte.
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setReload((value) => value + 1)}
-            >
-              <ArrowClockwise size={16} /> Actualizar
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={
-                !report || loading || report.from !== from || report.to !== to
-              }
-              onClick={exportCsv}
-            >
-              <DownloadSimple size={16} /> Exportar gastos (CSV)
-            </Button>
-            {section === "results" ? <Button type="button" variant="secondary" disabled={!report || loading || report.from !== from || report.to !== to} onClick={exportResultsCsv}><DownloadSimple size={16} /> Exportar resultados (CSV)</Button> : null}
-          </div>
-        </div>
-      </header>
+  const ready = Boolean(report && !loading && report.from === from && report.to === to);
+  const comparable = previousRange && previousReport?.from === previousRange.from && previousReport.to === previousRange.to
+    ? previousReport : null;
+  const compareReason = fullMonthForRange(from, to) ? "mes calendario anterior"
+    : from.endsWith("-01") && from.slice(0, 7) === to.slice(0, 7) ? "mismos días del mes anterior" : "igual duración";
+  const agenda = (
+    <FinanceDueAgenda items={visibleAgendaItems} categories={knownCategories} today={today()}
+      bucket={agendaBucket} onBucket={setAgendaBucket} search={agendaSearch} onSearch={setAgendaSearch}
+      category={agendaCategory} onCategory={setAgendaCategory} limit={agendaLimit} onMore={() => setAgendaLimit(n => n + 100)}
+      methods={methods} cashOpen={Boolean(data.cashSession)} canPay={canManageFinance} busy={busy}
+      onOpenMonth={iso => { const month = iso.slice(0, 7); setFrom(month + "-01"); setTo(monthEnd(month)); setSection("expenses"); }}
+      onPay={async payload => {
+        const saved = await run(() => window.gastronomy.payFinanceExpense(payload), "Pago registrado.");
+        if (saved) void queryClient.invalidateQueries({ queryKey: bootstrapKey });
+        return saved;
+      }}
+    />
+  );
 
-      <Card className="p-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <Field label="Mes">
-            <Input
-              type="month"
-              value={fullMonthForRange(from, to)}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (value) {
-                  setFrom(`${value}-01`);
-                  setTo(monthEnd(value));
-                }
-              }}
-            />
-          </Field>
-          <Field label="Desde">
-            <Input
-              type="date"
-              value={from}
-              onChange={(event) => setFrom(event.target.value)}
-            />
-          </Field>
-          <Field label="Hasta">
-            <Input
-              type="date"
-              value={to}
-              onChange={(event) => setTo(event.target.value)}
-            />
-          </Field>
-          <span className="pb-2 text-xs text-slate-500">
-            {fullMonthForRange(from, to)
-              ? "Mes completo · hasta 3 años"
-              : from === `${thisMonth()}-01` && to === today()
-                ? "Mes hasta hoy · acumulado al día actual"
-                : "Período personalizado de hasta 3 años"}
-          </span>
-          <div className="flex flex-wrap gap-2 pb-1" aria-label="Atajos de período">
-            <Button type="button" variant="secondary" onClick={() => { setFrom(`${thisMonth()}-01`); setTo(today()); }}>Mes hasta hoy</Button>
-            <Button type="button" variant="secondary" onClick={() => { setFrom(`${thisMonth()}-01`); setTo(monthEnd(thisMonth())); }}>Mes completo</Button>
-          </div>
-        </div>
-      </Card>
-      <nav aria-label="Secciones de Finanzas" className="flex flex-wrap gap-2">
-        {([
-          ["overview", "Resumen"], ["expenses", "Gastos y vencimientos"],
-          ["treasury", "Tesorería y cobros"], ["results", "Resultados y costos"],
-        ] as const).map(([key, label]) => (
-          <Button key={key} type="button" variant={section === key ? "primary" : "secondary"} aria-current={section === key ? "page" : undefined} onClick={() => setSection(key)}>{label}</Button>
-        ))}
-      </nav>
-      <nav aria-label="Módulos relacionados" className="flex flex-wrap gap-3 text-xs font-semibold text-slate-600">
-        <Link to="/caja" className="underline underline-offset-2">Ver turno de caja</Link>
-        <Link to={`/informes?desde=${encodeURIComponent(from)}&hasta=${encodeURIComponent(to)}`} className="underline underline-offset-2">Ver informe del período</Link>
-        <Link to="/clientes" className="underline underline-offset-2">Ver cuentas de clientes</Link>
-        <Link to="/repartidores" className="underline underline-offset-2">Ver rendiciones de repartidores</Link>
-        <Link to="/compras" className="underline underline-offset-2">Ver compras y comprobantes</Link>
-      </nav>
+  return (
+    <div className="mx-auto min-w-0 max-w-[1550px] space-y-3 pb-8 lg:px-1.5">
+      <FinanceWorkspaceHeader section={section} onSectionChange={setSection} from={from} to={to}
+        onFromChange={setFrom} onToChange={setTo} reportReady={ready} onRefresh={() => setReload(value => value + 1)}
+        onExportExpenses={exportCsv} onExportResults={exportResultsCsv} />
+      {(section !== "overview" || !ready) && <FinanceRelatedLinks from={from} to={to} />}
       {error ? (
         <p
           role="alert"
@@ -796,54 +736,15 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
       {report && !loading && report.from === from && report.to === to ? (
         <>
           {section === "treasury" ? <FinanceBooksPanel section={section} data={data} from={from} to={to} onChange={() => setReload((value) => value + 1)} report={report} /> : null}
-          {(section === "overview" || section === "expenses") ? (
-            <Card className="p-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div><h2 className="text-sm font-extrabold">Agenda global de vencimientos</h2><p className="mt-1 text-xs text-slate-500">Incluye saldos impagos anteriores al período, ordenados por fecha de vencimiento.</p></div>
-                <div className="flex flex-wrap gap-2">
-                  <Input aria-label="Buscar vencimientos" placeholder="Proveedor, empleado, concepto…" value={agendaSearch} onChange={(event) => setAgendaSearch(event.target.value)} />
-                  <Select aria-label="Filtrar vencimientos" value={agendaBucket} onChange={(event) => setAgendaBucket(event.target.value as DueBucket)}>
-                    <option value="all">Todos los pendientes</option><option value="overdue">Vencidos</option><option value="today">Vencen hoy</option><option value="upcoming">Próximos</option><option value="paid">Pagados del período</option>
-                  </Select>
-                  <Select aria-label="Categoría del vencimiento" value={agendaCategory} onChange={(event) => setAgendaCategory(event.target.value)}>
-                    <option value="all">Todas las categorías</option>{knownCategories.map((categoryName) => <option key={categoryName} value={categoryName}>{categoryName}</option>)}
-                  </Select>
-                </div>
-              </div>
-              <div className="mt-3 space-y-2">
-                {visibleAgendaItems.slice(0, agendaLimit).map((item) => (
-                  <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs">
-                    <div><b>{item.title}</b>{item.forecast ? <Badge tone="slate">Programado</Badge> : null}<p className="text-slate-600">{item.category}{item.employeeName ? ` · ${item.employeeName}` : ""} · gasto {item.incurredOn} · {agendaBucket === "paid" ? `pagado ${item.paidBusinessDate ?? item.paidAt?.slice(0, 10) ?? "sin fecha"}` : `vence ${item.dueOn}`}</p></div>
-                    <div className="flex flex-wrap items-center gap-2"><b>{formatMoney(item.amountMinor)}</b>
-                      {item.forecast ? <Button type="button" variant="secondary" onClick={() => { const month = item.dueOn.slice(0, 7); setFrom(`${month}-01`); setTo(monthEnd(month)); setSection("expenses"); }}>Abrir mes para pagar</Button> : agendaPayingId === item.id ? <>
-                        <Select aria-label={`Medio de pago de ${item.title}`} value={payMethod} onChange={(event) => setPayMethod(event.target.value)}>{methods.map((method) => <option key={method.code} value={method.code}>{method.name}</option>)}</Select>
-                        <label className="flex items-center gap-1"><input type="checkbox" checked={fromCash} disabled={!data.cashSession} onChange={(event) => setFromCash(event.target.checked)} />Desde caja</label>
-                        <Input aria-label="PIN de autorización" type="password" inputMode="numeric" autoComplete="off" maxLength={8} value={paymentPin} onChange={(event) => setPaymentPin(event.target.value.replace(/\D/g, ""))} />
-                        <Button type="button" disabled={busy || !/^\d{4,8}$/.test(paymentPin)} onClick={() => void run(() => window.gastronomy.payFinanceExpense({ expenseId: item.id, paymentMethodCode: payMethod, fromCash, authorizerPin: paymentPin, expectedRevision: item.revision ?? 0, idempotencyKey: crypto.randomUUID() }), "Pago registrado.").then((saved) => { if (saved) { setAgendaPayingId(null); setPaymentPin(""); void queryClient.invalidateQueries({ queryKey: bootstrapKey }); } })}>Confirmar pago</Button>
-                        <Button type="button" variant="secondary" onClick={() => setAgendaPayingId(null)}>Cancelar</Button>
-                      </> : <Button type="button" disabled={!canManageFinance || busy || methods.length === 0} onClick={() => { setAgendaPayingId(item.id); setPayMethod(methods[0]?.code ?? "CASH"); setFromCash(false); setPaymentPin(""); }}>Registrar pago</Button>}
-                    </div>
-                  </article>
-                ))}
-                {!visibleAgendaItems.length ? <p className="text-xs text-slate-500">{agendaBucket === "paid" ? "No hay gastos pagados en el período." : "No hay gastos pendientes que coincidan con los filtros."}</p> : null}
-              </div>
-              {visibleAgendaItems.length > agendaLimit ? (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-slate-600">
-                    Mostrando {agendaLimit} de {visibleAgendaItems.length} vencimientos
-                  </span>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setAgendaLimit((limit) => limit + 100)}
-                  >
-                    Mostrar más vencimientos
-                  </Button>
-                </div>
-              ) : null}
-            </Card>
-          ) : null}
+          {section === "expenses" && agenda}
+          {section === "overview" && <>
+            <FinanceOverviewBoard report={report} previousReport={comparable}
+              comparisonLabel={comparable ? `${comparisonDates.formatRange(new Date(comparable.from + "T12:00:00"), new Date(comparable.to + "T12:00:00"))} · ${compareReason}` : ""}
+              agenda={agenda} />
+            <FinanceRelatedLinks from={from} to={to} />
+          </>}
           {section !== "expenses" && <>
+          {section !== "overview" && <>
           <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {card(
               "Ventas confirmadas",
@@ -903,6 +804,7 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
               </div>
             </Card>
           ) : null}
+          </>}
           <section className="grid gap-3 lg:grid-cols-2">
             <Card className="p-4">
               <h2 className="flex items-center gap-2 text-sm font-extrabold">
@@ -1644,120 +1546,149 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
         </>
       ) : null}
       {receiving ? (
-        <Modal
+        <OperationDialog
           open
           title="Registrar devolución recibida"
-          width="max-w-xl"
+          area="Finanzas"
+          crumb="Gastos y vencimientos · Gasto General"
+          width={780}
           closeDisabled={busy}
           onClose={() => {
             if (!busy) setReceiving(null);
           }}
         >
-          <p className="mt-2 text-sm text-slate-600">
-            {receiving.item.title} · {formatMoney(receiving.item.amountMinor)} ·
-            Fecha de recepción: {receiving.date}
-          </p>
-          <p className="mt-2 text-xs text-slate-600">
-            Usá esta opción sólo si recibiste la devolución total de un gasto
-            General que ya no corresponde pagar. No volverá a pendiente. El pago
-            original y los cierres anteriores se conservarán.
-          </p>
-          <form className="mt-4 grid gap-3" onSubmit={submitReturn}>
-            <fieldset disabled={busy} className="contents">
-              <Field label="Destino">
-                <Select
-                  aria-label="Destino"
-                  value={returnDestination}
-                  onChange={(e) =>
-                    setReturnDestination(
-                      e.target.value as "CASH_SESSION" | "EXTERNAL",
-                    )
-                  }
-                >
-                  <option value="EXTERNAL">Fuera de caja</option>
-                  <option value="CASH_SESSION" disabled={!hasOpenCash}>
-                    En caja
-                  </option>
-                </Select>
-              </Field>
-              <Field label="Medio recibido">
-                <Select
-                  aria-label="Medio recibido"
-                  value={returnMethod}
-                  onChange={(e) => setReturnMethod(e.target.value)}
-                  required
-                >
-                  <option value="">Elegir medio recibido</option>
-                  {methods.map((item) => (
-                    <option key={item.code} value={item.code}>
-                      {item.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <p className="text-xs text-slate-600">
-                {returnDestination === "CASH_SESSION" &&
-                receivedMethod?.affectsCash
-                  ? `El efectivo esperado de la caja actual aumentará ${formatMoney(receiving.item.amountMinor)}.`
-                  : "No cambia el efectivo esperado de la caja."}
-              </p>
-              <Field label="Motivo">
-                <Input
-                  value={returnReason}
-                  maxLength={500}
-                  onChange={(e) => setReturnReason(e.target.value)}
-                  required
+          <div className="op-form grid gap-4">
+            <OperationSection title="Gasto pagado">
+              <OperationGrid columns={3}>
+                <OperationIdentity
+                  name={receiving.item.title}
+                  detail={[receiving.item.category, "Gasto General"]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  badge="Pagado"
                 />
-              </Field>
-              {returnDestination === "CASH_SESSION" ? (
-                <Field label="PIN de autorización">
-                  <Input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    value={returnPin}
-                    onChange={(e) => setReturnPin(e.target.value)}
-                    required
-                  />
-                </Field>
-              ) : null}
-              {returnError ? (
-                <div role="alert" className="text-xs text-rose-700">
-                  {returnError}
-                </div>
-              ) : null}
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => setReceiving(null)}
-                >
-                  Cancelar
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={
-                    busy ||
-                    !returnReason.trim() ||
-                    !receivedMethod ||
-                    (returnDestination === "CASH_SESSION" &&
-                      (!hasOpenCash || !/^\d{4,8}$/.test(returnPin)))
-                  }
-                >
-                  {busy ? "Guardando…" : "Registrar devolución recibida"}
-                </Button>
-              </div>
-            </fieldset>
-          </form>
-        </Modal>
+                <OperationMetric
+                  label="Importe devuelto"
+                  value={formatMoney(receiving.item.amountMinor)}
+                  hint="Devolución total"
+                />
+                <OperationMetric
+                  label="Fecha de recepción"
+                  value={receiving.date.split("-").reverse().join("/")}
+                />
+              </OperationGrid>
+            </OperationSection>
+            <OperationNote tone="warning">
+              Usá esta opción sólo si recibiste la devolución total de un gasto General que ya
+              no corresponde pagar. No volverá a pendiente. El pago original y los cierres
+              anteriores se conservarán.
+            </OperationNote>
+            <form className="op-form grid gap-3" onSubmit={submitReturn}>
+              <fieldset disabled={busy} className="contents">
+                <OperationSection title="Recepción">
+                  <OperationGrid>
+                    <Field label="Destino">
+                      <Select
+                        aria-label="Destino"
+                        value={returnDestination}
+                        onChange={(e) =>
+                          setReturnDestination(e.target.value as "CASH_SESSION" | "EXTERNAL")
+                        }
+                      >
+                        <option value="EXTERNAL">Fuera de caja</option>
+                        <option value="CASH_SESSION" disabled={!hasOpenCash}>
+                          En caja
+                        </option>
+                      </Select>
+                    </Field>
+                    <Field label="Medio recibido">
+                      <Select
+                        aria-label="Medio recibido"
+                        value={returnMethod}
+                        onChange={(e) => setReturnMethod(e.target.value)}
+                        required
+                      >
+                        <option value="">Elegir medio recibido</option>
+                        {methods.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </OperationGrid>
+                </OperationSection>
+                <p className="text-xs text-slate-600">
+                  {returnDestination === "CASH_SESSION" && receivedMethod?.affectsCash
+                    ? `El efectivo esperado de la caja actual aumentará ${formatMoney(receiving.item.amountMinor)}.`
+                    : "No cambia el efectivo esperado de la caja."}
+                </p>
+                <OperationSection title="Autorización">
+                  <OperationGrid>
+                    <Field label="Motivo">
+                      <Input
+                        value={returnReason}
+                        maxLength={500}
+                        onChange={(e) => setReturnReason(e.target.value)}
+                        required
+                      />
+                    </Field>
+                    {returnDestination === "CASH_SESSION" ? (
+                      <Field label="PIN de autorización">
+                        <Input
+                          type="password"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          value={returnPin}
+                          onChange={(e) => setReturnPin(e.target.value)}
+                          required
+                        />
+                      </Field>
+                    ) : null}
+                  </OperationGrid>
+                </OperationSection>
+                {returnError ? (
+                  <div role="alert" className="text-xs text-rose-700">
+                    {returnError}
+                  </div>
+                ) : null}
+                <OperationFooter>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => setReceiving(null)}
+                  >
+                    Cancelar
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={
+                      busy ||
+                      !returnReason.trim() ||
+                      !receivedMethod ||
+                      (returnDestination === "CASH_SESSION" &&
+                        (!hasOpenCash || !/^\d{4,8}$/.test(returnPin)))
+                    }
+                  >
+                    {busy ? "Guardando…" : "Registrar devolución recibida"}
+                  </Button>
+                </OperationFooter>
+              </fieldset>
+            </form>
+          </div>
+        </OperationDialog>
       ) : null}
       {recovery ? (
-        <Modal
+        <OperationDialog
           open
           onClose={closeRecovery}
           closeDisabled={busy}
-          width="max-w-xl"
+          area="Finanzas"
+          crumb="Registro financiero"
+          width={recovery.mode === "correct" || recovery.mode === "monthly-correct" ? 920 : 760}
+          headingBadge={recoveryViews[recovery.mode][1]}
+          headingText={recovery.mode === "cash-payment" ? "Corregir pago de caja abierta" : recovery.mode === "closed-payment" ? "Corregir pago de caja cerrada" : undefined}
           title={
             recovery.mode === "monthly-correct"
               ? "Corregir este mes"
@@ -1772,6 +1703,88 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                   : "Anular gasto"
           }
         >
+          <form className="op-form" onSubmit={submitRecovery}>
+            <fieldset disabled={busy} className="contents">
+              <OperationReview id={recoveryViews[recovery.mode][0]}
+                facts={[
+                  { label: "Gasto", value: recovery.item.title },
+                  { label: "Importe", value: formatMoney(recovery.item.amountMinor) },
+                  { label: "Estado actual", value: recovery.item.cancelledAt ? "Anulado" : recovery.item.paidAt ? "Pagado" : "Pendiente" },
+                ]}
+                authorization={<>
+                  {recovery.mode === "cash-payment" || recovery.mode === "closed-payment" ? <>
+                  <Field label="Motivo">
+                    <Input
+                      value={cashCorrectionReason}
+                      maxLength={500}
+                      onChange={(event) =>
+                        setCashCorrectionReason(event.target.value)
+                      }
+                      required
+                    />
+                  </Field>
+                  <Field label="PIN de autorización">
+                    <Input
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={cashCorrectionPin}
+                      onChange={(event) =>
+                        setCashCorrectionPin(event.target.value)
+                      }
+                      required
+                    />
+                  </Field>
+                  </> : <>
+                    {recovery.mode === "monthly-correct" ? (
+                  <Field label="Motivo"><Input value={correction.reason} maxLength={500} onChange={(event) => setCorrection({ ...correction, reason: event.target.value })} required /></Field>
+                    ) : recovery.mode === "correct" ? (
+                  <Field label="Motivo de la corrección">
+                    <Input
+                      value={correction.reason}
+                      maxLength={500}
+                      onChange={(event) =>
+                        setCorrection({
+                          ...correction,
+                          reason: event.target.value,
+                        })
+                      }
+                      required
+                    />
+                  </Field>
+                    ) : (
+                <Field
+                  label={
+                    recovery.mode === "unmark"
+                      ? "Motivo"
+                      : "Motivo de anulación"
+                  }
+                >
+                  <Input
+                    value={cancelReason}
+                    maxLength={500}
+                    onChange={(event) => setCancelReason(event.target.value)}
+                    required
+                  />
+                </Field>
+                    )}
+                <Field label="PIN de autorización">
+                  <Input
+                    aria-label="PIN de autorización"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={8}
+                    value={recoveryPin}
+                    onChange={(event) =>
+                      setRecoveryPin(event.target.value.replace(/\D/g, ""))
+                    }
+                    required
+                  />
+                </Field>
+                  </>}
+                </>}
+              >
           {recovery.mode === "monthly-correct" || recovery.mode === "monthly-cancel" ? (
             <>
               <p className="mt-2 text-sm text-slate-600">{recovery.item.title} · {formatMoney(recovery.item.amountMinor)} · Mes {recovery.item.incurredOn.slice(0, 7)}</p>
@@ -1819,16 +1832,6 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
               devolución de dinero.
             </p>
           ) : null}
-          {recoveryError ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-lg bg-rose-50 p-2 text-xs font-semibold text-rose-700"
-            >
-              {recoveryError}
-            </p>
-          ) : null}
-          <form className="mt-4 grid gap-3" onSubmit={submitRecovery}>
-            <fieldset disabled={busy} className="contents">
               {recovery.mode === "monthly-correct" ? (
                 <>
                   <Field label="Concepto"><Input value={correction.title} maxLength={160} onChange={(event) => setCorrection({ ...correction, title: event.target.value })} required /></Field>
@@ -1838,7 +1841,6 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                     <Field label="Vencimiento"><Input type="date" value={correction.dueOn} onChange={(event) => setCorrection({ ...correction, dueOn: event.target.value })} required /></Field>
                   </div>
                   <Field label="Nota"><Input value={correction.note} maxLength={1000} onChange={(event) => setCorrection({ ...correction, note: event.target.value })} /></Field>
-                  <Field label="Motivo"><Input value={correction.reason} maxLength={500} onChange={(event) => setCorrection({ ...correction, reason: event.target.value })} required /></Field>
                 </>
               ) : recovery.mode === "cash-payment" || recovery.mode === "closed-payment" ? (
                 <>
@@ -1848,28 +1850,6 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                       Confirmo que el dinero nunca salió y el gasto todavía se debe pagar.
                     </label>
                   ) : null}
-                  <Field label="Motivo">
-                    <Input
-                      value={cashCorrectionReason}
-                      maxLength={500}
-                      onChange={(event) =>
-                        setCashCorrectionReason(event.target.value)
-                      }
-                      required
-                    />
-                  </Field>
-                  <Field label="PIN de autorización">
-                    <Input
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      value={cashCorrectionPin}
-                      onChange={(event) =>
-                        setCashCorrectionPin(event.target.value)
-                      }
-                      required
-                    />
-                  </Field>
                 </>
               ) : recovery.mode === "correct" ? (
                 <>
@@ -1994,19 +1974,6 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                       }
                     />
                   </Field>
-                  <Field label="Motivo de la corrección">
-                    <Input
-                      value={correction.reason}
-                      maxLength={500}
-                      onChange={(event) =>
-                        setCorrection({
-                          ...correction,
-                          reason: event.target.value,
-                        })
-                      }
-                      required
-                    />
-                  </Field>
                   {parseMoneyInput(correction.amount) !==
                     recovery.item.amountMinor ||
                   correction.incurredOn !== recovery.item.incurredOn ? (
@@ -2018,43 +1985,17 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                     </p>
                   ) : null}
                 </>
-              ) : (
-                <Field
-                  label={
-                    recovery.mode === "unmark"
-                      ? "Motivo"
-                      : "Motivo de anulación"
-                  }
-                >
-                  <Input
-                    value={cancelReason}
-                    maxLength={500}
-                    onChange={(event) => setCancelReason(event.target.value)}
-                    required
-                  />
-                </Field>
-              )}
-              {recovery.mode === "correct" ||
-              recovery.mode === "cancel" ||
-              recovery.mode === "unmark" ||
-              recovery.mode === "monthly-correct" ||
-              recovery.mode === "monthly-cancel" ? (
-                <Field label="PIN de autorización">
-                  <Input
-                    aria-label="PIN de autorización"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    maxLength={8}
-                    value={recoveryPin}
-                    onChange={(event) =>
-                      setRecoveryPin(event.target.value.replace(/\D/g, ""))
-                    }
-                    required
-                  />
-                </Field>
               ) : null}
-              <div className="flex flex-wrap justify-end gap-2">
+              </OperationReview>
+          {recoveryError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-rose-50 p-2 text-xs font-semibold text-rose-700"
+            >
+              {recoveryError}
+            </p>
+          ) : null}
+              <OperationFooter>
                 <Button
                   type="button"
                   variant="secondary"
@@ -2094,10 +2035,10 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                           ? "Deshacer marca de pago"
                           : "Confirmar anulación"}
                 </Button>
-              </div>
+              </OperationFooter>
             </fieldset>
           </form>
-        </Modal>
+        </OperationDialog>
       ) : null}
     </div>
   );

@@ -1,0 +1,59 @@
+/* Only the table-opening dialog; the quick-entry, order and checkout keep their own styles. */
+.op-dialog:has(.salon-open-table[data-free="true"]) .op-heading-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 20px;
+  border-color: #bfd8cb;
+  background: #f1f8f3;
+  color: #286046;
+  line-height: 1.25;
+}
+.op-dialog:has(.salon-open-table[data-free="true"]) .op-heading-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34764f;
+}
+.salon-open-table .op-band {
+  padding: 9px 14px;
+}
+.salon-open-table .op-inner {
+  padding: 14px 15px 17px;
+}
+.salon-open-table .dn-field-caption {
+  color: #384f5b;
+  font-size: 12px;
+  font-weight: 650;
+}
+.salon-open-table select.dn-input {
+  height: 39px;
+  border-color: #7599a9;
+  box-shadow: none;
+  font-size: 14px;
+}
+.salon-open-table .op-foot {
+  gap: 9px;
+}
+.salon-open-table .op-foot .dn-button {
+  padding-inline: 14px;
+}
+.salon-open-table .salon-open-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+  color: #506874;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.salon-open-table .salon-open-hint svg {
+  flex: none;
+}
+@container (max-width: 500px) {
+  .salon-open-table .salon-open-hint {
+    flex-basis: 100%;
+  }
+}

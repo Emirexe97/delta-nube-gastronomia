@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter } from "react-router-dom";
 import { sharedThemeCss } from "@gastronomy/ui/theme";
 import { App } from "./app";
+import { PosConfirmationHost } from "./components/pos-confirmation-host";
 import { InitialAdminPinGate } from "./components/initial-admin-pin-gate";
+import { AppState } from "./components/app-state";
 import { installDemoApi } from "./demo/install-demo";
 import { initializeRenderer } from "./demo/startup";
 import "./styles.css";
@@ -23,19 +25,24 @@ const renderApp = () => root.render(
     <QueryClientProvider client={queryClient}>
       <HashRouter>
         <InitialAdminPinGate><App /></InitialAdminPinGate>
+        <PosConfirmationHost />
       </HashRouter>
     </QueryClientProvider>
   </React.StrictMode>,
 );
-const start = () => void initializeRenderer({
+const start = () => initializeRenderer({
   installApi: installDemoApi,
   renderApp,
   renderError: () => root.render(
-    <main role="alert" className="m-8 max-w-lg rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-950">
-      <h1 className="text-lg font-bold">No se pudo iniciar Gastronomía</h1>
-      <p className="mt-2">Falló la preparación del modo demostración. Revisá la conexión y volvé a intentar.</p>
-      <button type="button" className="mt-4 rounded-lg bg-rose-800 px-4 py-2 font-semibold text-white" onClick={start}>Reintentar</button>
-    </main>,
+    <AppState
+      kind="error"
+      eyebrow="Inicio seguro"
+      title="No se pudo iniciar Gastronomía"
+      message="Falló la preparación del modo demostración. Revisá la conexión y volvé a intentar."
+      onRetry={start}
+    />,
   ),
 });
-start();
+// Si la preparación de la API tarda, no dejar una ventana vacía antes del PIN.
+root.render(<AppState kind="loading" eyebrow="Inicio seguro" title="Preparando el punto de venta" message="Iniciando la aplicación…" />);
+void start();

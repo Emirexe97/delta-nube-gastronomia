@@ -1,0 +1,50 @@
+/* Opt-in catalog product-ficha styling. Components retain their old defaults elsewhere. */
+.product-pricing-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.product-pricing-grid > .op-section, .product-pricing-derived, .product-pricing-quick-cost { min-width: 0; }
+.product-pricing-input { display: flex; align-items: center; gap: 7px; border: 1px solid #bfd0dc; border-radius: 6px; padding: 4px 9px; background: #fff; color: #15354c; font-weight: 700; }
+.product-pricing-input input { border: 0; box-shadow: none; padding-inline: 0; font-weight: 700; color: #15354c; }
+.product-pricing-input input:focus { outline: none; box-shadow: none; }
+.product-pricing-input:focus-within { outline: 2px solid #477e96; outline-offset: 2px; }
+.product-pricing-input > span:first-child { font-size: 18px; }
+.product-pricing-input > span:last-child { color: #496477; font-size: 12px; }
+.product-pricing-hint { margin: 9px 0 0; color: #45647a; font-size: 12px; line-height: 1.45; }
+.product-pricing-book-list { display: grid; gap: 8px; }
+.product-pricing-book { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid #cbd8df; border-radius: 6px; background: #fff; color: #17384f; }
+.product-pricing-book-top, .product-pricing-book-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.product-pricing-book-top strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.product-pricing-book-top b { flex: none; font-size: 18px; font-variant-numeric: tabular-nums; }
+.product-pricing-book-bottom { color: #45647a; font-size: 12px; }
+.product-pricing-book-bottom > span { min-width: 0; }
+.product-pricing-book-bottom label { display: inline-flex; flex: none; align-items: center; gap: 6px; color: #18394e; }
+.product-pricing-book-bottom input { accent-color: #245a70; }
+.product-pricing-load-error { margin: 0; color: #99500e; font-size: 12px; }
+
+.product-cost-editor { min-width: 0; }
+.product-cost-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.product-cost-columns fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.product-cost-columns fieldset > label { padding-bottom: 10px; border-bottom: 1px solid #d7e1e6; }
+.product-cost-reference { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 0; border-bottom: 1px solid #d7e1e6; color: #46657a; font-size: 13px; }
+.product-cost-reference:last-child { border-bottom: 0; }
+.product-cost-reference strong { color: #18384f; font-size: 19px; font-variant-numeric: tabular-nums; }
+.product-cost-future-note { display: flex; gap: 7px; margin: 12px 0; padding: 9px 11px; border-radius: 5px; background: #edf5f6; color: #426274; font-size: 12px; line-height: 1.45; }
+.product-cost-unit { color: #46657a; font-size: 12px; }
+.product-cost-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.product-cost-state, .product-cost-combo-note { margin: 0; color: #486477; font-size: 14px; }
+.product-cost-combo-note { padding: 12px; border-radius: 6px; background: #f1f5f7; }
+.product-cost-error { display: grid; gap: 8px; color: #a11b1b; font-size: 14px; }
+@media (min-width: 700px) {
+  .product-pricing-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.42fr); align-items: start; }
+  .product-pricing-grid > .op-section:first-child { grid-column: 1; grid-row: 1; }
+  .product-pricing-grid > .product-pricing-derived { grid-column: 2; grid-row: 1; }
+  .product-pricing-grid > .product-pricing-quick-cost { grid-column: 1; grid-row: 2; }
+  .product-cost-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .product-pricing-book-top, .product-pricing-book-bottom { align-items: flex-start; flex-direction: column; }
+  .product-pricing-book-top b { font-size: 16px; }
+  .product-cost-actions { flex-wrap: wrap; }
+}
+/* The quick-entry form is itself two columns at desktop widths. Keep its prices readable. */
+.pf-form[data-mode="create"] .product-pricing-grid { grid-template-columns: minmax(0, 1fr); }
+.pf-form[data-mode="create"] .product-pricing-grid > * { grid-column: auto; grid-row: auto; }
+.product-cost-editor .op-foot { justify-content: space-between; }

@@ -7,6 +7,16 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  DispatchOrderPreview,
+  dispatchOrderStatus,
+} from "../components/dispatch-order-preview";
+import {
+  dispatchIndex,
+  dispatchResults,
+  type DispatchFilter,
+} from "./dispatch-queue";
+import "./dispatch-workspace.css";
 import { catalogWindow } from "./catalog-window";
 import { useSearchParams } from "react-router-dom";
 import type {
@@ -17,38 +27,29 @@ import type {
 } from "@gastronomy/contracts";
 import {
   Clock,
+  ClockCounterClockwise,
+  Info,
+  SlidersHorizontal,
   MagnifyingGlass,
   Motorcycle,
   Plus,
   ShoppingBag,
 } from "@phosphor-icons/react";
-import {
-  Badge,
-  Button,
-  Card,
-  Input,
-  cn,
-  useWorkspaceActive,
-} from "@gastronomy/ui";
+import { Button, useWorkspaceActive } from "@gastronomy/ui";
 import { NewOrderModal } from "../components/order-details-form";
 export { NewOrderModal } from "../components/order-details-form";
 import { OrderEditor } from "../components/order-editor";
 import { WebOrdersInbox } from "./web-orders-inbox";
-import {
-  formatMoney,
-  formatTime,
-  paymentStatusLabels,
-  promisedTiming,
-  statusLabels,
-  typeLabels,
-} from "../lib";
+import { formatMoney, formatTime, paymentStatusLabels, promisedTiming, typeLabels } from "../lib";
 
 export function OrdersPage({ data }: { data: BootstrapDto }) {
   const active = useWorkspaceActive();
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = useState<
-    "ALL" | OrderType | "PENDING" | "PAID" | "OVERDUE" | "READY"
-  >("ALL");
+  const [filter, setFilter] = useState<DispatchFilter>("ALL");
+  const [extraFiltersOpen, setExtraFiltersOpen] = useState(false);
+  const [historyChoice, setHistoryChoice] = useState<boolean | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
   const [query, setQuery] = useState("");
   const [ordersTab, setOrdersTab] = useState<"POS" | "WEB">("POS");
   const onOrdersTabKeyDown = (
@@ -109,8 +110,10 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         })
         .catch(() => setNewType(orderType));
     else if (orderType && !hasPendingEntry) setNewType(orderType);
-    if (focusSearch && !hasPendingEntry)
+    if (focusSearch && !hasPendingEntry) {
+      setOrdersTab("POS");
       window.requestAnimationFrame(() => searchRef.current?.focus());
+    }
     const next = new URLSearchParams(params);
     next.delete("nuevo");
     next.delete("buscar");
@@ -118,217 +121,305 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     next.delete("ver");
     setParams(next, { replace: true });
   }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder]);
-  const index = useMemo(
-    () =>
-      data.orders
-        .filter((o) => o.type !== "DINE_IN")
-        .map((order) => ({
-          order,
-          terminal: ["DELIVERED", "CANCELLED"].includes(
-            order.operationalStatus,
-          ),
-          priority: STATUS_PRIORITY[order.operationalStatus],
-          promised: order.promisedAt ? Date.parse(order.promisedAt) : Infinity,
-          created: Date.parse(order.createdAt),
-          text: `${order.number} ${order.customerNameSnapshot ?? ""} ${order.customerPhoneSnapshot ?? ""} ${order.deliveryAddressSnapshot ?? ""}`.toLocaleLowerCase(
-            "es-AR",
-          ),
-        }))
-        .sort(
-          (a, b) =>
-            Number(a.terminal) - Number(b.terminal) ||
-            (!a.terminal && !b.terminal
-              ? a.priority - b.priority || a.promised - b.promised
-              : 0) ||
-            b.created - a.created,
-        ),
-    [data.orders],
+  const index = useMemo(() => dispatchIndex(data.orders), [data.orders]);
+  const boardActive =
+    active &&
+    ordersTab === "POS" &&
+    !newType &&
+    !selectedOrder &&
+    !editingDraftOrderId;
+  useEffect(() => {
+    if (!boardActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [boardActive]);
+  const { open, history, counts } = useMemo(
+    () => dispatchResults(index, filter, query, now),
+    [index, filter, query, now],
   );
-  const orders = useMemo(() => {
-    const needle = query.toLocaleLowerCase("es-AR");
-    const now = Date.now();
-    return index
-      .filter(
-        ({ order, terminal, promised, text }) =>
-          (filter !== "PENDING" || !terminal) &&
-          (filter !== "PAID" || order.paymentStatus === "PAID") &&
-          (filter !== "OVERDUE" || (!terminal && promised <= now)) &&
-          (filter !== "READY" ||
-            ["READY", "OUT_FOR_DELIVERY"].includes(order.operationalStatus)) &&
-          (!["DINE_IN", "TAKEAWAY", "DELIVERY"].includes(filter) ||
-            order.type === filter) &&
-          text.includes(needle),
-      )
-      .map((entry) => entry.order);
-  }, [index, filter, query]);
+  const preview = open.find((o) => o.id === previewId) ?? open[0];
   const editingDraftOrder = data.orders.find(
-    (order) => order.id === editingDraftOrderId,
+    (o) => o.id === editingDraftOrderId,
   );
+  const restoreInHistory = Boolean(
+    restoreOrderId && history.some((o) => o.id === restoreOrderId),
+  );
+  const historyOpen =
+    restoreInHistory ||
+    (historyChoice ??
+      (history.length > 0 && (Boolean(query.trim()) || filter !== "ALL")));
+  const restored = useCallback(() => setRestoreOrderId(null), []);
+  const chooseFilter = (value: DispatchFilter) => {
+    setFilter(value);
+    setHistoryChoice(null);
+  };
+  const extra = [
+    ["TAKEAWAY", "Para retirar"],
+    ["DELIVERY", "Envío"],
+    ["PENDING", "Pendientes"],
+    ["PAID", "Pagados"],
+  ] as const;
+  const extraLabel = extra.find(([value]) => value === filter)?.[1];
   return (
-    <div className="panel-enter mx-auto max-w-[1500px] space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-extrabold tracking-tight">
-            Para retirar y envíos
-          </h2>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            onClick={() => setNewType("TAKEAWAY")}
-            disabled={!data.cashSession}
-          >
-            <ShoppingBag size={17} />
-            F3 Para retirar
-          </Button>
-          <Button
-            onClick={() => setNewType("DELIVERY")}
-            disabled={!data.cashSession}
-          >
-            <Motorcycle size={17} />
-            F4 Envío
-          </Button>
-        </div>
-      </div>
-      {!data.cashSession ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
-          Abrí una caja antes de crear pedidos.
-        </div>
-      ) : null}
-      <Card className="overflow-hidden">
-        <div
-          className="flex gap-1 border-b border-slate-100 p-2"
-          role="tablist"
-          aria-label="Pedidos"
-        >
-          <button
-            id="orders-tab-pos"
-            aria-controls="orders-panel-pos"
-            type="button"
-            role="tab"
-            aria-selected={ordersTab === "POS"}
-            tabIndex={ordersTab === "POS" ? 0 : -1}
-            onKeyDown={onOrdersTabKeyDown}
-            onClick={() => setOrdersTab("POS")}
-            className={cn(
-              "rounded-lg px-3 py-2 text-xs font-bold",
-              ordersTab === "POS"
-                ? "bg-brand-700 text-white"
-                : "bg-slate-100 text-slate-700",
-            )}
-          >
-            Pedidos del local
-          </button>
-          <button
-            id="orders-tab-web"
-            aria-controls="orders-panel-web"
-            type="button"
-            role="tab"
-            aria-selected={ordersTab === "WEB"}
-            tabIndex={ordersTab === "WEB" ? 0 : -1}
-            onKeyDown={onOrdersTabKeyDown}
-            onClick={() => setOrdersTab("WEB")}
-            className={cn(
-              "rounded-lg px-3 py-2 text-xs font-bold",
-              ordersTab === "WEB"
-                ? "bg-brand-700 text-white"
-                : "bg-slate-100 text-slate-700",
-            )}
-          >
-            Pedidos web{" "}
-            <WebOrdersInboxCount
-              data={data}
-              active={active}
-              paused={ordersTab === "WEB"}
-            />
-          </button>
-        </div>
-        {ordersTab === "WEB" ? (
-          <div
-            id="orders-panel-web"
-            role="tabpanel"
-            aria-labelledby="orders-tab-web"
-          >
-            <WebOrdersInbox data={data} active={active} />
+    <div className="panel-enter mx-auto max-w-[1500px]">
+      <div
+        className="dispatch-workspace"
+        data-board-active={boardActive || undefined}
+      >
+        <header className="dispatch-heading">
+          <div>
+            <span className="dispatch-kicker">
+              Operación &nbsp;/&nbsp; Despacho
+            </span>
+            <h2>Retiros y envíos</h2>
+            <p>
+              {counts.open} {counts.open === 1 ? "pedido" : "pedidos"} en curso
+              &nbsp;·&nbsp; {counts.takeaway} para retirar &nbsp;·&nbsp;{" "}
+              {counts.delivery} {counts.delivery === 1 ? "envío" : "envíos"}
+            </p>
           </div>
-        ) : (
+          <div className="dispatch-actions">
+            <button
+              type="button"
+              aria-label="F3 Para retirar"
+              aria-keyshortcuts="F3"
+              onClick={() => setNewType("TAKEAWAY")}
+              disabled={!data.cashSession}
+            >
+              <ShoppingBag size={17} /> Para retirar <kbd>F3</kbd>
+            </button>
+            <button
+              type="button"
+              aria-label="F4 Envío: Nuevo envío"
+              aria-keyshortcuts="F4"
+              className="primary"
+              onClick={() => setNewType("DELIVERY")}
+              disabled={!data.cashSession}
+            >
+              <Motorcycle size={17} /> Nuevo envío <kbd>F4</kbd>
+            </button>
+          </div>
+        </header>
+        {!data.cashSession && (
+          <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+            Abrí una caja antes de crear pedidos.
+          </p>
+        )}
+        <div className="dispatch-bar">
+          {ordersTab === "POS" ? (
+            <label className="dispatch-search">
+              <MagnifyingGlass size={17} aria-hidden="true" />
+              <input
+                ref={searchRef}
+                aria-label="Buscar pedido, cliente, teléfono o dirección"
+                placeholder="Pedido, cliente, teléfono o dirección"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setHistoryChoice(null);
+                }}
+              />
+            </label>
+          ) : (
+            <strong>Recepción de pedidos web</strong>
+          )}
+          <div className="dispatch-tabs" role="tablist" aria-label="Pedidos">
+            {(["POS", "WEB"] as const).map((tab) => (
+              <button
+                key={tab}
+                role="tab"
+                type="button"
+                id={`orders-tab-${tab.toLowerCase()}`}
+                aria-controls={`orders-panel-${tab.toLowerCase()}`}
+                aria-selected={ordersTab === tab}
+                tabIndex={ordersTab === tab ? 0 : -1}
+                onKeyDown={onOrdersTabKeyDown}
+                onClick={() => setOrdersTab(tab)}
+              >
+                {tab === "POS" ? (
+                  "Pedidos del local"
+                ) : (
+                  <>
+                    Pedidos web{" "}
+                    <WebOrdersInboxCount
+                      data={data}
+                      active={active}
+                      paused={ordersTab === "WEB"}
+                    />
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+        {ordersTab === "POS" && (
           <div
             id="orders-panel-pos"
             role="tabpanel"
             aria-labelledby="orders-tab-pos"
           >
-            <div className="flex flex-col gap-2.5 border-b border-slate-100 p-3 xl:flex-row xl:items-center xl:justify-between">
-              <div className="relative w-full min-w-0 flex-1 xl:max-w-xs">
-                <MagnifyingGlass
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                  size={16}
-                />
-                <Input
-                  ref={searchRef}
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Pedido, cliente, teléfono o dirección"
-                  className="pl-9"
-                />
-              </div>
-              <div className="flex min-w-0 max-w-full gap-1 overflow-x-auto pb-0.5">
-                {(
-                  [
-                    ["ALL", "Todos"],
-                    ["TAKEAWAY", "Para retirar"],
-                    ["DELIVERY", "Envío"],
-                    ["PENDING", "Pendientes"],
-                    ["OVERDUE", "Atrasados"],
-                    ["READY", "Listos / reparto"],
-                    ["PAID", "Pagados"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    aria-pressed={filter === value}
-                    onClick={() => setFilter(value)}
-                    className={cn(
-                      "h-9 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition",
-                      filter === value
-                        ? "bg-brand-700 text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              {orders.length ? (
-                <VirtualizedOrdersTable
-                  orders={orders}
-                  onSelect={(orderId) => setSelectedOrder(orderId)}
-                  restoreOrderId={restoreOrderId}
-                  onRestored={() => setRestoreOrderId(null)}
-                />
-              ) : (
-                <div className="grid h-64 place-items-center text-center">
-                  <div>
-                    <ShoppingBag size={36} className="mx-auto text-slate-300" />
-                    <p className="mt-2 text-sm font-semibold text-slate-600">
-                      No hay pedidos para este filtro
-                    </p>
-                    <Button
-                      className="mt-3"
-                      onClick={() => setNewType("TAKEAWAY")}
-                      disabled={!data.cashSession}
+            <div className="dispatch-grid">
+              <section className="dispatch-board" aria-label="Cola de despacho">
+                <header className="dispatch-board-head">
+                  <div className="dispatch-headline">
+                    <div>
+                      <span className="dispatch-kicker">Pedidos del local</span>
+                      <h3>Cola de despacho</h3>
+                    </div>
+                    <span className="dispatch-sort">
+                      <Clock size={16} /> Por prioridad y horario
+                    </span>
+                  </div>
+                  <div className="dispatch-filters-row">
+                    <div
+                      className="dispatch-pills"
+                      role="group"
+                      aria-label="Filtros de despacho"
                     >
-                      <Plus />
-                      Nuevo pedido
-                    </Button>
+                      {(
+                        [
+                          ["ALL", "Todos", counts.match],
+                          ["OVERDUE", "Atrasados", counts.overdue],
+                          ["READY", "Listos", counts.ready],
+                        ] as const
+                      ).map(([value, label, count]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-label={label}
+                          title={
+                            value === "READY"
+                              ? "Listos para retirar o en reparto"
+                              : undefined
+                          }
+                          aria-pressed={filter === value}
+                          onClick={() => chooseFilter(value)}
+                        >
+                          {label} · {count}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      className="dispatch-more"
+                      type="button"
+                      aria-label="Más filtros"
+                      aria-expanded={extraFiltersOpen}
+                      aria-controls="orders-extra-filters"
+                      onClick={() => setExtraFiltersOpen(!extraFiltersOpen)}
+                    >
+                      <SlidersHorizontal size={16} /> Más filtros
+                      {extraLabel && !extraFiltersOpen
+                        ? ` · ${extraLabel}`
+                        : ""}
+                    </button>
+                  </div>
+                </header>
+                <div id="orders-extra-filters" hidden={!extraFiltersOpen}>
+                  <div
+                    className="dispatch-extra-filters"
+                    role="group"
+                    aria-label="Más filtros de pedidos"
+                  >
+                    {extra.map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={filter === value}
+                        onClick={() => chooseFilter(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
+                {open.length ? (
+                  <VirtualizedOrdersTable
+                    orders={open}
+                    previewId={preview?.id}
+                    onPreview={setPreviewId}
+                    onSelect={setSelectedOrder}
+                    restoreOrderId={!restoreInHistory ? restoreOrderId : null}
+                    onRestored={restored}
+                    now={now}
+                  />
+                ) : (
+                  <div className="dispatch-empty" role="status">
+                    <strong>No hay pedidos para este filtro</strong>
+                    <p>
+                      {history.length
+                        ? "Consultá los pedidos finalizados en el historial."
+                        : "Probá con otra búsqueda o filtro."}
+                    </p>
+                    {!counts.open && !query && filter === "ALL" && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => setNewType("TAKEAWAY")}
+                        disabled={!data.cashSession}
+                      >
+                        <Plus size={15} />
+                        Nuevo pedido
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <p className="dispatch-hint">
+                  <Info size={15} /> Los pedidos sin hora prometida no se marcan
+                  como atrasados.
+                </p>
+              </section>
+              <DispatchOrderPreview order={preview} onOpen={setSelectedOrder} />
             </div>
+            <section
+              className="dispatch-history"
+              aria-label="Pedidos finalizados"
+            >
+              <button
+                type="button"
+                className="dispatch-history-toggle"
+                aria-label={historyOpen ? "Ocultar historial" : "Ver historial"}
+                aria-expanded={historyOpen}
+                aria-controls="dispatch-history-content"
+                onClick={() => setHistoryChoice(!historyOpen)}
+              >
+                <span>
+                  <ClockCounterClockwise size={16} /> Pedidos finalizados
+                  {history.length ? ` · ${history.length}` : ""}
+                </span>
+                <span>
+                  {historyOpen ? "Ocultar historial" : "Ver historial"} &nbsp;›
+                </span>
+              </button>
+              <div id="dispatch-history-content" hidden={!historyOpen}>
+                {historyOpen &&
+                  (history.length ? (
+                    <VirtualizedOrdersTable
+                      label="Historial de pedidos"
+                      orders={history}
+                      onSelect={setSelectedOrder}
+                      restoreOrderId={restoreInHistory ? restoreOrderId : null}
+                      onRestored={restored}
+                      now={now}
+                    />
+                  ) : (
+                    <p className="dispatch-empty">
+                      No hay pedidos finalizados para este filtro.
+                    </p>
+                  ))}
+              </div>
+            </section>
           </div>
         )}
-      </Card>
+      </div>
+      {ordersTab === "WEB" && (
+        <div
+          id="orders-panel-web"
+          role="tabpanel"
+          aria-labelledby="orders-tab-web"
+        >
+          <WebOrdersInbox data={data} active={active} />
+        </div>
+      )}
       <NewOrderModal
         open={Boolean(newType || editingDraftOrder)}
         type={editingDraftOrder?.type ?? newType ?? "TAKEAWAY"}
@@ -353,7 +444,11 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         onClose={() => {
           const id = selectedOrder;
           setSelectedOrder(null);
-          if (id) setRestoreOrderId(id);
+          if (id) {
+            if (history.some((order) => order.id === id))
+              setHistoryChoice(true);
+            setRestoreOrderId(id);
+          }
         }}
         onEditDraft={(orderId) => {
           setSelectedOrder(null);
@@ -364,22 +459,21 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   );
 }
 
-const STATUS_PRIORITY = {
-  READY: 0,
-  OUT_FOR_DELIVERY: 1,
-  IN_PREPARATION: 2,
-  PENDING: 3,
-  DELIVERED: 4,
-  CANCELLED: 5,
-} as const;
-
 function VirtualizedOrdersTable({
   orders,
+  label = "Lista de pedidos",
+  previewId,
+  onPreview,
+  now,
   onSelect,
   restoreOrderId,
   onRestored,
 }: {
   orders: OrderDto[];
+  label?: string;
+  previewId?: string;
+  onPreview?: (id: string) => void;
+  now: number;
   onSelect: (id: string) => void;
   restoreOrderId: string | null;
   onRestored: () => void;
@@ -444,10 +538,13 @@ function VirtualizedOrdersTable({
     focusedIndex !== undefined && rendered.has(focusedIndex)
       ? focused
       : orders[win.start]?.id;
-  const previousOrders = useRef(orders);
+  const previousIndices = useRef(indices);
   useLayoutEffect(() => {
-    const moved = previousOrders.current !== orders;
-    previousOrders.current = orders;
+    // A timing refresh alone must not scroll back to a previously focused row.
+    const moved =
+      focused !== null &&
+      previousIndices.current.get(focused) !== indices.get(focused);
+    previousIndices.current = indices;
     const node = scrollRef.current!;
     const active = document.activeElement;
     const id =
@@ -475,7 +572,7 @@ function VirtualizedOrdersTable({
     }
     if (requested) setRequested(null);
     if (restoreOrderId) onRestored();
-  }, [orders, destination, focused, requested, restoreOrderId, onRestored]);
+  }, [indices, destination, focused, requested, restoreOrderId, onRestored]);
   const keyDown = (e: React.KeyboardEvent<HTMLTableRowElement>, id: string) => {
     const i = indices.get(id)!;
     const next =
@@ -499,7 +596,7 @@ function VirtualizedOrdersTable({
   const spacer = (px: number) =>
     px > 0 ? (
       <tr aria-hidden="true">
-        <td colSpan={7} style={{ height: px, padding: 0, border: 0 }} />
+        <td colSpan={5} style={{ height: px, padding: 0, border: 0 }} />
       </tr>
     ) : null;
   let last = 0;
@@ -514,22 +611,17 @@ function VirtualizedOrdersTable({
         )
           ownsFocus.current = false;
       }}
-      className="max-h-[calc(100vh-270px)] overflow-auto"
+      className="dispatch-table-scroll"
       role="region"
-      aria-label="Lista de pedidos"
+      aria-label={label}
     >
-      <table
-        className="dn-table min-w-[720px]"
-        aria-rowcount={orders.length + 1}
-      >
+      <table className="dispatch-table" aria-rowcount={orders.length + 1}>
         <thead>
           <tr>
-            <th>Pedido</th>
-            <th>Tipo</th>
-            <th className="min-w-[180px]">Cliente / destino</th>
-            <th>Hora de entrega</th>
+            <th>Pedido / cliente</th>
+            <th>Modalidad</th>
             <th>Estado</th>
-            <th>Pago</th>
+            <th>Hora prometida</th>
             <th className="text-right">Total</th>
           </tr>
         </thead>
@@ -545,6 +637,9 @@ function VirtualizedOrdersTable({
                   {spacer(gap)}
                   <VirtualOrderRow
                     order={order}
+                    now={now}
+                    previewed={previewId === order.id}
+                    onPreview={onPreview}
                     rowIndex={i + 2}
                     focused={tabId === order.id}
                     onSelect={onSelect}
@@ -553,6 +648,7 @@ function VirtualizedOrdersTable({
                     onFocus={() => {
                       ownsFocus.current = true;
                       setFocused(order.id);
+                      onPreview?.(order.id);
                     }}
                   />
                 </Fragment>
@@ -567,6 +663,9 @@ function VirtualizedOrdersTable({
 
 function VirtualOrderRow({
   order,
+  previewed,
+  onPreview,
+  now,
   rowIndex,
   focused,
   onSelect,
@@ -575,6 +674,9 @@ function VirtualOrderRow({
   onFocus,
 }: {
   order: OrderDto;
+  previewed: boolean;
+  onPreview?: (id: string) => void;
+  now: number;
   rowIndex: number;
   focused: boolean;
   onSelect: (id: string) => void;
@@ -592,97 +694,74 @@ function VirtualOrderRow({
     ro.observe(node);
     return () => ro.disconnect();
   }, [order.id, onMeasure]);
-  const timing = promisedTiming(order.promisedAt);
+  const timing = promisedTiming(order.promisedAt, now);
+  const state = dispatchOrderStatus(order);
+  const terminal =
+    order.operationalStatus === "DELIVERED" ||
+    order.operationalStatus === "CANCELLED";
   return (
     <tr
       ref={ref}
       data-order-id={order.id}
+      data-preview={previewed || undefined}
       aria-rowindex={rowIndex}
       tabIndex={focused ? 0 : -1}
       onFocus={onFocus}
+      onPointerMove={() => {
+        if (!previewed) onPreview?.(order.id);
+      }}
       onClick={() => onSelect(order.id)}
       onKeyDown={(e) => onKeyDown(e, order.id)}
-      className={cn(
-        "cursor-pointer",
-        !["DELIVERED", "CANCELLED"].includes(order.operationalStatus) &&
-          timing.tone === "rose" &&
-          "bg-rose-50/60",
-      )}
     >
       <td>
-        <span className="text-sm font-extrabold text-slate-950">
-          #{order.number}
-        </span>
-        <p className="text-xs text-slate-600">{formatTime(order.createdAt)}</p>
-      </td>
-      <td>
-        <Badge
-          tone={
-            order.type === "DELIVERY"
-              ? "blue"
-              : order.type === "TAKEAWAY"
-                ? "orange"
-                : "green"
-          }
-        >
-          {typeLabels[order.type]}
-        </Badge>
-      </td>
-      <td>
-        <p className="font-semibold text-slate-700">
+        <span className="dispatch-number">#{order.number}</span>
+        <p className="dispatch-customer">
           {order.customerNameSnapshot ||
             order.customerPhoneSnapshot ||
-            `Pedido #${order.number}`}
-        </p>
-        <p className="max-w-[260px] truncate text-xs text-slate-600">
-          {order.deliveryAddressSnapshot ||
-            order.customerPhoneSnapshot ||
-            "Sin observaciones"}
+            "Sin nombre"}
         </p>
       </td>
       <td>
-        <div className="flex items-center gap-1 font-bold">
-          <Clock size={13} />
-          {formatTime(order.promisedAt)}
-          {order.scheduled ? <Badge tone="orange">Programado</Badge> : null}
-        </div>
-        {!["DELIVERED", "CANCELLED"].includes(order.operationalStatus) ? (
-          <div className="mt-1">
-            <Badge tone={timing.tone}>{timing.label}</Badge>
-          </div>
-        ) : null}
+        <span className="dispatch-mode">
+          {order.type === "DELIVERY" ? (
+            <Motorcycle size={16} />
+          ) : (
+            <ShoppingBag size={16} />
+          )}{" "}
+          {typeLabels[order.type]}
+        </span>
       </td>
       <td>
-        <Badge
-          tone={
-            order.operationalStatus === "CANCELLED"
-              ? "rose"
-              : order.operationalStatus === "DELIVERED"
-                ? "green"
-                : "amber"
-          }
-        >
-          {order.lifecycleStatus === "DRAFT"
-            ? "Borrador"
-            : statusLabels[order.operationalStatus]}
-        </Badge>
+        <span className="dispatch-status" data-tone={state.tone}>
+          {state.label}
+        </span>
+        {terminal && (
+          <small className="dispatch-time-note">
+            {paymentStatusLabels[order.paymentStatus]}
+          </small>
+        )}
       </td>
       <td>
-        <Badge
-          tone={
-            order.paymentStatus === "PAID"
-              ? "green"
-              : order.paymentStatus === "PARTIALLY_PAID"
-                ? "amber"
-                : "slate"
-          }
-        >
-          {paymentStatusLabels[order.paymentStatus]}
-        </Badge>
+        {order.promisedAt ? (
+          <>
+            <b>{formatTime(order.promisedAt)}</b>
+            {!terminal && (
+              <small
+                className="dispatch-time-note"
+                data-late={timing.tone === "rose" || undefined}
+              >
+                {timing.label}
+              </small>
+            )}
+          </>
+        ) : (
+          "Sin horario"
+        )}
+        {order.scheduled && (
+          <small className="dispatch-time-note">Programado</small>
+        )}
       </td>
-      <td className="whitespace-nowrap text-right text-sm font-extrabold">
-        {formatMoney(order.totalMinor)}
-      </td>
+      <td className="dispatch-amount">{formatMoney(order.totalMinor)}</td>
     </tr>
   );
 }

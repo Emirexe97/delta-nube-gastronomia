@@ -43,7 +43,6 @@ import {
   Button,
   Field,
   Input,
-  Modal,
   Select,
   Textarea,
   cn,
@@ -53,6 +52,8 @@ import { bootstrapKey, useApiMutation, useOrderEntryMutation, useOrderDispatchMu
 import { refreshOrderPrintState } from "../order-print-cache";
 import { applyTakeawayConfirmation } from "../order-confirm-cache";
 import { isDemoMode } from "../demo/install-demo";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
+import "./order-entry-workspace.css";
 import { PaymentModal } from "./payment-modal";
 import { NewOrderModal } from "./order-details-form";
 import { ComboOrderModal } from "./combo-order-modal";
@@ -615,14 +616,14 @@ export function OrderEditor({
   ]);
 
   if (!order) return orderId ? (
-    <Modal open onClose={onClose} title="Abrir pedido" width="max-w-lg">
+    <OperationDialog area="Pedidos" crumb="Consulta" width={520} open onClose={onClose} title="Abrir pedido">
       {historicalOrder.isError ? (
         <div className="space-y-3">
           <p role="alert">{humanError(historicalOrder.error)}</p>
           <Button type="button" onClick={() => void historicalOrder.refetch()}>Reintentar</Button>
         </div>
       ) : <p role="status">Cargando pedido…</p>}
-    </Modal>
+    </OperationDialog>
   ) : null;
   const locked = ["DELIVERED", "CANCELLED"].includes(order.operationalStatus);
   const isDraft = order.lifecycleStatus === "DRAFT";
@@ -676,7 +677,10 @@ export function OrderEditor({
           ? "Cerrar mesa"
           : "Entregar";
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Terminal de venta"
+      width={1180}
       open={Boolean(orderId)}
       onClose={onClose}
       closeDisabled={editorBusy || (detailsOpen && detailsState.pending)}
@@ -689,7 +693,6 @@ export function OrderEditor({
             order.customerPhoneSnapshot ||
             "Carga rápida"
       }
-      width="max-w-[1180px]"
     >
       {data.cashSession?.id !== order.cashSessionCreatedId && !locked ? (
         <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -698,7 +701,7 @@ export function OrderEditor({
       ) : null}
       <div className="order-editor-layout grid min-h-0 gap-3 min-[900px]:grid-cols-[1.1fr_.9fr] lg:gap-4 lg:grid-cols-[1.35fr_.9fr]">
         {detailsOpen ? (
-          <div className="min-h-0 min-w-0 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+          <div className="oe-details min-h-0 min-w-0 overflow-y-auto">
             <NewOrderModal
               inline
               open
@@ -712,17 +715,21 @@ export function OrderEditor({
             />
           </div>
         ) : null}
-        <section hidden={detailsOpen} className={cn("min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-slate-50/70 p-3", detailsOpen ? "hidden" : "flex")}>
-          {order.type !== "DINE_IN" && order.paidMinor === 0 && !locked ? (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-600">
-                {order.customerNameSnapshot || "Cliente pendiente"}
-              </span>
-              <Button type="button" variant="secondary" disabled={editorBusy} onClick={() => setDetailsOpen(true)}>
-                Cliente y envío
-              </Button>
+        <section aria-label="Catálogo del pedido" hidden={detailsOpen} className={cn("oe-catalog min-h-0 min-w-0 flex-col", detailsOpen ? "hidden" : "flex")}>
+          <div className="oe-band">
+            <div>
+              <p className="oe-kicker">Carga rápida</p>
+              <h3>Catálogo de productos</h3>
             </div>
-          ) : null}
+            {order.type !== "DINE_IN" && order.paidMinor === 0 && !locked ? (
+              <div className="oe-customer">
+                <span>{order.customerNameSnapshot || "Cliente pendiente"}</span>
+                <Button type="button" variant="secondary" disabled={editorBusy} onClick={() => setDetailsOpen(true)}>
+                  Cliente y envío
+                </Button>
+              </div>
+            ) : null}
+          </div>
           <div className="relative">
             <MagnifyingGlass
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
@@ -730,6 +737,7 @@ export function OrderEditor({
             />
             <Input
               ref={searchRef}
+              aria-label="Buscar productos por código, nombre o categoría"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
@@ -793,8 +801,9 @@ export function OrderEditor({
               disabled={locked}
             />
           </div>
-          <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1">
+          <div role="group" aria-label="Filtrar por categoría" className="oe-categories mt-2 flex items-center gap-2 overflow-x-auto pb-1">
             <button
+              type="button" aria-pressed={!categoryId}
               onClick={() => setCategoryId(null)}
               className={cn(
                 "min-h-10 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-bold",
@@ -809,7 +818,7 @@ export function OrderEditor({
               .filter((category) => category.active)
               .map((category) => (
                 <button
-                  key={category.id}
+                  key={category.id} type="button" aria-pressed={categoryId === category.id}
                   onClick={() => setCategoryId(category.id)}
                   className={cn(
                     "min-h-10 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold",
@@ -837,7 +846,7 @@ export function OrderEditor({
                   }
                 }}
                 className={cn(
-                  "focus-ring group m-1 flex min-h-[76px] cursor-pointer flex-col justify-between rounded-xl border border-brand-300 bg-brand-50/50 p-3 text-left transition hover:border-brand-400 hover:bg-brand-50/80 hover:shadow-sm scroll-m-2",
+                  "oe-half-card focus-ring group flex min-h-[76px] cursor-pointer flex-col justify-between rounded-xl border border-brand-300 bg-brand-50/50 p-3 text-left transition hover:border-brand-400 hover:bg-brand-50/80 hover:shadow-sm scroll-m-2",
                   isHalfAndHalfSearch &&
                     activeProductIndex === 0 &&
                     "border-brand-500 ring-2 ring-brand-500/80 shadow-md bg-brand-50/70",
@@ -869,6 +878,18 @@ export function OrderEditor({
                 </div>
               </div>
             ) : null}
+            {!products.length && !showHalfAndHalfCard ? (
+              <div role="status" className="oe-empty">
+                <MagnifyingGlass size={24} aria-hidden="true" />
+                <strong>No hay productos para esta selección</strong>
+                <span>{search.trim() ? "Probá con otro nombre o código." : "Elegí otra categoría para seguir buscando."}</span>
+                {(search.trim() || categoryId) && (
+                  <Button type="button" variant="secondary" onClick={() => { setSearch(""); setCategoryId(null); searchRef.current?.focus(); }}>
+                    Mostrar todos los productos
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {products.map((product, index) => {
               const code = order.type === "DINE_IN" ? "SALON" : order.type;
               const price = product.prices.find(
@@ -881,7 +902,7 @@ export function OrderEditor({
               const isSelected = index === activeProductIndex;
 
               return (
-                <div key={product.id} className="relative m-1">
+                <div key={product.id} className="oe-product relative">
                   <div
                     id={`order-editor-product-${index}`}
                     role="button"
@@ -1015,11 +1036,11 @@ export function OrderEditor({
             {canOpenHalf ? <kbd className="text-xs">F6</kbd> : null}
           </Button>
         </section>
-        <fieldset disabled={detailsOpen} aria-label="Detalle del pedido" className="m-0 flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-0">
-          <header className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+        <fieldset disabled={detailsOpen} aria-label="Detalle del pedido" className="oe-ticket m-0 flex min-h-0 min-w-0 flex-col p-0">
+          <header className="oe-receipt-head flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold">Detalle</h3>
+                <h3 className="text-sm font-bold">Detalle del pedido</h3>
                 <Badge
                   tone={
                     order.operationalStatus === "CANCELLED"
@@ -1319,8 +1340,8 @@ export function OrderEditor({
               {printFeedback}
             </div>
           ) : null}
-          <footer className="border-t border-slate-100 p-3">
-            <div className="mb-3 flex items-end justify-between">
+          <footer className="oe-footer">
+            <div className="oe-totals">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
                   Total
@@ -1344,11 +1365,10 @@ export function OrderEditor({
                   {formatMoney(order.totalMinor)}
                 </p>
               </div>
-              <p className="text-right text-xs text-slate-600">
+              <p className="oe-balance">
                 Pagado {formatMoney(order.paidMinor)}
                 <br />
-                Saldo{" "}
-                {formatMoney(Math.max(0, order.totalMinor - order.paidMinor))}
+                <strong>Saldo{" "}{formatMoney(Math.max(0, order.totalMinor - order.paidMinor))}</strong>
               </p>
             </div>
             {order.payments.length ? (
@@ -1736,7 +1756,10 @@ export function OrderEditor({
         onClose={() => setChangeTableOpen(false)}
         onError={setError}
       />}
-      <Modal
+      <OperationDialog
+        area="Pedidos"
+        crumb="Reparto"
+        width={560}
         open={driverOpen}
         onClose={() => setDriverOpen(false)}
         closeDisabled={assignDriver.isPending}
@@ -1806,7 +1829,7 @@ export function OrderEditor({
               </Button>
             </div>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1822,10 +1845,13 @@ export function OrderEditor({
               <Motorcycle size={16} />
               {assignDriver.isPending ? "Asignando…" : "Guardar repartidor"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
-      <Modal
+      </OperationDialog>
+      <OperationDialog
+        area="Pedidos"
+        crumb="Borrador"
+        width={520}
         open={discardConfirmOpen}
         onClose={() => setDiscardConfirmOpen(false)}
         closeDisabled={discard.isPending}
@@ -1845,7 +1871,7 @@ export function OrderEditor({
               {discardError}
             </p>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1863,10 +1889,13 @@ export function OrderEditor({
               <Trash size={16} />
               {discard.isPending ? "Descartando…" : "Descartar definitivamente"}
             </Button>
-          </div>
+          </OperationFooter>
         </div>
-      </Modal>
-      <Modal
+      </OperationDialog>
+      <OperationDialog
+        area="Pedidos"
+        crumb="Impresión"
+        width={600}
         open={Boolean(printConfirmKind)}
         onClose={() => setPrintConfirmKind(null)}
         closeDisabled={orderPrintBusy}
@@ -1920,7 +1949,7 @@ export function OrderEditor({
               Ya se imprimió esta cuenta. ¿Querés crear otra copia?
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -1936,10 +1965,10 @@ export function OrderEditor({
             >
               {orderPrintBusy ? "Enviando…" : "Reimprimir"}
             </Button>
-          </div>
+          </OperationFooter>
         </div>
-      </Modal>
-    </Modal>
+      </OperationDialog>
+    </OperationDialog>
   );
 }
 
@@ -1965,7 +1994,10 @@ function ItemNotesModal({
   }, [open, item?.id]);
 
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Comanda"
+      width={540}
       open={open}
       onClose={onClose}
       closeDisabled={isPending}
@@ -2012,7 +2044,7 @@ function ItemNotesModal({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -2032,9 +2064,9 @@ function ItemNotesModal({
           <Button type="submit" disabled={!item || !notes.trim() || isPending}>
             Guardar
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2098,7 +2130,10 @@ function RefundPaymentModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Pagos registrados"
+      width={640}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -2259,7 +2294,7 @@ function RefundPaymentModal({
             {localError}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -2282,9 +2317,9 @@ function RefundPaymentModal({
             <ArrowCounterClockwise size={16} />
             {mutation.isPending ? "Devolviendo…" : "Confirmar devolución"}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2327,7 +2362,10 @@ function ModifierModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Detalle de producto"
+      width={560}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -2383,7 +2421,7 @@ function ModifierModal({
             {localError}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -2398,9 +2436,9 @@ function ModifierModal({
           >
             Agregar
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2443,7 +2481,10 @@ function DiscountModal({
   const parsed =
     mode === "FIXED" ? parseMoneyInput(value) : Number(value.replace(",", "."));
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Importes"
+      width={560}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -2516,7 +2557,7 @@ function DiscountModal({
             {localError}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -2539,9 +2580,9 @@ function DiscountModal({
             <Percent />
             Aplicar
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2602,7 +2643,10 @@ function DepositModal({
   };
 
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Importes"
+      width={560}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -2723,7 +2767,7 @@ function DepositModal({
           </div>
         </div>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -3069,7 +3113,7 @@ function HalfAndHalfModal({
   );
 
   return (
-    <Modal open onClose={onClose} closeDisabled={mutation.isPending} title="Armar mitad y mitad">
+    <OperationDialog area="Pedidos" crumb="Especialidades" width={840} open onClose={onClose} closeDisabled={mutation.isPending} title="Armar mitad y mitad">
       <div className="grid gap-4 pb-3" aria-busy={mutation.isPending}>
         <HalfSelector
           label="Primera mitad"
@@ -3120,13 +3164,13 @@ function HalfAndHalfModal({
             "El importe junto a cada opción es el total. Elegí la segunda mitad para agregar al pedido." :
             "Elegí dos variedades compatibles."}
         </p>
-        <div className="flex justify-end">
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose} disabled={mutation.isPending}>
             Volver
           </Button>
-        </div>
+        </OperationFooter>
       </div>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -3168,7 +3212,10 @@ function CancelModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Anulación"
+      width={560}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -3211,7 +3258,7 @@ function CancelModal({
             {localError}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -3228,9 +3275,9 @@ function CancelModal({
             <Trash size={16} />
             Cancelar definitivamente
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -3285,7 +3332,10 @@ function ChangeTableModal({
   );
 
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Mesas"
+      width={640}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -3357,7 +3407,7 @@ function ChangeTableModal({
           </p>
         ) : null}
 
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -3373,9 +3423,9 @@ function ChangeTableModal({
             <ArrowsLeftRight size={16} />
             {mutation.isPending ? "Trasladando…" : "Confirmar traslado"}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -3575,10 +3625,13 @@ function SelectVariantModal({
   if (!parentProduct) return null;
 
   return (
-    <Modal
+    <OperationDialog
+      area="Pedidos"
+      crumb="Catálogo"
+      width={600}
       open={open}
       onClose={onClose}
-      width="max-w-lg"
+
       title={`Seleccionar variante / opción · ${parentProduct.name}`}
       description={`Elegí con ↑ / ↓, Tab o 1-${Math.min(allOptions.length, 9)} y presioná Enter (${channelLabel})`}
     >
@@ -3682,6 +3735,6 @@ function SelectVariantModal({
           })
         )}
       </div>
-    </Modal>
+    </OperationDialog>
   );
 }

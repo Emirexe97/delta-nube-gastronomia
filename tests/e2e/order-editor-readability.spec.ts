@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   test,
   expect,
@@ -394,7 +395,8 @@ test("editor real: campos, filtros, notas, footer y atajos legibles sin mutar da
   );
   for (const [locator, label] of [
     [
-      halfCard.getByText("Pizzas", { exact: true }),
+      // The search above is in Todos, not in a specific pizza category.
+      halfCard.getByText("Variedades combinables", { exact: true }),
       "half-and-half card category",
     ],
     [
@@ -853,8 +855,8 @@ test("Nueva orden: ayuda y modos rápido/programado legibles; cancelar conserva 
     path: join(evidence, "new-order-1100.png"),
     fullPage: true,
   });
-  page.once("dialog", (dialog) => dialog.accept());
   await create.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(create).toBeHidden();
   expect(await snapshot()).toEqual(baseline);
   await assertReadability(observations);

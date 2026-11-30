@@ -5,21 +5,23 @@ import type {
   WebInboxEntry,
   WebOrderDraft,
 } from "@gastronomy/contracts";
-import { Badge, Button, Card, Input, Textarea } from "@gastronomy/ui";
+import { ArrowRight, Trash } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { bootstrapKey } from "../api";
 import { orderPrintCoordinator } from "../order-print";
-import { humanError, normalizeSearch } from "../lib";
+import { formatMoney as money, humanError, normalizeSearch } from "../lib";
+import { InboxQueue, ReviewHeader, paymentLabel } from "./web-inbox-headings";
+import "./web-orders-inbox.css";
 import {
   currentPosUnitPrice as itemPrice,
   hasCurrentPosPrice,
-  resolveWebOrderProduct as productForRef,
-  webDraftTotal,
+  originalRowIndices,
+  reviewableWebTotal,
 } from "./web-order-ui";
 
 const WEB_ORDER_PRODUCT_OPTION_LIMIT = 100;
-const money = (value: number) =>
-  (value / 100).toLocaleString("es-AR", { style: "currency", currency: "ARS" });
+const signedMoney = (value: number) =>
+  (value > 0 ? "+ " : value < 0 ? "− " : "") + money(Math.abs(value));
 function draftFrom(entry: WebInboxEntry): WebOrderDraft {
   return {
     ...entry.draft,
@@ -39,6 +41,7 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
   index,
   item,
   originalItem,
+  type,
   filteredProducts,
   filteredProductIds,
   activeProductsById,
@@ -48,6 +51,7 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
   index: number;
   item: WebDraftItem;
   originalItem: WebOriginalItem | undefined;
+  type: WebOrderDraft["type"];
   filteredProducts: readonly IndexedWebProduct[];
   filteredProductIds: ReadonlySet<string>;
   activeProductsById: ReadonlyMap<string, IndexedWebProduct>;
@@ -65,51 +69,80 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
         {product.name}
       </option>
     ));
-  }, [filteredProducts, filteredProductIds, activeProductsById, item.productRef]);
+  }, [
+    filteredProducts,
+    filteredProductIds,
+    activeProductsById,
+    item.productRef,
+  ]);
 
+  const product = activeProductsById.get(item.productRef)?.product;
   return (
-    <div className="grid gap-2 rounded-lg border p-2 sm:grid-cols-[minmax(0,1fr)_84px_minmax(0,1fr)_minmax(120px,0.8fr)_auto]">
-      <span className="text-xs">
-        {originalItem?.name ?? "Producto recibido"}
-        <small className="block text-slate-500">
-          {originalItem?.quantity ?? item.quantity} × precio web{" "}
-          {money(originalItem?.unitPriceMinor ?? 0)}
+    <tr>
+      <td data-label="Recibido en la web">
+        <div className="wb-iname">
+          {originalItem?.name ?? "Sin referencia web"}
+        </div>
+        <small className="wb-quiet">
+          {originalItem
+            ? money(originalItem.unitPriceMinor) + " web / u."
+            : "Ver solicitud original"}
         </small>
-      </span>
-      <Input
-        aria-label={`Cantidad artículo ${index + 1}`}
-        type="number"
-        min="1"
-        value={item.quantity}
-        onChange={(e) =>
-          onUpdateItem(index, {
-            quantity: Math.max(1, Number(e.target.value) || 1),
-          })
-        }
-      />
-      <select
-        aria-label={`Producto POS para artículo ${index + 1}`}
-        className="rounded-lg border px-2 text-xs"
-        value={item.productRef}
-        onChange={(e) => onUpdateItem(index, { productRef: e.target.value })}
-      >
-        <option value="">Seleccionar producto…</option>
-        {selectOptions}
-      </select>
-      <Input
-        aria-label={`Nota artículo ${index + 1}`}
-        placeholder="Nota"
-        value={item.notes}
-        onChange={(e) => onUpdateItem(index, { notes: e.target.value })}
-      />
-      <Button
-        variant="secondary"
-        aria-label={`Quitar artículo ${index + 1}`}
-        onClick={() => onRemoveItem(index)}
-      >
-        Quitar
-      </Button>
-    </div>
+      </td>
+      <td data-label="Cantidad">
+        <input
+          className="wb-field"
+          aria-label={`Cantidad artículo ${index + 1}`}
+          type="number"
+          min="1"
+          value={item.quantity}
+          onChange={(e) =>
+            onUpdateItem(index, {
+              quantity: Math.max(1, Number(e.target.value) || 1),
+            })
+          }
+        />
+      </td>
+      <td data-label="Producto POS">
+        <div className="wb-select-price">
+          <select
+            aria-label={`Producto POS para artículo ${index + 1}`}
+            className="wb-field"
+            value={product ? item.productRef : ""}
+            onChange={(e) =>
+              onUpdateItem(index, { productRef: e.target.value })
+            }
+          >
+            <option value="">Seleccionar producto…</option>
+            {selectOptions}
+          </select>
+          <small className="wb-cprice">
+            {hasCurrentPosPrice(product, type)
+              ? money(itemPrice(product, type)) + " / u."
+              : "Sin precio POS"}
+          </small>
+        </div>
+      </td>
+      <td data-label="Nota">
+        <input
+          className="wb-field"
+          aria-label={`Nota artículo ${index + 1}`}
+          placeholder="Sin nota"
+          value={item.notes}
+          onChange={(e) => onUpdateItem(index, { notes: e.target.value })}
+        />
+      </td>
+      <td data-label="Acción">
+        <button
+          type="button"
+          className="wb-del"
+          aria-label={`Quitar artículo ${index + 1}`}
+          onClick={() => onRemoveItem(index)}
+        >
+          <Trash className="wb-icon" aria-hidden="true" />
+        </button>
+      </td>
+    </tr>
   );
 });
 
@@ -123,6 +156,7 @@ export function WebOrdersInbox({
   const [entries, setEntries] = useState<WebInboxEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<WebOrderDraft | null>(null);
+  const [sourceRows, setSourceRows] = useState<(number | null)[]>([]);
   const [productFilter, setProductFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -183,6 +217,8 @@ export function WebOrdersInbox({
     entries.find((entry) => entry.original.id === selectedId) ?? null;
   useEffect(() => {
     setDraft(selected ? draftFrom(selected) : null);
+    setSourceRows(selected ? originalRowIndices(selected) : []);
+    setRejectReason("");
     setProductFilter("");
   }, [selectedId]);
   const activeProducts = useMemo<IndexedWebProduct[]>(
@@ -236,52 +272,49 @@ export function WebOrdersInbox({
       ),
     [],
   );
-  const removeDraftItem = useCallback(
-    (index: number) =>
-      setDraft((current) =>
-        current
-          ? {
-              ...current,
-              items: current.items.filter((_, i) => i !== index),
-            }
-          : current,
-      ),
-    [],
-  );
+  const removeDraftItem = useCallback((index: number) => {
+    setSourceRows((rows) => rows.filter((_, i) => i !== index));
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.filter((_, i) => i !== index),
+          }
+        : current,
+    );
+  }, []);
   const pendingCount = entries.filter(
     (entry) => entry.status === "PENDING",
   ).length;
-  const prices = useMemo(
-    () =>
-      draft?.items.map(
-        (item) =>
-          itemPrice(productForRef(data, item.productRef), draft.type) *
-          item.quantity,
-      ) ?? [],
-    [draft, data.products],
+  const estimatedTotal = useMemo(
+    () => (draft ? reviewableWebTotal(data, draft) : null),
+    [data.products, draft],
   );
-  const estimatedTotal = draft
-    ? webDraftTotal(data, draft)
-    : prices.reduce((sum, v) => sum + v, 0);
-  const savedTotal = selected
-    ? selected.draft.items.reduce(
-        (sum, item) =>
-          sum +
-          itemPrice(productForRef(data, item.productRef), selected.draft.type) *
-            item.quantity,
-        0,
-      ) + selected.draft.deliveryFeeMinor
-    : 0;
+  const savedTotal = useMemo(
+    () => (selected ? reviewableWebTotal(data, selected.draft) : null),
+    [data.products, selected],
+  );
   const originalTotal = selected?.original.quotedTotalMinor ?? 0;
-  const deltaOriginal = estimatedTotal - originalTotal;
-  const deltaSaved = estimatedTotal - savedTotal;
+  const deltaOriginal =
+    estimatedTotal === null ? null : estimatedTotal - originalTotal;
+  const deltaSaved =
+    estimatedTotal === null || savedTotal === null
+      ? null
+      : estimatedTotal - savedTotal;
   const draftChanged = Boolean(
     selected &&
     draft &&
     JSON.stringify(draft) !== JSON.stringify(selected.draft),
   );
   const saveDraft = async () => {
-    if (!selected || !draft) return;
+    if (
+      !selected ||
+      !draft ||
+      busy ||
+      !canEdit ||
+      selected.status !== "PENDING"
+    )
+      return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -333,7 +366,8 @@ export function WebOrdersInbox({
       try {
         const latest = await queryClient.fetchQuery({
           queryKey: bootstrapKey,
-          queryFn: () => window.gastronomy.bootstrap({ deliveryScope: "OPERATIONAL" }),
+          queryFn: () =>
+            window.gastronomy.bootstrap({ deliveryScope: "OPERATIONAL" }),
         });
         const failedJob = latest.printJobs.find(
           (job) =>
@@ -348,7 +382,15 @@ export function WebOrdersInbox({
     }
   };
   const confirm = async () => {
-    if (!selected || !draft || !canConfirm) return;
+    if (
+      !selected ||
+      !draft ||
+      busy ||
+      !canConfirm ||
+      estimatedTotal === null ||
+      selected.status !== "PENDING"
+    )
+      return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -367,11 +409,10 @@ export function WebOrdersInbox({
             entry.original.id === saved.original.id ? saved : entry,
           ),
         );
-      const total = webDraftTotal(data, draft);
       const result = await window.gastronomy.confirmWebOrder({
         id: saved.original.id,
         revision: saved.revision,
-        expectedTotalMinor: total,
+        expectedTotalMinor: estimatedTotal,
       });
       setEntries((prev) =>
         prev.map((entry) =>
@@ -391,7 +432,14 @@ export function WebOrdersInbox({
     }
   };
   const reject = async () => {
-    if (!selected || !rejectReason.trim()) return;
+    if (
+      !selected ||
+      busy ||
+      !canEdit ||
+      selected.status !== "PENDING" ||
+      !rejectReason.trim()
+    )
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -418,375 +466,336 @@ export function WebOrdersInbox({
   };
   if (!canReview)
     return (
-      <p className="p-4 text-sm text-slate-600">
-        No tenés autorización para revisar pedidos web.
-      </p>
+      <p className="p-4">No tenés autorización para revisar pedidos web.</p>
     );
-  return (
-    <div className="grid gap-3 p-3 xl:grid-cols-[minmax(250px,0.8fr)_minmax(0,1.7fr)]">
-      {error && !selected ? (
-        <p
-          role="alert"
-          className="xl:col-span-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-800"
-        >
+  const pending = selected?.status === "PENDING";
+  const delivery = draft?.type === "DELIVERY";
+  const closed = data.cashSession?.status !== "OPEN";
+  const messages = (
+    <>
+      {error && (
+        <p role="alert" className="wb-error">
           {error}
         </p>
-      ) : null}
-      <Card className="overflow-hidden">
-        <header className="flex items-center justify-between border-b p-3">
-          <h3 className="font-extrabold">Pedidos recibidos</h3>
-          <Button
-            variant="secondary"
-            className="h-8 px-2 text-xs"
-            onClick={() => void reload()}
-          >
-            Actualizar
-          </Button>
-        </header>
-        <ul className="max-h-[65vh] overflow-auto" aria-label="Pedidos web">
-          {entries.map((entry) => (
-            <li key={entry.original.id}>
-              <button
-                type="button"
-                aria-current={
-                  entry.original.id === selectedId ? "true" : undefined
-                }
-                onClick={() => {
-                  setSelectedId(entry.original.id);
-                  setError(null);
-                }}
-                className="focus-ring w-full border-b p-3 text-left hover:bg-slate-50"
-              >
-                <span className="flex justify-between gap-2 font-bold">
-                  <span>
-                    {entry.original.reference} ·{" "}
-                    {entry.draft.customerName ||
-                      entry.original.submission.customer.name}
-                  </span>
-                  <Badge
-                    tone={
-                      entry.status === "PENDING"
-                        ? "amber"
-                        : entry.status === "CONFIRMED"
-                          ? "green"
-                          : "slate"
-                    }
-                  >
-                    {entry.status === "PENDING"
-                      ? "Pendiente"
-                      : entry.status === "CONFIRMED"
-                        ? "Confirmado"
-                        : entry.status === "REVIEW_RESTORE"
-                          ? "Revisar copia"
-                          : "Rechazado"}
-                  </Badge>
-                </span>
-                <span className="mt-1 block text-xs text-slate-600">
-                  {money(entry.original.quotedTotalMinor)} ·{" "}
-                  {entry.draft.type === "DELIVERY" ? "Envío" : "Retiro"}
-                </span>
-              </button>
-            </li>
-          ))}
-          {!entries.length ? (
-            <li className="p-4 text-sm text-slate-500">No hay pedidos web.</li>
-          ) : null}
-        </ul>
-      </Card>
-      {selected && draft ? (
-        <Card className="space-y-3 p-4">
-          <header className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-extrabold">{selected.original.reference}</h3>
-              <p className="text-xs text-slate-600">
-                Original recibido{" "}
-                {new Date(
-                  selected.original.receivedAt ?? selected.original.createdAt,
-                ).toLocaleString("es-AR")}
-              </p>
-            </div>
-            <Badge tone={selected.status === "PENDING" ? "amber" : "slate"}>
-              {selected.status === "REVIEW_RESTORE"
-                ? "Revisar copia"
-                : selected.status}
-            </Badge>
-          </header>
-          {selected.status === "REVIEW_RESTORE" ? (
-            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-              La solicitud pudo haberse recibido en el servidor, pero esta copia
-              local no tiene el pedido original. Revisá manualmente antes de
-              crear otro pedido para evitar duplicados. Este registro es de solo
-              lectura.
-            </p>
-          ) : null}
-          <details>
-            <summary className="cursor-pointer font-bold">
-              Ver pedido original · {money(originalTotal)}
-            </summary>
-            <div className="mt-2 space-y-2 rounded bg-slate-50 p-3 text-xs">
-              <p>
-                <b>Cliente:</b> {selected.original.submission.customer.name} ·{" "}
-                {selected.original.submission.customer.phone}
-              </p>
-              <p>
-                <b>Modalidad:</b>{" "}
-                {selected.original.submission.fulfillment.type}
-                {selected.original.submission.fulfillment.address
-                  ? ` · ${selected.original.submission.fulfillment.address}`
-                  : ""}
-              </p>
-              <ul className="list-disc pl-5">
-                {selected.original.submission.items.map((item, i) => (
-                  <li key={`${i}-${item.productRef}`}>
-                    {item.quantity} × {item.name} — {money(item.unitPriceMinor)}
-                    {item.options?.length
-                      ? ` (${item.options.map((option) => `${option.group}: ${option.name}`).join(", ")})`
-                      : ""}
-                    {item.notes ? ` · ${item.notes}` : ""}
-                  </li>
-                ))}
-              </ul>
-              <p>
-                <b>Envío:</b>{" "}
-                {money(selected.original.submission.deliveryFeeMinor)}
-              </p>
-              <p>
-                <b>Notas:</b> {selected.original.submission.notes || "—"}
-              </p>
-              <p>
-                <b>Solicitado para:</b>{" "}
-                {selected.original.submission.requestedFor ||
-                  "Lo antes posible"}
-              </p>
-              <p>
-                <b>Pago informado (no verificado):</b>{" "}
-                {selected.original.submission.paymentMethod}
-              </p>
-            </div>
-          </details>
-          <fieldset
-            disabled={selected.status !== "PENDING" || !canEdit}
-            className="space-y-3 disabled:opacity-75"
-          >
-            <legend className="sr-only">Edición del pedido</legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="text-xs font-bold">
-                Cliente
-                <Input
-                  aria-label="Cliente del pedido web"
-                  value={draft.customerName}
-                  onChange={(e) =>
-                    setDraft({ ...draft, customerName: e.target.value })
-                  }
-                />
-              </label>
-              <label className="text-xs font-bold">
-                Teléfono
-                <Input
-                  aria-label="Teléfono del pedido web"
-                  value={draft.customerPhone}
-                  onChange={(e) =>
-                    setDraft({ ...draft, customerPhone: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-            {draft.type === "DELIVERY" ? (
-              <label className="text-xs font-bold">
-                Dirección
-                <Textarea
-                  aria-label="Dirección de entrega"
-                  value={draft.deliveryAddress}
-                  onChange={(e) =>
-                    setDraft({ ...draft, deliveryAddress: e.target.value })
-                  }
-                />
-              </label>
-            ) : null}
-            <fieldset className="space-y-2">
-              <legend className="font-bold">
-                Productos · referencia original y producto POS
-              </legend>
-              {needsProductFilter ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Input
-                    aria-label="Buscar producto POS"
-                    placeholder="Buscar producto POS por nombre o código…"
-                    value={productFilter}
-                    onChange={(e) => setProductFilter(e.target.value)}
-                    className="h-8 max-w-xs text-xs"
-                  />
-                  <span className="text-xs text-slate-500">
-                    Mostrando hasta {WEB_ORDER_PRODUCT_OPTION_LIMIT} de{" "}
-                    {activeProducts.length} productos activos
-                  </span>
+      )}
+      {notice && (
+        <p role="status" className="wb-notice">
+          {notice}
+        </p>
+      )}
+    </>
+  );
+  return (
+    <div className="wb">
+      {!selected && messages}
+      <div className="wb-board">
+        <InboxQueue
+          entries={entries}
+          selectedId={selectedId}
+          busy={busy}
+          onReload={() => void reload()}
+          onSelect={(id) => {
+            if (busy || id === selectedId) return;
+            setSelectedId(id);
+            setError(null);
+            setNotice(null);
+          }}
+        />
+        {selected && draft ? (
+          <article className="wb-box" key={selected.original.id}>
+            <ReviewHeader entry={selected} customerName={draft.customerName} />
+            <fieldset disabled={busy || !pending || !canEdit}>
+              <legend className="sr-only">Edición del pedido web</legend>
+              <section className="wb-chapter">
+                <h4 className="wb-band">
+                  <span className="wb-num">01</span>Cliente y{" "}
+                  {delivery ? "entrega" : "retiro"}
+                </h4>
+                <div className="wb-fields">
+                  <label>
+                    <span className="wb-lab">Cliente</span>
+                    <input
+                      className="wb-field"
+                      aria-label="Cliente del pedido web"
+                      value={draft.customerName}
+                      onChange={(e) =>
+                        setDraft({ ...draft, customerName: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span className="wb-lab">Teléfono</span>
+                    <input
+                      className="wb-field"
+                      type="tel"
+                      aria-label="Teléfono del pedido web"
+                      value={draft.customerPhone}
+                      onChange={(e) =>
+                        setDraft({ ...draft, customerPhone: e.target.value })
+                      }
+                    />
+                  </label>
+                  {delivery ? (
+                    <label>
+                      <span className="wb-lab">Dirección</span>
+                      <textarea
+                        className="wb-field"
+                        rows={1}
+                        aria-label="Dirección de entrega"
+                        value={draft.deliveryAddress}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            deliveryAddress: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                  ) : (
+                    <div>
+                      <span className="wb-lab">Modalidad</span>
+                      <span className="wb-field">Retiro en el local</span>
+                    </div>
+                  )}
                 </div>
-              ) : null}
-              {draft.items.map((item, index) => (
-                <WebOrderDraftItemRow
-                  key={`${selected.original.id}-${index}`}
-                  index={index}
-                  item={item}
-                  originalItem={selected.original.submission.items[index]}
-                  filteredProducts={filteredActiveProducts}
-                  filteredProductIds={filteredActiveProductIds}
-                  activeProductsById={activeProductsById}
-                  onUpdateItem={updateDraftItem}
-                  onRemoveItem={removeDraftItem}
-                />
-              ))}
-              <label className="text-xs font-bold">
-                Agregar producto POS
-                <select
-                  aria-label="Agregar producto POS"
-                  className="ml-2 rounded-lg border p-2"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value)
-                      setDraft({
-                        ...draft,
-                        items: [
-                          ...draft.items,
-                          {
-                            productRef: e.target.value,
-                            quantity: 1,
-                            notes: "",
-                          },
-                        ],
-                      });
-                  }}
-                >
-                  <option value="">Seleccionar…</option>
-                  {addProductOptions}
-                </select>
-              </label>
-            </fieldset>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="text-xs font-bold">
-                Notas del pedido
-                <Textarea
-                  aria-label="Notas del pedido"
-                  value={draft.notes}
-                  onChange={(e) =>
-                    setDraft({ ...draft, notes: e.target.value })
-                  }
-                />
-              </label>
-              {draft.type === "DELIVERY" ? (
-                <label className="text-xs font-bold">
-                  Costo de envío
-                  <Input
-                    aria-label="Costo de envío en pesos"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={(draft.deliveryFeeMinor / 100).toFixed(2)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        deliveryFeeMinor: Math.round(
-                          (Number(e.target.value) || 0) * 100,
-                        ),
-                      })
-                    }
-                  />
-                </label>
-              ) : null}
-            </div>
-            <section
-              className="rounded-lg bg-slate-50 p-3 text-sm"
-              aria-live="polite"
-            >
-              <p>
-                Original web: <b>{money(originalTotal)}</b>
-              </p>
-              <p>
-                Con precios POS actuales: <b>{money(estimatedTotal)}</b> ·
-                diferencia original{" "}
-                <b>
-                  {deltaOriginal >= 0 ? "+" : "−"}
-                  {money(Math.abs(deltaOriginal))}
-                </b>
-              </p>
-              {selected.status === "PENDING" ? (
-                <p>
-                  Diferencia respecto del borrador guardado:{" "}
-                  {deltaSaved >= 0 ? "+" : "−"}
-                  {money(Math.abs(deltaSaved))}
+                <p className="wb-fine">
+                  <b>Pago informado:</b>{" "}
+                  {paymentLabel(selected.original.submission.paymentMethod)} ·
+                  No verificado
                 </p>
-              ) : null}
-            </section>
-          </fieldset>
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-lg bg-rose-50 p-2 text-sm text-rose-800"
-            >
-              {error}
-            </p>
-          ) : null}
-          {notice ? (
-            <p role="status" className="text-sm text-emerald-800">
-              {notice}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            {selected.status === "PENDING" ? (
-              <>
-                {canEdit ? (
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => void saveDraft()}
-                  >
-                    Guardar borrador
-                  </Button>
-                ) : null}
-                <Button
-                  disabled={
-                    busy ||
-                    !canConfirm ||
-                    !draft.items.length ||
-                    draft.items.some((item) => {
-                      const product = productForRef(data, item.productRef);
-                      return (
-                        !hasCurrentPosPrice(product, draft.type) ||
-                        Boolean(product?.comboDefinition)
-                      );
-                    })
-                  }
-                  title={
-                    !canConfirm
-                      ? "Se necesita permiso y caja abierta para confirmar"
-                      : undefined
-                  }
-                  onClick={() => void confirm()}
+              </section>
+              <section className="wb-chapter">
+                <h4 className="wb-band">
+                  <span className="wb-num">02</span>Revisión de productos
+                </h4>
+                {needsProductFilter && (
+                  <label>
+                    <span className="wb-lab">
+                      Buscar producto POS · Hasta{" "}
+                      {WEB_ORDER_PRODUCT_OPTION_LIMIT} de{" "}
+                      {activeProducts.length} productos activos
+                    </span>
+                    <input
+                      className="wb-field"
+                      aria-label="Buscar producto POS"
+                      placeholder="Buscar por nombre o código…"
+                      value={productFilter}
+                      onChange={(e) => setProductFilter(e.target.value)}
+                    />
+                  </label>
+                )}
+                <table
+                  className="wb-items"
+                  aria-label="Comparación de artículos web y POS"
                 >
-                  Confirmar y crear pedido POS
-                </Button>
-                <label className="flex items-center gap-2">
-                  <Input
-                    aria-label="Motivo de rechazo"
-                    placeholder="Motivo para rechazar"
-                    value={rejectReason}
-                    onChange={(e) => setRejectReason(e.target.value)}
-                  />
-                  <Button
-                    variant="secondary"
-                    disabled={busy || !canEdit || !rejectReason.trim()}
-                    onClick={() => void reject()}
+                  <thead>
+                    <tr>
+                      <th scope="col">Recibido en la web</th>
+                      <th scope="col">Cant.</th>
+                      <th scope="col">Producto POS</th>
+                      <th scope="col">Nota</th>
+                      <th scope="col">
+                        <span className="sr-only">Acción</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {draft.items.map((item, index) => (
+                      <WebOrderDraftItemRow
+                        key={index}
+                        index={index}
+                        item={item}
+                        type={draft.type}
+                        originalItem={
+                          selected.original.submission.items[
+                            sourceRows[index] ?? -1
+                          ]
+                        }
+                        filteredProducts={filteredActiveProducts}
+                        filteredProductIds={filteredActiveProductIds}
+                        activeProductsById={activeProductsById}
+                        onUpdateItem={updateDraftItem}
+                        onRemoveItem={removeDraftItem}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+                {!draft.items.length && (
+                  <p className="wb-empty">
+                    Agregá un producto POS para poder confirmar.
+                  </p>
+                )}
+                <div className="wb-extras">
+                  <label>
+                    <span className="wb-lab">Agregar producto POS</span>
+                    <select
+                      className="wb-field"
+                      aria-label="Agregar producto POS"
+                      value=""
+                      onChange={(e) => {
+                        const productRef = e.target.value;
+                        if (!productRef) return;
+                        setDraft({
+                          ...draft,
+                          items: [
+                            ...draft.items,
+                            { productRef, quantity: 1, notes: "" },
+                          ],
+                        });
+                        setSourceRows((rows) => [...rows, null]);
+                      }}
+                    >
+                      <option value="">Seleccionar…</option>
+                      {addProductOptions}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="wb-lab">Notas del pedido</span>
+                    <textarea
+                      className="wb-field"
+                      rows={1}
+                      aria-label="Notas del pedido"
+                      placeholder="Sin notas"
+                      value={draft.notes}
+                      onChange={(e) =>
+                        setDraft({ ...draft, notes: e.target.value })
+                      }
+                    />
+                  </label>
+                  {delivery && (
+                    <label>
+                      <span className="wb-lab">Costo de envío ($)</span>
+                      <input
+                        className="wb-field"
+                        aria-label="Costo de envío en pesos"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={draft.deliveryFeeMinor / 100}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            deliveryFeeMinor: Math.max(
+                              0,
+                              Math.round((Number(e.target.value) || 0) * 100),
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                </div>
+              </section>
+            </fieldset>
+            <section
+              className="wb-prices"
+              aria-label="Control de importes"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <div className="wb-metric">
+                <span>Original web</span>
+                <strong>{money(originalTotal)}</strong>
+              </div>
+              <div className="wb-metric">
+                <span>Total con precios POS</span>
+                <strong>
+                  {estimatedTotal === null
+                    ? "A revisar"
+                    : money(estimatedTotal)}
+                </strong>
+              </div>
+              <div className={"wb-metric" + (deltaOriginal ? " wb-delta" : "")}>
+                <span>Diferencia con la web</span>
+                <strong>
+                  {deltaOriginal === null
+                    ? "Sin calcular"
+                    : signedMoney(deltaOriginal)}
+                </strong>
+              </div>
+            </section>
+            {pending && (
+              <div className="wb-since">
+                <span>
+                  Diferencia con el borrador guardado:{" "}
+                  {deltaSaved === null
+                    ? "Sin calcular"
+                    : signedMoney(deltaSaved)}
+                </span>
+                {closed ? (
+                  <span className="wb-lock">
+                    Caja cerrada · Abrí caja para confirmar
+                  </span>
+                ) : !canConfirm ? (
+                  <span className="wb-lock">Sin permiso para confirmar</span>
+                ) : null}
+              </div>
+            )}
+            {pending && estimatedTotal === null && (
+              <p className="wb-notice">
+                Para calcular el total y confirmar, revisá que cada artículo
+                tenga un producto POS válido, cantidad entera y precio vigente.
+              </p>
+            )}
+            {messages}
+            {pending && (
+              <footer className="wb-fbar">
+                {canEdit && (
+                  <details className="wb-reject">
+                    <summary className="wb-ru">Rechazar con motivo…</summary>
+                    <div className="wb-rejectbody">
+                      <label>
+                        <span className="wb-lab">Motivo de rechazo</span>
+                        <input
+                          className="wb-field"
+                          aria-label="Motivo de rechazo"
+                          disabled={busy}
+                          value={rejectReason}
+                          onChange={(e) => setRejectReason(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="wb-bt"
+                        disabled={busy || !rejectReason.trim()}
+                        onClick={() => void reject()}
+                      >
+                        Rechazar
+                      </button>
+                    </div>
+                  </details>
+                )}
+                <div className="wb-buttons">
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="wb-bt"
+                      disabled={busy}
+                      onClick={() => void saveDraft()}
+                    >
+                      Guardar borrador
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wb-bt primary"
+                    disabled={busy || !canConfirm || estimatedTotal === null}
+                    onClick={() => void confirm()}
                   >
-                    Rechazar
-                  </Button>
-                </label>
-              </>
-            ) : null}
+                    Confirmar y crear pedido POS{" "}
+                    <ArrowRight className="wb-icon" aria-hidden="true" />
+                  </button>
+                </div>
+              </footer>
+            )}
             {printOrderId &&
             selected.orderId === printOrderId &&
             printJobId &&
             printOrderNumber ? (
-              <Button
-                variant="secondary"
+              <button
+                type="button"
+                className="wb-bt"
+
                 disabled={busy}
                 onClick={async () => {
                   setBusy(true);
@@ -809,20 +818,16 @@ export function WebOrdersInbox({
                 }}
               >
                 Reintentar impresión de comanda
-              </Button>
+              </button>
             ) : null}
+          </article>
+        ) : (
+          <div className="wb-empty">
+            Elegí una solicitud para revisar · {pendingCount}{" "}
+            {pendingCount === 1 ? "pendiente" : "pendientes"}
           </div>
-          {!data.cashSession && selected.status === "PENDING" ? (
-            <p className="text-xs text-amber-800">
-              Caja cerrada: podés revisar y editar, pero no confirmar.
-            </p>
-          ) : null}
-        </Card>
-      ) : (
-        <div className="grid min-h-64 place-items-center text-sm text-slate-500">
-          Elegí un pedido para revisar · {pendingCount} pendientes
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

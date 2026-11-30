@@ -102,7 +102,7 @@ test.afterEach(async ({}, info) => {
       const state = await page.evaluate(async () => ({
         events: (window as any).__focusDiagnostics,
         active: document.activeElement?.outerHTML,
-        table: document.querySelector('input[placeholder="Ej.: 12"]')
+        table: document.querySelector('#salon-quick-table-number')
           ?.outerHTML,
         dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map(
           (n) => n.textContent,

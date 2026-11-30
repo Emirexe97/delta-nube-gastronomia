@@ -71,7 +71,7 @@ test.describe("foco al entrar a Salón (Electron aislado)", () => {
       .first();
     await tableCard.click();
     const opening = page.getByRole("dialog", { name: /Abrir mesa \d+/ });
-    await expect(opening.getByRole("combobox", { name: /^Mesero responsable/ })).toBeFocused();
+    await expect(opening.getByRole("combobox", { name: "Mozo responsable", exact: true })).toBeFocused();
     await expect(tableInput).not.toBeFocused();
     await opening.getByRole("button", { name: "Cancelar" }).click();
     await expect(tableInput).toBeFocused();
@@ -79,7 +79,10 @@ test.describe("foco al entrar a Salón (Electron aislado)", () => {
     const tableNumber = Number(
       (await tableCard.getAttribute("aria-label"))?.match(/\d+/)?.[0],
     );
-    const deleteButton = page.getByRole("button", {
+    await page.getByRole("button", { name: "Administrar mesas", exact: true }).click();
+    const manager = page.getByRole("dialog", { name: "Administrar mesas", exact: true });
+    await expect(manager.getByRole("textbox", { name: "Buscar mesa" })).toBeFocused();
+    const deleteButton = manager.getByRole("button", {
       name: `Eliminar mesa ${tableNumber}`,
       exact: true,
     });
@@ -100,7 +103,7 @@ test.describe("foco al entrar a Salón (Electron aislado)", () => {
     const openDialog = page.getByRole("dialog", {
       name: `Abrir mesa ${tableNumber}`,
     });
-    await expect(openDialog.getByRole("combobox", { name: /^Mesero responsable/ })).toBeFocused();
+    await expect(openDialog.getByRole("combobox", { name: "Mozo responsable", exact: true })).toBeFocused();
     await openDialog
       .getByRole("button", { name: "Abrir mesa", exact: true })
       .click();

@@ -1,3 +1,4 @@
+import "./onboarding-product-states.css";
 import {
   createContext,
   useContext,
@@ -17,7 +18,8 @@ import {
   Receipt,
   ShieldCheck,
 } from "@phosphor-icons/react";
-import { Button, Card, Modal, cn } from "@gastronomy/ui";
+import { Button, Card, cn } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import type {
   BootstrapDto,
   SaveTutorialProgressInput,
@@ -101,7 +103,11 @@ export function TutorialProvider({
     const frame = requestAnimationFrame(() => {
       // The shared Modal owns the scroll container. Each lesson starts at its top,
       // even when Siguiente was reached by scrolling on a small screen.
-      content.current?.parentElement?.scrollTo({ top: 0 });
+      // OperationDialog wraps the lesson in .op-content, then in Modal's
+      // scroll container. Target the dialog's direct content host explicitly.
+      content.current?.closest<HTMLElement>(".op-dialog")
+        ?.querySelector<HTMLElement>(":scope > div")
+        ?.scrollTo({ top: 0 });
       heading.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
@@ -185,16 +191,19 @@ export function TutorialProvider({
       >
         {children}
       </div>
-      <Modal
+      <OperationDialog
         open={open}
         onClose={dismiss}
         closeDisabled={busy}
+        area="Usuarios"
+        crumb="Primeros pasos"
         title="Primeros pasos en Delta Nube"
         description="Un recorrido de 3 minutos · Podés salir y retomarlo desde Configuración → Tutorial."
-        width="max-w-4xl"
+        headingText="Primeros pasos en Delta Nube"
+        width={820}
       >
-        <div ref={content} className="space-y-5" data-testid="user-tutorial">
-          <div>
+        <div ref={content} className="dn-tutorial-surface space-y-5" data-testid="user-tutorial">
+          <div className="dn-tutorial-progress">
             <div className="flex items-center justify-between gap-3 text-xs font-semibold text-slate-500">
               <span className="flex items-center gap-1.5 text-brand-700">
                 <ShieldCheck size={16} /> Práctica segura · datos de ejemplo
@@ -237,7 +246,7 @@ export function TutorialProvider({
               ))}
             </ol>
           </div>
-          <div>
+          <div className="dn-tutorial-lesson">
             <h3
               ref={heading}
               tabIndex={-1}
@@ -311,7 +320,7 @@ export function TutorialProvider({
             </div>
           </footer>
         </div>
-      </Modal>
+      </OperationDialog>
     </TutorialContext.Provider>
   );
 }

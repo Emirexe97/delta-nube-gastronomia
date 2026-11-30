@@ -272,16 +272,30 @@ test("Repartidores vacío y con pendiente: ayudas, card y revisión cancelable l
   await expect(rowCheckbox).toBeVisible();
   const before = await baseline();
   await settle();
+  await page
+    .getByText("Ganancia y saldo pendiente son conceptos distintos.", {
+      exact: true,
+    })
+    .click();
   const pageReadings = await Promise.all(
     [
-      "Consultá las ganancias y los saldos pendientes de cada repartidor.",
-      "Elegí una fila para revisar y seleccionar sus movimientos pendientes.",
+      "Consultá los envíos, las ganancias y el dinero que queda por rendir o pagar.",
+      "Seleccionar 1 pendiente",
+      "Ganancia y saldo pendiente son conceptos distintos.",
+      "La ganancia suma las remuneraciones de los envíos. El saldo pendiente indica quién tiene que entregar dinero: el repartidor al negocio, o el negocio al repartidor.",
       "La ganancia incluye el envío cuando corresponde al repartidor; si el negocio lo retiene, el repartidor rinde el cobro completo.",
       "Ganancia de repartidores",
       "Pendiente: repartidor rinde al negocio",
       "Pendiente: negocio paga al repartidor",
       "Ya liquidado en el período",
-    ].map((text) => metric(page.getByText(text, { exact: true }), text)),
+    ].map((text) =>
+      metric(
+        text === "Seleccionar 1 pendiente"
+          ? page.getByRole("button", { name: /^Seleccionar \d+ pendiente/ })
+          : page.getByText(text, { exact: true }),
+        text,
+      ),
+    ),
   );
   await rowCheckbox.check();
   const settlement = page.getByRole("button", { name: /Pagar envío/ });

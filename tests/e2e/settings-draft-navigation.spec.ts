@@ -84,19 +84,17 @@ test("settings tab navigation preserves drafts and guards only real page history
     await expect(businessName).toHaveValue("Borrador de navegación E2E");
   }
 
-  const cancelBack = page.waitForEvent("dialog").then(async (dialog) => {
-    expect(dialog.message()).toContain("cambios sin guardar");
-    await dialog.dismiss();
-  });
-  await Promise.all([page.goBack(), cancelBack]);
+  await page.goBack();
+  const cancelBack = page.getByRole("dialog", { name: "Descartar cambios sin guardar" });
+  await expect(cancelBack).toBeVisible();
+  await cancelBack.getByRole("button", { name: "Seguir editando" }).click();
   await expect(page).toHaveURL(/#\/configuracion(?:#settings-general)?$/);
   await expect(businessName).toHaveValue("Borrador de navegación E2E");
 
-  const acceptBack = page.waitForEvent("dialog").then(async (dialog) => {
-    expect(dialog.message()).toContain("cambios sin guardar");
-    await dialog.accept();
-  });
-  await Promise.all([page.goBack(), acceptBack]);
+  await page.goBack();
+  const acceptBack = page.getByRole("dialog", { name: "Descartar cambios sin guardar" });
+  await expect(acceptBack).toBeVisible();
+  await acceptBack.getByRole("button", { name: "Descartar cambios" }).click();
   await expect(page).toHaveURL(/#\/catalogo$/);
   await expect(page.getByRole("link", { name: "Productos", exact: true })).toBeVisible();
 

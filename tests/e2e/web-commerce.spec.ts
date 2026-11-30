@@ -1,9 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
-import {
-  test,
-  expect,
-  type ElectronApplication,
-} from "@playwright/test";
+import { test, expect, type ElectronApplication } from "@playwright/test";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createServer, type Server, type AddressInfo } from "node:net";
@@ -193,6 +189,22 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
     await shopPage.getByRole("button", { name: /Enviar solicitud/ }).click();
     await expect(shopPage.getByText(/WEB-[a-f0-9]/i).first()).toBeVisible();
     await pos.evaluate(() => window.gastronomy.retryWebSync());
+    // Change only the POS price after submission: the customer's accepted quote stays immutable.
+    await pos.evaluate(
+      (productId) =>
+        window.gastronomy.bulkUpdateProducts({
+          productIds: [productId],
+          priceAdjustment: {
+            mode: "FIXED",
+            value: -15000,
+            priceListCodes: ["TAKEAWAY"],
+          },
+          reason: "Verificar el precio vigente al revisar el pedido web",
+          authorizerPin: "748259",
+        }),
+      id,
+    );
+    await pos.reload();
     await pos.getByRole("link", { name: "Pedidos", exact: true }).click();
     await expect(pos.getByRole("tab", { name: /Pedidos web/ })).toContainText(
       "1",
@@ -200,8 +212,24 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
     );
     await pos.getByRole("tab", { name: /Pedidos web/ }).click();
     await pos.getByRole("button", { name: /Cliente de la web/ }).click();
+    const comparison = pos.getByRole("region", { name: "Control de importes" });
+    const metric = (label: string) =>
+      comparison
+        .locator(".wb-metric")
+        .filter({ has: pos.getByText(label, { exact: true }) })
+        .locator("strong");
+    await expect(metric("Original web")).toHaveText(/^[\s$]*1\.500$/);
+    await expect(metric("Total con precios POS")).toHaveText(/^[\s$]*1\.350$/);
+    await expect(metric("Diferencia con la web")).toHaveText(/^−\s*\$\s*150$/);
     await pos.getByLabel("Cantidad artículo 1").fill("2");
     await pos.getByLabel("Nota artículo 1").fill("Sin aceitunas");
+    // Con la caja cerrada el pedido se puede editar y guardar, pero no
+    // confirmar ni crear una comanda.
+    const confirmButton = pos.getByRole("button", {
+      name: "Confirmar y crear pedido POS",
+      exact: true,
+    });
+    await expect(confirmButton).toBeDisabled();
     await pos.getByRole("button", { name: /Guardar borrador/ }).click();
     await expect
       .poll(() =>
@@ -212,18 +240,47 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
         ),
       )
       .toBe(2);
+    // Even a direct request through the real desktop bridge must fail when cash is closed.
+    await expect(
+      pos.evaluate(async () => {
+        const [entry] = await window.gastronomy.listWebOrders();
+        return window.gastronomy.confirmWebOrder({
+          id: entry!.original.id,
+          revision: entry!.revision,
+          expectedTotalMinor: 270000,
+        });
+      }),
+    ).rejects.toThrow(/caja/i);
     expect(
       await pos.evaluate(
         async () => (await window.gastronomy.bootstrap()).orders.length,
       ),
     ).toBe(0);
+    await pos.reload();
+    await pos.getByRole("tab", { name: /Pedidos web/ }).click();
+    await pos.getByRole("button", { name: /Cliente de la web/ }).click();
+    await expect(pos.getByLabel("Cantidad artículo 1")).toHaveValue("2");
+    await expect(pos.getByLabel("Nota artículo 1")).toHaveValue(
+      "Sin aceitunas",
+    );
+    const original = pos.locator("details.wb-original");
+    await original.getByText("Ver original", { exact: true }).click();
+    await expect(original).toContainText(/1 × Pizza piloto/);
+    await expect(original).toContainText(/Total cotizado:\s*\$\s*1\.500/);
+    await original.getByText("Ver original", { exact: true }).click();
+    await expect(metric("Original web")).toHaveText(/^[\s$]*1\.500$/);
+    await expect(metric("Total con precios POS")).toHaveText(/^[\s$]*2\.700$/);
+    await expect(metric("Diferencia con la web")).toHaveText(
+      /^\+\s*\$\s*1\.200$/,
+    );
     await pos.evaluate(() =>
       window.gastronomy.openCashSession({ openingAmountMinor: 0 }),
     );
     await pos.reload();
     await pos.getByRole("tab", { name: /Pedidos web/ }).click();
     await pos.getByRole("button", { name: /Cliente de la web/ }).click();
-    await pos.getByRole("button", { name: /^Confirmar y/ }).click();
+    await expect(confirmButton).toBeEnabled();
+    await confirmButton.click();
     await expect
       .poll(
         () =>
@@ -240,7 +297,7 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
       const again = await api.confirmWebOrder({
         id: entry!.original.id,
         revision: 1,
-        expectedTotalMinor: 300000,
+        expectedTotalMinor: 270000,
       });
       return {
         entry,
@@ -249,10 +306,11 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
       };
     });
     expect(result.entry?.original.submission.items[0]?.quantity).toBe(1);
+    expect(result.entry?.status).toBe("CONFIRMED");
     expect(result.again).toBe(false);
     expect(result.orders).toHaveLength(1);
     expect(result.orders[0]).toMatchObject({
-      totalMinor: 300000,
+      totalMinor: 270000,
       paymentStatus: "UNPAID",
       payments: [],
       items: [

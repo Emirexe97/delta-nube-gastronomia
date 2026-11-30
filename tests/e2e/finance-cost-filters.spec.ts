@@ -185,10 +185,13 @@ test("aviso permanece aunque la cobertura redondeada muestre 100 por ciento", as
   expect(fixture.report.unknownCostItems).toBe(1);
   await page.reload();
   await page.getByRole("link", { name: "Finanzas", exact: true }).click();
+  const coverage = page.getByRole("region", { name: "Cobertura de costos" });
+  await expect(coverage.getByRole("meter", { name: "Líneas con costo" })).toHaveAttribute("aria-valuenow","100");
+  await expect(page.getByRole("region", { name: "Resultado operativo estimado" }).getByText("Costo parcial", {exact:true})).toBeVisible();
   await page.getByRole("button", { name: "Resultados y costos" }).click();
   await expect(
     page.getByText("Margen bruto estimado", { exact: true }).locator(".."),
-  ).toContainText("Cobertura de costos: 100%");
+  ).toContainText("Cobertura por líneas: 100%");
   await expect(
     page
       .getByText("Resultado operativo estimado", { exact: true })

@@ -153,6 +153,7 @@ test("audita un envío sin cargo y su cobro en el turno anterior", async () => {
   await expect(dialog.getByRole("row").filter({hasText:"Sin rendición"})).toContainText("Chofer auditoría");
   await page.keyboard.press("Escape");
   await page.getByRole("link",{name:"Repartidores",exact:true}).click();
+  await page.getByRole("tab",{name:"Pedidos con envío",exact:true}).click();
   await page.getByRole("combobox",{name:/Período/}).selectOption("ALL");
   await page.getByRole("textbox",{name:"Buscar envío"}).fill("Entrega de prueba");
   const shipment=page.getByRole("row").filter({hasText:"Entrega de prueba"});

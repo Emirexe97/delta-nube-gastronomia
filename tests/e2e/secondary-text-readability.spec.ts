@@ -276,12 +276,10 @@ for (const width of [1100, 1366]) {
     });
 
     await page.reload();
-    await expect(
-      page.getByText(`${1} pedido con pago · día comercial`, { exact: true }),
-    ).toBeVisible();
     const dashboardCard = page
-      .locator('section[aria-label="Estado de la operación"] > *')
-      .filter({ has: page.getByText("Pagos registrados", { exact: true }) });
+      .getByRole("region", { name: "Control de caja" })
+      .getByRole("group", { name: "Pagos registrados" });
+    await expect(dashboardCard).toContainText("Día comercial · 1 pedido con pago");
     const salesHelp = dashboardCard.getByRole("button", {
       name: "Pagos registrados",
       exact: true,
@@ -339,16 +337,10 @@ for (const width of [1100, 1366]) {
     await salesHelp.press("Escape");
     await expect(salesTooltip).toHaveCount(0);
     if (width === 1366) {
-      const activeTable = page
-        .getByRole("heading", {
-          name: "Retiros y envíos en curso",
-          exact: true,
-        })
-        .locator("../../..")
-        .getByRole("table");
-      const layout = await activeTable.evaluate((table) => ({
-        contentWidth: table.parentElement!.clientWidth,
-        scrollWidth: table.parentElement!.scrollWidth,
+      const activeList = page.getByRole("region", { name: "Qué atender ahora" }).getByRole("list");
+      const layout = await activeList.evaluate((list) => ({
+        contentWidth: list.clientWidth,
+        scrollWidth: list.scrollWidth,
       }));
       expect(
         layout.scrollWidth,

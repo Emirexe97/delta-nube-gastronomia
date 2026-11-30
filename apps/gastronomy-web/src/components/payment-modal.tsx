@@ -1,9 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BootstrapDto, CustomerDto, OrderDto } from "@gastronomy/contracts";
 import { CreditCard, Receipt } from "@phosphor-icons/react";
-import { Button, Field, Input, Modal, Select, cn } from "@gastronomy/ui";
+import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
+import "./payment-workspace.css";
 import { useOrderDispatchMutation } from "../api";
-import { formatMoney, moneyInputValue, humanError, parseMoneyInput } from "../lib";
+import { formatMoney, moneyInputValue, humanError, parseMoneyInput, typeLabels } from "../lib";
 export function PaymentModal({
   open,
   order,
@@ -276,7 +278,11 @@ export function PaymentModal({
   };
 
   return (
-    <Modal
+    <OperationDialog
+      area="Caja"
+      crumb="Cobro"
+      headingBadge={`Pedido #${order.number} · ${order.tableNumber != null ? `Mesa ${order.tableNumber}` : typeLabels[order.type]}`}
+      width={920}
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
@@ -293,6 +299,7 @@ export function PaymentModal({
           : "Podés sobrepagar y entregar el vuelto en el medio que desees"
       }
     >
+      <div className="pay-workspace">
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -300,7 +307,7 @@ export function PaymentModal({
         }}
       >
         <fieldset disabled={mutation.isPending} className="m-0 min-w-0 border-0 p-0">
-        <div className="rounded-xl bg-slate-950 p-4 text-white">
+        <section className="pay-hero">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">
               Saldo a cobrar
@@ -318,15 +325,16 @@ export function PaymentModal({
               </button>
             ) : null}
           </div>
-          <p className="text-3xl font-extrabold">{formatMoney(remaining)}</p>
+          <p className="pay-hero-amount">{formatMoney(remaining)}</p>
           {order.depositMinor > 0 ? (
             <p className="mt-1 text-xs text-indigo-200">
               Total {formatMoney(order.totalMinor + order.depositMinor)} − Seña{" "}
               {formatMoney(order.depositMinor)}
             </p>
           ) : null}
-        </div>
-        {!mixedPaymentExpanded ? <div className="mt-4 flex flex-wrap gap-2" aria-label="Medio de pago">
+        </section>
+        {!mixedPaymentExpanded ? <section className="pay-methods" aria-label="Medio de pago">
+          <h3 className="pay-methods-title">Medio de pago</h3>
           {activePaymentMethods.map((method) => (
             <button key={method.code} type="button" aria-label={`Usar ${method.name}`} aria-pressed={selectedPaymentMethod === method.code} disabled={mutation.isPending} onClick={() => {
               setSelectedPaymentMethod(method.code);
@@ -340,8 +348,8 @@ export function PaymentModal({
               {method.name}
             </button>
           ))}
-        </div> : null}
-        {!mixedPaymentExpanded && selectedPaymentMethod ? <div className="mt-3 max-w-sm space-y-2">
+        </section> : null}
+        {!mixedPaymentExpanded && selectedPaymentMethod ? <section className="pay-input-card">
           {(() => { const method = activePaymentMethods.find((item) => item.code === selectedPaymentMethod); if (!method) return null; return <>
             <Field label={method.name}>
               <Input ref={firstPaymentInputRef} inputMode="decimal" value={values[method.code] ?? ""} disabled={mutation.isPending} onChange={(event) => {
@@ -354,9 +362,15 @@ export function PaymentModal({
             </Field>
             {method.code === "TRANSFER" ? <Field label="Referencia / comprobante"><Input value={references.TRANSFER ?? ""} disabled={mutation.isPending} onChange={(event) => setReferences((current) => ({ ...current, TRANSFER: event.target.value }))} placeholder="Opcional" /></Field> : null}
           </>; })()}
-        </div> : null}
-        <button type="button" aria-expanded={mixedPaymentExpanded} disabled={mutation.isPending} onClick={() => setMixedPaymentExpanded(true)} className="mt-3 text-sm font-semibold text-indigo-700 underline">Pago mixto</button>
+        </section> : null}
+        {!mixedPaymentExpanded && (
+          <button type="button" disabled={mutation.isPending} className="pay-expand mt-3 text-sm font-semibold underline" onClick={() => {
+            setMixedPaymentExpanded(true);
+            window.requestAnimationFrame(() => firstPaymentInputRef.current?.focus());
+          }}>Pago mixto</button>
+        )}
         {mixedPaymentExpanded ? <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <h3 className="pay-mixed-title">Pago mixto · Medios de pago</h3>
           {data.paymentMethods
             .filter((method) => method.active)
             .map((method, index) => (
@@ -743,7 +757,7 @@ export function PaymentModal({
 
         <div
           className={cn(
-            "mt-4 flex items-center justify-between rounded-lg p-3 text-xs font-bold",
+            "pay-allocation mt-4 flex items-center justify-between rounded-lg p-3 text-xs font-bold",
             allocated === remaining
               ? "bg-emerald-50 text-emerald-700"
               : allocated > remaining
@@ -791,7 +805,7 @@ export function PaymentModal({
           </p>
         ) : null}
 
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="pay-actions mt-4 flex justify-end gap-2">
           <Button
             type="button"
             variant="secondary"
@@ -811,6 +825,7 @@ export function PaymentModal({
         </div>
         </fieldset>
       </form>
-    </Modal>
+      </div>
+    </OperationDialog>
   );
 }

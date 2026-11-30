@@ -13,6 +13,17 @@ let app: ElectronApplication;
 let page: Page;
 let userData: string;
 
+async function requestDelete(tableNumber: number) {
+  await page
+    .getByRole("button", { name: "Administrar mesas", exact: true })
+    .click();
+  const manager = page.getByRole("dialog", { name: /Administrar mesas/i });
+  await expect(manager).toBeVisible();
+  await manager.getByRole("textbox", { name: "Buscar mesa" }).fill(String(tableNumber));
+  await manager.getByRole("button", {name: `Eliminar mesa ${tableNumber}`, exact: true}).click();
+  await expect(page.getByRole("dialog", { name: `Eliminar mesa ${tableNumber}` })).toBeVisible();
+}
+
 test.beforeEach(async () => {
   userData = await mkdtemp(join(tmpdir(), "gastronomy-table-removal-"));
   app = await launchConfiguredPos({
@@ -20,7 +31,7 @@ test.beforeEach(async () => {
     cwd: process.cwd(),
   });
   page = await app.firstWindow();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: /Abrir caja/ }).click();
   await page.getByLabel("Cambio / fondo inicial").fill("0");
   await page
@@ -61,20 +72,19 @@ test("abre una mesa y muestra el editor del pedido", async () => {
 });
 
 test("cancelar modal no elimina mesa y confirmar elimina sólo la mesa elegida", async () => {
-  const card = page.getByText("Mesa 51", { exact: true }).locator("..");
-  await card.getByRole("button", { name: "Eliminar mesa 51" }).click();
+  await requestDelete(51);
   await page
     .getByRole("button", { name: "Cancelar", exact: true })
     .last()
     .click();
-  await expect(page.getByText("Mesa 51", { exact: true })).toBeVisible();
-  await card.getByRole("button", { name: "Eliminar mesa 51" }).click();
+  await expect(page.getByRole("button", { name: "Abrir mesa 51", exact: true })).toBeVisible();
+  await requestDelete(51);
   await page.getByLabel("Confirmación número de mesa").fill("51");
   await page
     .getByRole("button", { name: "Eliminar mesa", exact: true })
     .click();
-  await expect(page.getByText("Mesa 51", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("Mesa 52", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /mesa 51/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Abrir mesa 52", exact: true })).toBeVisible();
 });
 
 test("impide eliminar mesa ocupada con consumo", async () => {
@@ -92,7 +102,7 @@ test("impide eliminar mesa ocupada con consumo", async () => {
   });
   await page.reload();
   await page.getByRole("link", { name: "Salón" }).click();
-  await page.getByRole("button", { name: "Eliminar mesa 53" }).click();
+  await requestDelete(53);
   await page.getByLabel("Confirmación número de mesa").fill("53");
   await page
     .getByRole("button", { name: "Eliminar mesa", exact: true })
@@ -100,7 +110,7 @@ test("impide eliminar mesa ocupada con consumo", async () => {
   await expect(page.getByRole("alert")).toContainText(
     /consumo|pagos|impresiones/,
   );
-  await expect(page.getByText("Mesa 53", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Abrir pedido de mesa 53", exact: true })).toBeVisible();
 });
 
 test("elimina pedido vacío y desactiva mesa", async () => {
@@ -111,23 +121,23 @@ test("elimina pedido vacío y desactiva mesa", async () => {
   });
   await page.reload();
   await page.getByRole("link", { name: "Salón" }).click();
-  await page.getByRole("button", { name: "Eliminar mesa 52" }).click();
+  await requestDelete(52);
   await page.getByLabel("Confirmación número de mesa").fill("52");
   await page
     .getByRole("button", { name: "Eliminar mesa", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Eliminar mesa 52" }),
+    page.getByRole("button", { name: "Abrir pedido de mesa 52", exact: true }),
   ).toHaveCount(0);
 });
 
 test("confirmación exige escribir número explícito", async () => {
-  await page.getByRole("button", { name: "Eliminar mesa 52" }).click();
+  await requestDelete(52);
   await expect(
     page.getByRole("button", { name: "Eliminar mesa", exact: true }),
   ).toBeDisabled();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Mesa 52", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Abrir mesa 52", exact: true })).toBeVisible();
 });
 
 test("elimina mesa usada por QuickEntry y permite recrearla sin estado latente", async () => {
@@ -145,7 +155,7 @@ test("elimina mesa usada por QuickEntry y permite recrearla sin estado latente",
     await name.press("Enter");
     const editor = page.getByRole("dialog", { name: /Pedido #\d+ · Salón/ });
     await expect(editor).toBeVisible();
-    await expect(editor.getByText("Mesa 55", { exact: true })).toBeVisible();
+    await expect(editor).toContainText("Mesa 55");
     await expect(editor.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
     const opened = await page.evaluate(async () => {
       const data = await window.gastronomy.bootstrap();
@@ -159,7 +169,7 @@ test("elimina mesa usada por QuickEntry y permite recrearla sin estado latente",
     previousOrderIds.push(opened.order.id);
     await editor.getByRole("button", { name: "Cerrar", exact: true }).click();
     await expect(editor).toBeHidden();
-    await page.getByRole("button", { name: "Eliminar mesa 55" }).click();
+    await requestDelete(55);
     await page.getByLabel("Confirmación número de mesa").fill("55");
     await page
       .getByRole("button", { name: "Eliminar mesa", exact: true })
@@ -168,9 +178,7 @@ test("elimina mesa usada por QuickEntry y permite recrearla sin estado latente",
       page.getByRole("dialog", { name: /Eliminar mesa 55/ }),
     ).toBeHidden();
     await expect(tableInput).toHaveValue("");
-    await expect(
-      page.getByRole("button", { name: "Eliminar mesa 55" }),
-    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /mesa 55/i })).toHaveCount(0);
     const removed = await page.evaluate(async (orderId) => {
       const data = await window.gastronomy.bootstrap();
       return {

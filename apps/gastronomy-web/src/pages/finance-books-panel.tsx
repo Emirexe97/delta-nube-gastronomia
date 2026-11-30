@@ -1,3 +1,4 @@
+import { bookActionLabels, financeMovementReference } from "./finance-movement-reference";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { FinanceForecast } from "./finance-forecast";
@@ -6,7 +7,6 @@ import { Button, Card, Field, Input } from "@gastronomy/ui";
 import { csvCell } from "@gastronomy/domain";
 import type {
   BootstrapDto,
-  FinanceBookEvent,
   FinanceBooksDto,
   FinanceMonthlyClosureDto,
   FinanceReportDto,
@@ -19,7 +19,6 @@ import {
 } from "../lib";
 import {
   FinanceBookEntry,
-  bookActionLabels,
   type BookAction,
 } from "./finance-book-entry";
 
@@ -89,48 +88,6 @@ function LedgerTable({
     <p className="text-sm text-slate-600">{empty}</p>
   );
 }
-function reference(event: FinanceBookEvent, books: FinanceBooksDto) {
-  const e = event.input;
-  const account = (id: string) =>
-    books.accounts.find((a) => a.id === id)?.name ?? id;
-  switch (e.kind) {
-    case "account_open":
-      return (
-        e.account.name + " · " + formatMoney(e.account.openingBalanceMinor)
-      );
-    case "transfer":
-      return (
-        account(e.fromAccountId) +
-        " → " +
-        account(e.toAccountId) +
-        " · " +
-        formatMoney(e.amountMinor)
-      );
-    case "obligation":
-      return (
-        e.obligation.supplierName +
-        " · " +
-        formatMoney(e.obligation.amountMinor)
-      );
-    case "obligation_payment":
-      return account(e.accountId) + " · " + formatMoney(e.amountMinor);
-    case "settlement_expected":
-      return (
-        account(e.settlement.accountId) +
-        " · " +
-        formatMoney(e.settlement.expectedNetMinor)
-      );
-    case "settlement_credit":
-      return account(e.accountId) + " · " + formatMoney(e.actualNetMinor);
-    case "month_close":
-      return e.month;
-    case "adjustment":
-      return formatMoney(e.amountMinor);
-    default:
-      return e.reason;
-  }
-}
-
 function exportClosure(
   closure: FinanceMonthlyClosureDto,
   books: FinanceBooksDto,
@@ -642,7 +599,7 @@ export function FinanceBooksPanel({
                   e.input.date,
                   bookActionLabels[e.input.kind],
                   <>
-                    {reference(e, books)}
+                    {financeMovementReference(e, books)}
                     <small className="block">{e.input.reason}</small>
                   </>,
                   e.actorName,

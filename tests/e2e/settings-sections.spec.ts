@@ -55,7 +55,8 @@ test("settings sections use HashRouter URLs, preserve drafts, and lazy-load prin
   await expect(page.locator("#settings-updates")).toBeVisible();
   await expect(page).toHaveURL(/#\/configuracion#settings-updates$/);
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "Resumen", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/#\/resumen$/);
+  await expect(page.getByRole("heading", { name: "Resumen del turno", exact: true })).toBeVisible();
   await page.goForward();
   await expect(page.getByRole("tab", { name: "Actualizaciones", exact: true })).toHaveAttribute("aria-selected", "true");
 

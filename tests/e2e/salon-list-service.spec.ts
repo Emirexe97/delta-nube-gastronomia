@@ -96,7 +96,9 @@ test('lista confirmados por antigüedad, persiste tras navegar y filtra sólo oc
   await page.getByRole('link', { name: 'Resumen', exact: true }).click();
   await page.getByRole('link', { name: 'Salón', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Lista de servicio', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('checkbox', { name: 'Sólo ocupadas', exact: true }).check();
+  const occupiedFilter = page.getByRole('button', { name: 'Ocupadas', exact: true });
+  await occupiedFilter.click();
+  await expect(occupiedFilter).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('Mesa 61', { exact: true })).toBeVisible();
   await expect(page.getByText('Mesa 62', { exact: true })).toBeVisible();
   expect((await orderSnapshot(oldest.id)).order.servicePendingSince).toBeTruthy();

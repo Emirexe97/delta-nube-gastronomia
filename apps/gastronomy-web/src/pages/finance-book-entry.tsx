@@ -1,3 +1,6 @@
+import { bookActionLabels } from "./finance-movement-reference";
+import { InventoryCountForm, MonthCloseForm } from "./finance-count-close-entry";
+import { AdjustmentForm, ReverseForm } from "./finance-adjustment-entry";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type {
   FinanceBooksDto,
@@ -5,11 +8,12 @@ import type {
   FinanceAccountKind,
   FinanceReportDto,
 } from "@gastronomy/contracts";
-import { Button, Field, Input, Modal, Select } from "@gastronomy/ui";
+import { Field, Input, Select } from "@gastronomy/ui";
+import { CashCategoryForm, LinkPurchaseForm, RecurringRateForm } from "./finance-expense-entry";
+import { FinanceReviewForm, TreasuryEntryForm } from "./finance-reviewed-entry";
 import {
   formatMoney,
   humanError,
-  localDateValue,
   moneyInputValue,
   parsePriceInput,
   parseStockInput,
@@ -20,22 +24,6 @@ export interface BookAction {
   kind: EntryKind;
   id?: string;
 }
-export const bookActionLabels: Record<EntryKind, string> = {
-  account_open: "Crear cuenta de fondos",
-  transfer: "Transferir entre cuentas",
-  obligation: "Vincular compra a proveedor",
-  obligation_payment: "Registrar pago a proveedor",
-  settlement_expected: "Crear lote de acreditación",
-  settlement_credit: "Registrar acreditación",
-  settlement_reconcile: "Conciliar acreditación",
-  inventory_count: "Registrar conteo físico",
-  month_close: "Cerrar mes",
-  adjustment: "Registrar ajuste",
-  reverse: "Revertir movimiento",
-  cash_category: "Clasificar gasto de caja",
-  recurring_rate: "Cambiar importe mensual",
-};
-
 const value = (form: FormData, name: string) =>
   String(form.get(name) ?? "").trim();
 function money(form: FormData, key: string) {
@@ -48,27 +36,6 @@ function quantity(form: FormData, field: string) {
   if (parsed == null)
     throw new Error("Ingresá una cantidad válida con hasta tres decimales.");
   return parsed / 1000;
-}
-function Amount({
-  label,
-  name,
-  initial,
-}: {
-  label: string;
-  name: string;
-  initial?: string;
-}) {
-  return (
-    <Field label={label}>
-      <Input
-        name={name}
-        required
-        inputMode="decimal"
-        placeholder="0,00"
-        defaultValue={initial}
-      />
-    </Field>
-  );
 }
 function Choice({
   label,
@@ -109,11 +76,10 @@ export function FinanceBookEntry({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [selectedPayments, setSelectedPayments] = useState<string[]>([]);
-  const [selectedProduct, setSelectedProduct] = useState(
-    books.sources.theoreticalInventory[0]?.itemId ?? "",
-  );
-  const [search, setSearch] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
+  const [transferFrom, setTransferFrom] = useState("");
+  const [transferTo, setTransferTo] = useState("");
+  const [transferAmount, setTransferAmount] = useState("");
   const inFlight = useRef(false);
   const accounts = books.accounts.filter((a) => a.active);
   const accountOptions = accounts.map((a) => (
@@ -122,6 +88,9 @@ export function FinanceBookEntry({
     </option>
   ));
   const obligation = books.obligations.find((o) => o.id === action.id);
+  const [paymentAmount, setPaymentAmount] = useState(() =>
+    obligation ? moneyInputValue(obligation.outstandingMinor) : "",
+  );
   const settlement = books.settlements.find((s) => s.id === action.id);
   const paymentIdsInUse = new Set(
     books.settlements.flatMap((s) => s.paymentIds),
@@ -136,9 +105,6 @@ export function FinanceBookEntry({
   const gross = selected.reduce((total, p) => total + p.amountMinor, 0);
   const purchases = books.sources.purchases.filter(
     (p) => p.status === "confirmed" && !p.alreadyLinked,
-  );
-  const product = books.sources.theoreticalInventory.find(
-    (p) => p.itemId === selectedProduct,
   );
   const [entityId] = useState(() => crypto.randomUUID());
 
@@ -234,7 +200,8 @@ export function FinanceBookEntry({
         };
       case "settlement_reconcile":
         return { ...common, kind: action.kind, settlementId: action.id! };
-      case "inventory_count":
+      case "inventory_count": {
+        const product = books.sources.theoreticalInventory.find(p => p.itemId === value(form, "product"));
         if (!product)
           throw new Error("Elegí un producto con control de stock.");
         return {
@@ -254,6 +221,7 @@ export function FinanceBookEntry({
             ],
           },
         };
+      }
       case "month_close":
         return { ...common, kind: action.kind, month: value(form, "month") };
       case "adjustment": {
@@ -328,335 +296,97 @@ export function FinanceBookEntry({
       setSaving(false);
     }
   }
-  return (
-    <Modal
-      open
-      title={bookActionLabels[action.kind]}
-      onClose={onClose}
-      closeDisabled={saving}
-      width="max-w-xl"
-    >
-      <form
-        className="grid gap-3"
-        onSubmit={submit}
-        onChange={() => setKey(crypto.randomUUID())}
-      >
-        <fieldset disabled={saving} className="grid gap-3">
-          {action.kind === "account_open" && (
-            <>
-              <Field label="Nombre de la cuenta">
-                <Input
-                  name="name"
-                  required
-                  maxLength={100}
-                  placeholder="Banco, billetera o caja mayor"
-                />
-              </Field>
-              <Choice label="Tipo de cuenta" name="kind" initial="bank">
-                <option value="bank">Banco</option>
-                <option value="wallet">Billetera</option>
-                <option value="cash">Caja mayor</option>
-              </Choice>
-              <Amount label="Saldo inicial" name="amount" initial="0" />
-            </>
-          )}
-          {action.kind === "transfer" && (
-            <>
-              <Choice label="Cuenta de origen" name="account">
-                {accountOptions}
-              </Choice>
-              <Choice label="Cuenta de destino" name="dest">
-                {accountOptions}
-              </Choice>
-              <Amount label="Importe a transferir" name="amount" />
-            </>
-          )}
-          {action.kind === "obligation" && (
-            <>
-              <Choice
-                label="Compra recibida"
-                name="purchase"
-                initial={action.id}
-              >
-                {purchases.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.supplierName} ·{" "}
-                    {p.documentNumber || p.occurredAt.slice(0, 10)} ·{" "}
-                    {formatMoney(p.totalMinor)}
-                  </option>
-                ))}
-              </Choice>
-              <Field label="Vencimiento del proveedor">
-                <Input
-                  name="due"
-                  type="date"
-                  required
-                  defaultValue={localDateValue()}
-                />
-              </Field>
-            </>
-          )}
-          {action.kind === "obligation_payment" && obligation && (
-            <>
-              <p>
-                {obligation.supplierName} · Saldo{" "}
-                {formatMoney(obligation.outstandingMinor)}
-              </p>
-              <Choice label="Cuenta de origen" name="account">
-                {accountOptions}
-              </Choice>
-              <Amount
-                label="Importe a pagar"
-                name="amount"
-                initial={moneyInputValue(obligation.outstandingMinor)}
-              />
-            </>
-          )}
-          {action.kind === "settlement_expected" && (
-            <>
-              <Choice label="Cuenta de acreditación" name="account">
-                {accountOptions}
-              </Choice>
-              <Field label="Buscar cobros digitales">
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Medio, pedido o fecha"
-                />
-              </Field>
-              <div className="max-h-44 space-y-1 overflow-auto rounded border p-2">
-                {available
-                  .filter((p) =>
-                    [p.method, p.orderNumber, p.occurredAt]
-                      .join(" ")
-                      .toLowerCase()
-                      .includes(search.toLowerCase()),
-                  )
-                  .map((p) => (
-                    <label
-                      key={p.id}
-                      className="flex items-center gap-2 text-sm"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedPayments.includes(p.id)}
-                        onChange={(e) =>
-                          setSelectedPayments((s) =>
-                            e.target.checked
-                              ? [...s, p.id]
-                              : s.filter((id) => id !== p.id),
-                          )
-                        }
-                      />
-                      {p.method} · Pedido #{p.orderNumber ?? p.orderId} ·{" "}
-                      {p.occurredAt.slice(0, 10)} · {formatMoney(p.amountMinor)}
-                    </label>
-                  ))}
-                {!available.length && (
-                  <p>Sin cobros digitales disponibles para armar un lote.</p>
-                )}
-              </div>
-              <p>
-                Bruto seleccionado <b>{formatMoney(gross)}</b>
-              </p>
-              <Amount
-                label="Comisiones del lote"
-                name="deductions"
-                initial="0"
-              />
-              <Amount
-                label="Retenciones recuperables"
-                name="withheld"
-                initial="0"
-              />
-            </>
-          )}
-          {action.kind === "settlement_credit" && settlement && (
-            <>
-              <p>
-                Neto esperado <b>{formatMoney(settlement.expectedNetMinor)}</b>
-              </p>
-              <Amount
-                label="Importe acreditado según extracto"
-                name="amount"
-                initial={moneyInputValue(settlement.expectedNetMinor)}
-              />
-            </>
-          )}
-          {action.kind === "settlement_reconcile" && settlement && (
-            <p>
-              Extracto {formatMoney(settlement.actualNetMinor ?? 0)} ·
-              Diferencia {formatMoney(settlement.differenceMinor ?? 0)}
-            </p>
-          )}
-          {action.kind === "inventory_count" && (
-            <>
-              <Field label="Producto contado">
-                <Select
-                  value={selectedProduct}
-                  onChange={(e) => setSelectedProduct(e.target.value)}
-                  required
-                >
-                  {books.sources.theoreticalInventory.map((p) => (
-                    <option key={p.itemId} value={p.itemId}>
-                      {p.name ?? p.itemId}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <p>
-                Stock teórico actual{" "}
-                <b>
-                  {product?.quantity ?? 0} {product?.unit}
-                </b>
-              </p>
-              <Amount label="Cantidad física contada" name="actual" />
-              <Amount
-                label="Merma identificada (unidades)"
-                name="waste"
-                initial="0"
-              />
-            </>
-          )}
-          {action.kind === "month_close" && (
-            <Field label="Mes contable">
-              <Input name="month" type="month" required defaultValue={month} />
-            </Field>
-          )}
-          {action.kind === "cash_category" && (
-            <>
-              <Choice name="movement" label="Egreso de caja">
-                {report.expenses
-                  .filter((e) => e.id.startsWith("cash-"))
-                  .map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.incurredOn} · {e.title} · {formatMoney(e.amountMinor)}{" "}
-                      · {e.category}
-                    </option>
-                  ))}
-              </Choice>
-              <Field label="Categoría del egreso">
-                <Input
-                  name="category"
-                  required
-                  list="finance-cash-categories"
-                  maxLength={100}
-                />
-                <datalist id="finance-cash-categories">
-                  {[...new Set(report.expenses.map((e) => e.category))]
-                    .filter((s) => s !== "Caja sin clasificar")
-                    .map((s) => (
-                      <option key={s}>{s}</option>
-                    ))}
-                </datalist>
-              </Field>
-            </>
-          )}
-          {action.kind === "recurring_rate" && (
-            <>
-              <Choice name="rule" label="Gasto recurrente">
-                {report.recurring
-                  .filter((r) => r.active)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.title} · {formatMoney(r.amountMinor)}
-                    </option>
-                  ))}
-              </Choice>
-              <Field label="Aplicar desde el mes">
-                <Input type="month" name="startMonth" required />
-              </Field>
-              <Amount label="Nuevo importe mensual" name="amount" />
-            </>
-          )}
-          {action.kind === "adjustment" && (
-            <>
-              <Choice label="Comprobante del ajuste" name="target">
-                {report.expenses
-                  .filter((e) => !e.cancelledAt && !e.id.startsWith("cash-"))
-                  .map((e) => (
-                    <option key={e.id} value={"expense-" + e.id}>
-                      Gasto · {e.title} · {e.incurredOn} ·{" "}
-                      {formatMoney(e.amountMinor)}
-                    </option>
-                  ))}
-                {books.sources.purchases.map((p) => (
-                  <option key={p.id} value={"purchase-" + p.id}>
-                    {p.supplierName} ·{" "}
-                    {p.documentNumber ?? p.occurredAt.slice(0, 10)}
-                  </option>
-                ))}
-                {books.sources.posPayments.map((p) => (
-                  <option key={p.id} value={"payment-" + p.id}>
-                    Pedido #{p.orderNumber} · {p.method} ·{" "}
-                    {formatMoney(p.amountMinor)} · {p.occurredAt.slice(0, 10)}
-                  </option>
-                ))}
-              </Choice>
-              <Choice label="Sentido del ajuste" name="sign" initial="plus">
-                <option value="plus">Aumento</option>
-                <option value="minus">Disminución</option>
-              </Choice>
-              <Amount label="Importe del ajuste" name="amount" />
-              <Field label="Cuenta afectada (opcional)">
-                <Select name="account">
-                  <option value="">Solo registrar ajuste</option>
-                  {accountOptions}
-                </Select>
-              </Field>
-            </>
-          )}
-          <Field
-            label={
-              action.kind === "settlement_expected"
-                ? "Fecha prevista de acreditación"
-                : action.kind === "inventory_count"
-                  ? "Fecha del conteo físico de hoy"
-                  : "Fecha del movimiento"
-            }
-          >
-            <Input
-              name="date"
-              type="date"
-              required
-              defaultValue={localDateValue()}
-              readOnly={action.kind === "inventory_count"}
-            />
-          </Field>
-          <Field label="Concepto o motivo">
-            <Input name="reason" required maxLength={250} />
-          </Field>
-          <Field label="PIN de autorización financiera">
-            <Input
-              name="pin"
-              type="password"
-              required
-              pattern="[0-9]{4,8}"
-              inputMode="numeric"
-              maxLength={8}
-              autoComplete="off"
-            />
-          </Field>
-        </fieldset>
-        {error && (
-          <p role="alert" className="text-sm text-rose-700">
-            {error}
+  const formProps = {
+    title: bookActionLabels[action.kind], onClose, saving, error,
+    onSubmit: submit, onChange: () => setKey(crypto.randomUUID()),
+  };
+  if (action.kind === "account_open") {
+    return <TreasuryEntryForm {...formProps} kind={action.kind} />;
+  }
+  if (action.kind === "settlement_expected") {
+    return <TreasuryEntryForm {...formProps} kind={action.kind}
+      accounts={accounts} accountOptions={accountOptions} available={available} selected={selected} gross={gross}
+      togglePayment={(id, checked) => setSelectedPayments(previous =>
+        checked ? [...previous, id] : previous.filter(item => item !== id)
+      )} />;
+  }
+  if (action.kind === "settlement_credit") {
+    return <TreasuryEntryForm {...formProps} kind={action.kind} settlement={settlement}
+      accountName={books.accounts.find(a => a.id === settlement?.accountId)?.name} />;
+  }
+  if (action.kind === "obligation") {
+    return <LinkPurchaseForm {...formProps} purchases={purchases} initialId={action.id} />;
+  }
+  if (action.kind === "cash_category") {
+    return <CashCategoryForm {...formProps} expenses={report.expenses} />;
+  }
+  if (action.kind === "recurring_rate") {
+    return <RecurringRateForm {...formProps} recurring={report.recurring} />;
+  }
+  const modern = action.kind === "transfer" || action.kind === "obligation_payment" || action.kind === "settlement_reconcile";
+  if (modern) {
+    const fromAccount = accounts.find((a) => a.id === transferFrom);
+    const toAccount = accounts.find((a) => a.id === transferTo);
+    const paymentMinor = parsePriceInput(paymentAmount);
+    const transferMinor = parsePriceInput(transferAmount);
+    const safeOutstanding = obligation?.outstandingMinor;
+    const remaining = paymentMinor != null && paymentMinor > 0 && safeOutstanding != null && paymentMinor <= safeOutstanding
+      ? safeOutstanding - paymentMinor
+      : undefined;
+    const settlementExtract = settlement?.actualNetMinor;
+    const settlementDifference = settlement?.differenceMinor;
+    const facts = action.kind === "transfer"
+      ? [
+          { label: "Origen", value: fromAccount?.name || "Sin seleccionar" },
+          { label: "Destino", value: toAccount?.name || "Sin seleccionar" },
+          { label: "Importe", value: transferMinor != null ? formatMoney(transferMinor) : "Sin importe" },
+        ]
+      : action.kind === "obligation_payment"
+        ? [
+            { label: "Saldo actual", value: safeOutstanding != null ? formatMoney(safeOutstanding) : "No disponible" },
+            { label: "Importe a pagar", value: paymentMinor != null ? formatMoney(paymentMinor) : "Sin importe" },
+            { label: "Saldo si se confirma", value: remaining != null ? formatMoney(remaining) : "No disponible" },
+          ]
+        : [
+            { label: "Extracto", value: settlementExtract != null ? formatMoney(settlementExtract) : "Sin extracto" },
+            { label: "Diferencia", value: settlementDifference != null ? formatMoney(settlementDifference) : "No disponible" },
+          ];
+    return (
+      <FinanceReviewForm {...formProps}
+        badge={action.kind === "transfer" ? "Transferencia" : action.kind === "obligation_payment" ? "Pago a proveedor" : "Conciliación"}
+        crumb={action.kind === "transfer" ? "Origen y destino" : action.kind === "obligation_payment" ? "Deuda y cuenta de origen" : "Extracto y diferencia"}
+        id={action.kind === "transfer" ? "fin-transferir" : action.kind === "obligation_payment" ? "fin-pago-proveedor" : "fin-acreditar-lote"}
+        facts={facts}>
+        {action.kind === "transfer" ? (
+          <>
+            <Field label="Cuenta de origen"><Select name="account" required value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)}><option value="">Elegir…</option>{accountOptions}</Select></Field>
+            <Field label="Cuenta de destino"><Select name="dest" required value={transferTo} onChange={(e) => setTransferTo(e.target.value)}><option value="">Elegir…</option>{accountOptions}</Select></Field>
+            <Field label="Importe a transferir"><Input name="amount" required inputMode="decimal" placeholder="0,00" value={transferAmount} onChange={(e) => setTransferAmount(e.target.value)} /></Field>
+          </>
+        ) : action.kind === "obligation_payment" && obligation ? (
+          <>
+            <p className="or-span">{obligation.supplierName} · Saldo {formatMoney(obligation.outstandingMinor)}</p>
+            <Choice label="Cuenta de origen" name="account">{accountOptions}</Choice>
+            <Field label="Importe a pagar"><Input name="amount" required inputMode="decimal" placeholder="0,00" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} /></Field>
+          </>
+        ) : action.kind === "obligation_payment" ? (
+          <p>La deuda seleccionada ya no está disponible.</p>
+        ) : (
+          <p className="or-span">
+            Extracto {settlementExtract != null ? formatMoney(settlementExtract) : "Sin dato"} · Diferencia {settlementDifference != null ? formatMoney(settlementDifference) : "Sin dato"}
           </p>
         )}
-        <div className="flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={saving}
-            onClick={onClose}
-          >
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={saving}>
-            {saving ? "Guardando…" : "Confirmar registro"}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
+      </FinanceReviewForm>
+    );
+  }
+  switch (action.kind) {
+    case "inventory_count":
+      return <InventoryCountForm {...formProps} inventory={books.sources.theoreticalInventory} />;
+    case "month_close":
+      return <MonthCloseForm {...formProps} initialMonth={month} closures={books.monthlyClosures} report={report} />;
+    case "adjustment":
+      return <AdjustmentForm {...formProps} books={books} report={report} />;
+    case "reverse":
+      return <ReverseForm {...formProps} books={books} eventId={action.id} />;
+  }
 }

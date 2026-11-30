@@ -111,7 +111,8 @@ async function openFinance(date: string) {
 }
 const expenseArticle = (title: string) =>
   page
-    .locator("article")
+    .getByRole("region", {name: "Registro y gastos del período", exact: true})
+    .getByRole("article")
     .filter({ has: page.getByText(title, { exact: true }) });
 
 test.beforeEach(async () => launch("case"));
@@ -171,7 +172,7 @@ test("permite corregir gasto manual impago con motivo, prefill, auditoría y led
     .getByRole("button", { name: "Guardar corrección", exact: true })
     .click();
   await expect(
-    page.getByText("US18A corregido", { exact: true }),
+    expenseArticle("US18A corregido"),
   ).toBeVisible();
   const result = await page.evaluate(
     async ({ date, id, sessionId }) => ({

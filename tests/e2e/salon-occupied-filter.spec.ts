@@ -22,18 +22,18 @@ async function capture(name: string) {
 async function occupy(n:number){await page.evaluate(async n=>{const t=await window.gastronomy.ensureTable({number:n});await window.gastronomy.createOrder({type:'DINE_IN',tableId:t.id,waiterUserId:'user-admin'});},n);}
 test('filtra ambas vistas, conserva plano en edición y no cambia datos',async()=>{
  await occupy(1);await page.reload();await page.getByRole('link',{name:'Salón',exact:true}).click();const before=await records();
- const filter=page.getByRole('checkbox',{name:'Sólo ocupadas',exact:true});await expect(filter).not.toBeChecked();
- await expect(page.getByRole('button',{name:'Abrir mesa 2',exact:true})).toBeVisible();await filter.check();
+ const all=page.getByRole('button',{name:'Todas',exact:true});const occupied=page.getByRole('button',{name:'Ocupadas',exact:true});const free=page.getByRole('button',{name:'Libres',exact:true});await expect(all).toHaveAttribute('aria-pressed','true');await expect(occupied).toHaveAttribute('aria-pressed','false');await expect(free).toHaveAttribute('aria-pressed','false');
+ await expect(page.getByRole('button',{name:'Abrir mesa 2',exact:true})).toBeVisible();await occupied.click();await expect(occupied).toHaveAttribute('aria-pressed','true');
  await expect(page.getByRole('button',{name:'Abrir pedido de mesa 1',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Abrir mesa 2',exact:true})).toHaveCount(0);
  await capture('occupied-classic');
- await page.getByRole('tab',{name:'Plano por sectores',exact:true}).click();await expect(filter).toBeChecked();
+ await page.getByRole('tab',{name:'Plano por sectores',exact:true}).click();await expect(occupied).toHaveAttribute('aria-pressed','true');
  await expect(page.getByRole('button',{name:'Abrir pedido de mesa 1',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Abrir mesa 2',exact:true})).toHaveCount(0);
  await capture('occupied-plan');
  await page.getByRole('button',{name:'Editar plano',exact:true}).click();await expect(page.getByRole('button',{name:'Editar mesa 2',exact:true})).toBeVisible();
  expect(await records()).toEqual(before);
 });
 test('muestra vacío y la carga rápida sigue creando una mesa ocupada con filtro activo',async()=>{
- await page.getByRole('link',{name:'Salón',exact:true}).click();await page.getByRole('checkbox',{name:'Sólo ocupadas',exact:true}).check();
+ await page.getByRole('link',{name:'Salón',exact:true}).click();await page.getByRole('button',{name:'Ocupadas',exact:true}).click();
  await expect(page.getByText('No hay mesas ocupadas.',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'Plano por sectores',exact:true}).click();await expect(page.getByText('No hay mesas ocupadas en este sector.',{exact:true})).toBeVisible();await page.getByRole('tab',{name:'Vista clásica',exact:true}).click();
  const input=page.getByLabel('Número de mesa');await input.fill('41');await input.press('Enter');

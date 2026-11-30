@@ -1,0 +1,217 @@
+.fin-agenda {
+  min-width: 0;
+  padding: 14px 17px;
+  border: 1px solid #d4dee3;
+  border-radius: 10px;
+  background: #fff;
+  color: #233541;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.fin-agenda-kicker {
+  color: #97411d;
+  font-size: 10px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.fin-agenda-head,
+.fin-agenda-action button,
+.fin-agenda-more,
+.fin-agenda-submit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fin-agenda-head {
+  justify-content: space-between;
+}
+.fin-agenda-head h2 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.25;
+}
+.fin-agenda-head > svg {
+  padding: 4px;
+  background: #f6f8f9;
+  color: #526976;
+  border: 1px solid #dbe4e8;
+  border-radius: 7px;
+}
+.fin-agenda-note,
+.fin-agenda-empty,
+.fin-agenda-row p {
+  color: #506572;
+  font-size: 12px;
+}
+.fin-agenda-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 9px 0;
+}
+.fin-agenda-filters > *,
+.fin-agenda-pay :is(select, input:not([type="checkbox"])) {
+  min-width: 0;
+  border: 1px solid #cbd7dd;
+  border-radius: 5px;
+  background: #fff;
+  color: #3d5563;
+}
+.fin-agenda-filters label {
+  display: flex;
+  flex: 1 1 108px;
+  gap: 5px;
+  align-items: center;
+  padding-inline: 7px;
+}
+.fin-agenda-filters label input {
+  min-width: 0;
+  width: 100%;
+  background: transparent;
+}
+.fin-agenda-filters select {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  padding-inline: 4px;
+}
+.fin-agenda-filters input,
+.fin-agenda-filters select {
+  min-height: 29px;
+  font-size: 12px;
+}
+.fin-agenda-filters label:focus-within,
+.fin-agenda :is(button, select, input):focus-visible {
+  outline: 2px solid #a4431d;
+  outline-offset: 2px;
+}
+.fin-agenda-filters label input:focus-visible {
+  outline: none;
+}
+.fin-agenda-list {
+  max-height: min(44vh, 28rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.fin-agenda-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 1px 4px;
+  border-top: 1px solid #e3eaed;
+}
+.fin-agenda-row + .fin-agenda-row {
+  margin-top: 7px;
+}
+.fin-agenda-row h3 {
+  margin: 1px 0;
+  font-size: 15px;
+  font-weight: 670;
+  overflow-wrap: anywhere;
+}
+.fin-agenda-badge {
+  display: inline-block;
+  border: 1px solid #d9e3e8;
+  border-radius: 20px;
+  background: #f2f5f6;
+  padding: 1px 7px;
+  color: #435c69;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.fin-agenda-badge[data-state="Vence hoy"] {
+  background: #fcf2de;
+  border-color: #efd6a7;
+  color: #744810;
+}
+.fin-agenda-badge[data-state="Vencido"] {
+  background: #fcf0ec;
+  border-color: #e9c9bc;
+  color: #8b3921;
+}
+.fin-agenda-badge[data-state="Pagado"] {
+  background: #eaf3ed;
+  border-color: #c4d9cb;
+  color: #2f6341;
+}
+.fin-agenda-action {
+  display: grid;
+  gap: 5px;
+  justify-items: end;
+}
+.fin-agenda-action strong {
+  font-size: 18px;
+  font-weight: 720;
+}
+.fin-agenda button {
+  cursor: pointer;
+}
+.fin-agenda button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.fin-agenda-action button,
+.fin-agenda-pay button,
+.fin-agenda-more button {
+  color: #883a1a;
+  border: 1px solid #dfbfac;
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: #fffbf7;
+  font-size: 12px;
+  font-weight: 650;
+}
+.fin-agenda-pay {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+  margin: 1px 3px 3px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #f6f8f9;
+}
+.fin-agenda-pay label {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: #425967;
+  font-weight: 600;
+}
+.fin-agenda-pay :is(select, input:not([type="checkbox"])) {
+  width: 100%;
+  height: 32px;
+  padding: 3px 6px;
+}
+.fin-agenda-pay label.fin-agenda-cash {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fin-agenda-submit {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.fin-agenda-submit button[type="submit"] {
+  background: #a4431d;
+  color: white;
+}
+.fin-agenda-empty {
+  padding-block: 8px;
+}
+.fin-agenda-more {
+  justify-content: space-between;
+  margin-top: 6px;
+}
+@media (max-width: 620px) {
+  .fin-agenda {
+    padding: 13px;
+  }
+  .fin-agenda-pay {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -74,14 +74,19 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   );
   expect(persistedMariana[0]?.addresses[0]?.address).toBe("Mitre 200");
 
-  await page.getByRole("button", { name: "Ver ficha" }).first().click();
-  const profile = page.getByRole("dialog", { name: /Ficha ·/ });
+  await page
+    .getByRole("button", { name: "Ver ficha de Mariana Selección QA" })
+    .click();
+  const profile = page.getByRole("dialog", { name: "Ficha · Mariana Selección QA" });
   await expect(
-    profile.getByRole("heading", { name: "Historial completo" }),
+    profile.getByRole("heading", { name: "Historial de pedidos" }),
   ).toBeVisible();
   await expect(profile.getByText("Ticket promedio")).toBeVisible();
   await expect(
     profile.getByRole("heading", { name: "Productos habituales" }),
+  ).toBeVisible();
+  await expect(
+    profile.getByRole("heading", { name: "Direcciones de entrega" }),
   ).toBeVisible();
   await expect(
     profile.getByText("Todavía no hay pedidos vinculados a esta ficha."),
@@ -120,7 +125,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   });
   await expect(
     discardDialog.getByText(
-      "Si salís ahora se perderán los cambios de este formulario.",
+      "Si descartás, se pierde esta edición.",
     ),
   ).toBeVisible();
   await discardDialog
@@ -187,7 +192,9 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   await page
     .getByRole("button", { name: "Ver ficha de Mariana Selección QA" })
     .click();
-  const advancedProfile = page.getByRole("dialog", { name: /Ficha ·/ });
+  const advancedProfile = page.getByRole("dialog", {
+    name: "Ficha · Mariana Selección QA",
+  });
   await advancedProfile.getByRole("button", { name: "Nuevo pedido" }).click();
   const prefilledOrder = page.getByRole("dialog", { name: "Nuevo Envío" });
   await expect(

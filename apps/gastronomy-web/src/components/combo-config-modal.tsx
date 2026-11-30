@@ -9,7 +9,9 @@ import type {
   PriceBooksDto,
 } from "@gastronomy/contracts";
 import { assertComboDefinition, calculateBookPrice } from "@gastronomy/domain";
-import { Button, Field, Input, Modal, Select } from "@gastronomy/ui";
+import { Button, Field, Input, Select } from "@gastronomy/ui";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 import { useApiMutation } from "../api";
 import { formatMoney, humanError, normalizeSearch, parsePriceInput } from "../lib";
 
@@ -457,7 +459,7 @@ export function ComboConfigModal({
     (!name.trim() || !categoryId || Boolean(creationPriceError));
 
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={() => {
         if (!mutation.isPending) onClose();
@@ -465,9 +467,47 @@ export function ComboConfigModal({
       closeDisabled={mutation.isPending}
       title={product ? `Editar opciones · ${product.name}` : "Nuevo combo"}
       description="El combo tiene precio propio; los componentes no suman su precio de venta."
-      width="max-w-3xl"
+      area="Productos"
+      crumb="Catálogo / Combos"
+      headingText={product ? "Editar combo" : "Nuevo combo"}
+      headingBadge={product ? "Edición" : "Alta"}
+      width={1020}
     >
-      <div className="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
+      <OperationReview
+        id={product ? "combo-editar" : "combo-nuevo"}
+        facts={[
+          { label: "Combo", value: product?.name ?? name.trim() },
+          { label: "Opciones configuradas", value: slots.length },
+        ]}
+        authorization={<>
+          <Field label="Motivo">
+          <Input
+            disabled={mutation.isPending}
+            aria-label="Motivo"
+            value={reason}
+            onChange={(event) => {
+              setReason(event.target.value);
+              setError(null);
+            }}
+            maxLength={200}
+          />
+        </Field>
+        <Field label="PIN de autorización">
+          <Input
+            disabled={mutation.isPending}
+            aria-label="PIN de autorización"
+            type="password"
+            inputMode="numeric"
+            value={pin}
+            onChange={(event) => {
+              setPin(event.target.value.replace(/\D/g, ""));
+              setError(null);
+            }}
+            maxLength={8}
+          />
+        </Field>
+        </>}
+      >
         {!product && (
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Nombre del combo">
@@ -571,32 +611,6 @@ export function ComboConfigModal({
             ＋ Agregar opción
           </Button>
         )}
-        <Field label="Motivo">
-          <Input
-            disabled={mutation.isPending}
-            aria-label="Motivo"
-            value={reason}
-            onChange={(event) => {
-              setReason(event.target.value);
-              setError(null);
-            }}
-            maxLength={200}
-          />
-        </Field>
-        <Field label="PIN de autorización">
-          <Input
-            disabled={mutation.isPending}
-            aria-label="PIN de autorización"
-            type="password"
-            inputMode="numeric"
-            value={pin}
-            onChange={(event) => {
-              setPin(event.target.value.replace(/\D/g, ""));
-              setError(null);
-            }}
-            maxLength={8}
-          />
-        </Field>
         {error && (
           <p
             role="alert"
@@ -605,8 +619,8 @@ export function ComboConfigModal({
             {error}
           </p>
         )}
-      </div>
-      <div className="mt-4 flex justify-between gap-2">
+      </OperationReview>
+      <OperationFooter>
         {product?.comboDefinition && (
           <Button
             variant="secondary"
@@ -616,7 +630,7 @@ export function ComboConfigModal({
             {mutation.isPending ? "Guardando…" : "Quitar configuración"}
           </Button>
         )}
-        <div className="ml-auto flex gap-2">
+
           <Button
             variant="secondary"
             disabled={mutation.isPending}
@@ -639,8 +653,7 @@ export function ComboConfigModal({
                 ? "Guardar combo"
                 : "Crear combo"}
           </Button>
-        </div>
-      </div>
-    </Modal>
+      </OperationFooter>
+    </OperationDialog>
   );
 }

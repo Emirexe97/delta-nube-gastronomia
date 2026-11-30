@@ -5,7 +5,9 @@ import type {
   SaveIngredientInput,
 } from "@gastronomy/contracts";
 import { calculateIngredientRecipeCost } from "@gastronomy/domain";
-import { Button, Card, Field, Input, Modal, Select } from "@gastronomy/ui";
+import { Button, Card, Field, Input, Select } from "@gastronomy/ui";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 import { MagnifyingGlass, PencilSimple } from "@phosphor-icons/react";
 import { useApiMutation } from "../api";
 import {
@@ -227,7 +229,7 @@ export function IngredientsPanel({
           </div>
         )}
       </Card>
-      <Modal
+      <OperationDialog
         open={open}
         onClose={() => {
           if (!mutation.isPending) close();
@@ -237,10 +239,14 @@ export function IngredientsPanel({
           editing ? `Editar ingrediente · ${editing.name}` : "Nuevo ingrediente"
         }
         description="Por ejemplo: papa, bolsa de 16 kg, con el costo total de esa bolsa."
-        width="max-w-2xl"
+        area="Productos"
+        crumb="Catálogo / Ingredientes"
+        headingText={editing ? "Editar ingrediente" : "Nuevo ingrediente"}
+        headingBadge={editing ? "Edición" : "Alta"}
+        width={880}
       >
         <form
-          className="grid gap-3 sm:grid-cols-2"
+          className="grid gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             if (
@@ -260,6 +266,10 @@ export function IngredientsPanel({
             });
           }}
         >
+          <OperationReview id={editing ? "ingrediente-editar" : "ingrediente-nuevo"} facts={[
+            { label: "Ingrediente", value: name.trim() }, { label: "Unidad", value: unitLabel },
+          ]}>
+            <div className="or-form-grid">
           <Field label="Ingrediente">
             <Input
               aria-label="Nombre del ingrediente"
@@ -342,7 +352,9 @@ export function IngredientsPanel({
             Al cambiar el costo o el contenido se actualizan las recetas para
             ventas futuras.
           </p>
-          <div className="flex justify-end gap-2 sm:col-span-2">
+            </div>
+          </OperationReview>
+          <OperationFooter>
             <Button
               type="button"
               variant="secondary"
@@ -354,9 +366,9 @@ export function IngredientsPanel({
             <Button type="submit" disabled={!valid || mutation.isPending}>
               {mutation.isPending ? "Guardando…" : "Guardar ingrediente"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
     </>
   );
 }

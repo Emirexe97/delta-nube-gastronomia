@@ -88,6 +88,7 @@ import {
 
 export const DEMO_STORAGE_KEY = "delta-nube-gastronomia.demo.v5";
 const DEMO_PIN = "1234";
+const SUMMARY_ONLY_SEED_SESSION = "cash-demo-old";
 
 const SENSITIVE_DEMO_AUDIT_ACTIONS = new Set([
   "CAJA_ABIERTA",
@@ -156,6 +157,7 @@ interface DemoState {
   data: BootstrapDto;
   printSnapshots?: Record<string, { ticket: OrderDto; kitchenQuantities: Record<string, number> }>;
   historicalSessions: CashSessionDto[];
+  summaryOnlyCashSessionIds: string[];
   orderEvents?: import("./shift-audit").DemoOrderEvent[];
   settlementAtClose?: Record<string,Record<string,string>>;
   orderCloseSnapshots?: Record<string, Record<string, OrderDto>>;
@@ -266,6 +268,8 @@ const normalizeCustomerSearch = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es-AR");
 const uid = (prefix: string, state: DemoState) =>
   `${prefix}-demo-${++state.sequence}`;
+// Payments and movements share the persisted uid sequence. Seed records predate it.
+const demoEventSequence = (id: string) => Number(/-demo-(\d+)$/.exec(id)?.[1] ?? 0);
 const legacySeedStock = new Map<string, number>([
   ["prod-muzza", 35],
   ["prod-napo", 24],
@@ -483,9 +487,10 @@ function seedState(): DemoState {
     data: bootstrap,
     priceBooks: [{ id: "book-base", name: "Principal", adjustmentBps: 0, isBase: true }, { id: "book-off-premise", name: "Fuera de salón", adjustmentBps: 0, isBase: false }],
     priceBookAssignments: { SALON: "book-base", TAKEAWAY: "book-off-premise", DELIVERY: "book-off-premise" },
+    summaryOnlyCashSessionIds: [SUMMARY_ONLY_SEED_SESSION],
     historicalSessions: [
       {
-        id: "cash-demo-old",
+        id: SUMMARY_ONLY_SEED_SESSION,
         number: 1,
         businessDate: oldBusinessDate,
         openedAt: `${oldBusinessDate}T12:00:00.000Z`,
@@ -592,6 +597,8 @@ function loadState(storage: DemoStorage): DemoState {
       parsed.version = 6;
     }
     parsed.historicalSessions ??= [];
+    // Older demo profiles contain the same summary-only sample, without this metadata.
+    parsed.summaryOnlyCashSessionIds ??= [SUMMARY_ONLY_SEED_SESSION];
     parsed.orderCloseSnapshots ??= {};
     parsed.movements ??= [];
     parsed.purchases ??= [];
@@ -1166,11 +1173,8 @@ function audit(
   });
 }
 
-function retentionCutoff() {
-  const date = new Date();
-  date.setDate(1);
-  date.setMonth(date.getMonth() - 2);
-  return date.toISOString().slice(0, 10);
+function hasCashDetail(state: DemoState, sessionId: string) {
+  return !state.summaryOnlyCashSessionIds.includes(sessionId);
 }
 
 function sessionReport(
@@ -1181,7 +1185,7 @@ function sessionReport(
     (candidate) => candidate?.id === filters.cashSessionId,
   );
   if (!session) throw new Error("No se encontró la caja.");
-  const detailAvailable = true;
+  const detailAvailable = hasCashDetail(state, session.id);
   const base = state.data.orders.filter(
     (order) =>
       order.cashSessionPaidId === session.id &&
@@ -1210,7 +1214,7 @@ function sessionReport(
           (!filters.operationalStatus ||
             order.operationalStatus === filters.operationalStatus),
       )
-    : base;
+    : [];
   const totals = {
     salesMinor: detailAvailable
       ? orders.reduce((n, o) => n + o.paidMinor, 0)
@@ -1344,7 +1348,7 @@ function sessionReport(
   return outputReport({
     session,
     detailAvailable,
-    retentionCutoff: retentionCutoff(),
+    retentionCutoff: "",
     totals,
     byTable,
     byWaiter,
@@ -4551,6 +4555,9 @@ export function createDemoApi(
 
     async setCustomerActive(input) {
       requirePin(input.authorizerPin);
+      const reason = input.reason.trim();
+      if (reason.length < 4)
+        throw new Error("Explicá el motivo con al menos 4 caracteres.");
       const customer = state.customers.find(
         (candidate) => candidate.id === input.customerId,
       );
@@ -4589,7 +4596,7 @@ export function createDemoApi(
         "CUSTOMER",
         customer.id,
         input.active ? "CUSTOMER_REACTIVATED" : "CUSTOMER_ARCHIVED",
-        input.reason,
+        reason,
         "customers.manage",
       );
       save();
@@ -4598,6 +4605,8 @@ export function createDemoApi(
 
     async mergeCustomers(input) {
       requirePin(input.authorizerPin);
+      const reason = input.reason.trim();
+      if (reason.length < 4) throw new Error("Explicá el motivo de la fusión.");
       if (input.sourceCustomerId === input.targetCustomerId)
         throw new Error("Elegí dos fichas distintas para fusionar.");
       const source = state.customers.find(
@@ -4679,7 +4688,7 @@ export function createDemoApi(
         "CUSTOMER",
         source.id,
         "CUSTOMER_MERGED",
-        input.reason,
+        reason,
         "customers.manage",
       );
       audit(
@@ -4687,7 +4696,7 @@ export function createDemoApi(
         "CUSTOMER",
         target.id,
         "CUSTOMER_MERGE_RECEIVED",
-        input.reason,
+        reason,
         "customers.manage",
       );
       save();
@@ -5431,7 +5440,8 @@ export function createDemoApi(
                   : null,
                 reason: movement.reason,
               })),
-            ].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+            ].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) ||
+              demoEventSequence(a.id) - demoEventSequence(b.id));
           let returnedChange = 0;
           for (const event of events)
             if (event.kind === "CHANGE") returnedChange += event.amountMinor;
@@ -7195,7 +7205,7 @@ export function createDemoApi(
       return output(
         state.historicalSessions.map((session) => ({
           session,
-          detailAvailable: true,
+          detailAvailable: hasCashDetail(state, session.id),
         })),
       );
     },
@@ -7217,7 +7227,7 @@ export function createDemoApi(
         closedAt: session.closedAt,
         openedByName: session.openedByName,
         salesTotalMinor: session.salesTotalMinor ?? 0,
-        detailAvailable: true,
+        detailAvailable: hasCashDetail(state, session.id),
         status: session.status,
       }));
       return output({ items, page, pageSize, totalCount, hasNextPage: start + items.length < totalCount });

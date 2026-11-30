@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { BootstrapDto, CreateOrderInput, CustomerDto, OrderDto, OrderType, UpdateDraftOrderInput } from "@gastronomy/contracts";
 import { ShoppingBag } from "@phosphor-icons/react";
-import { Button, Field, Input, Modal, Select, Textarea, cn } from "@gastronomy/ui";
+import { Button, confirmPosAction, Field, Input, Select, Textarea, cn } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import { bootstrapKey, useApiMutation } from "../api";
 import { addTakeawayDraftToCache } from "../takeaway-draft-cache";
 import { useQueryClient } from "@tanstack/react-query";
@@ -382,13 +383,19 @@ export function NewOrderModal({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [inline, open, editingOrder?.id]);
-  const cancel = () => {
+  const cancel = async () => {
     if (mutation.isPending || submitLock.current) return;
-    if (
-      hasChanges &&
-      !window.confirm("Hay cambios sin guardar. ¿Querés cerrar igualmente?")
-    )
-      return;
+    if (hasChanges) {
+      const confirmed = await confirmPosAction({
+        title: "Descartar cambios del pedido",
+        description: "Hay cambios sin guardar en los datos del pedido. Si cerrás, se perderán.",
+        confirmLabel: "Descartar cambios",
+        cancelLabel: "Seguir editando",
+        destructive: true,
+        context: "Pedidos · Datos",
+      });
+      if (!confirmed || mutation.isPending || submitLock.current) return;
+    }
     onClose();
   };
 
@@ -789,15 +796,18 @@ export function NewOrderModal({
     </section>
   ) : null;
   return (
-    <Modal
+    <OperationDialog
       open={open}
-      onClose={onClose}
+      onClose={cancel}
       closeDisabled={mutation.isPending}
-      confirmClose={hasChanges && !mutation.isPending}
+      confirmClose={false}
+      area="Pedidos"
+      crumb="Datos"
       title={editingOrder ? `Editar datos · ${typeLabels[selectedType]}` : `Nuevo ${typeLabels[selectedType]}`}
       description={editingOrder ? `Pedido #${editingOrder.number} · los productos cargados se conservan${editingOrder.printedAt ? " · reimprimí la comanda para reflejar los cambios" : ""}` : "Datos del cliente y de la entrega"}
+      width={760}
     >
       {form}
-    </Modal>
+    </OperationDialog>
   );
 }

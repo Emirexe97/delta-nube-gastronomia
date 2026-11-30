@@ -1,0 +1,502 @@
+/* Turn summary visual language; intentionally isolated from the application shell. */
+.shift-summary {
+  --ink: #223440;
+  --muted: #526876;
+  --line: #d5dde1;
+  --soft-line: #e3e9eb;
+  --accent: #993e17;
+  color: var(--ink);
+  min-width: 0;
+  margin-inline: auto;
+  max-width: 1500px;
+  font-size: 14px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.shift-summary *,
+.shift-summary *::before,
+.shift-summary *::after {
+  box-sizing: border-box;
+}
+.shift-summary h2,
+.shift-summary h3,
+.shift-summary p {
+  margin: 0;
+}
+.shift-summary h2,
+.shift-summary h3,
+.shift-summary strong,
+.shift-summary b {
+  color: #22323d;
+}
+.shift-summary svg {
+  vertical-align: middle;
+  flex: none;
+}
+.shift-summary .ey,
+.shift-summary .mini {
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.shift-summary .ey {
+  color: #9e3e16;
+  letter-spacing: 0.16em;
+}
+.shift-summary .head,
+.shift-summary .titles,
+.shift-summary .row,
+.shift-summary .key {
+  display: flex;
+  align-items: center;
+}
+.shift-summary .head,
+.shift-summary .titles {
+  justify-content: space-between;
+  gap: 14px;
+}
+.shift-summary .head {
+  margin: 5px 0 18px;
+}
+.shift-summary .head h2 {
+  font-size: clamp(28px, 3vw, 40px);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+}
+.shift-summary .head p {
+  color: #546977;
+  margin-top: 5px;
+}
+.shift-summary .headaside {
+  color: #495f6e;
+  text-align: right;
+  font-size: 13px;
+}
+.shift-summary .headaside svg {
+  display: inline-block;
+  margin-right: 3px;
+}
+.shift-summary .dashgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 342px);
+  gap: 15px;
+  min-width: 0;
+}
+.shift-summary .leftstack {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+.shift-summary .card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  overflow: hidden;
+  min-width: 0;
+}
+.shift-summary .pad {
+  padding: 17px 19px;
+}
+.shift-summary .titles h3 {
+  font-size: 23px;
+  font-weight: 680;
+  letter-spacing: -0.8px;
+  margin-top: 3px;
+}
+.shift-summary .gray {
+  font-size: 12px;
+  color: #576c7a;
+}
+.shift-summary .tag {
+  border-radius: 100px;
+  padding: 4px 9px;
+  color: #405968;
+  background: #f1f4f5;
+  border: 1px solid #d9e2e6;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.shift-summary .row {
+  padding: 16px 19px;
+  gap: 13px;
+  border-top: 1px solid var(--soft-line);
+  min-width: 0;
+}
+.shift-summary .row.late {
+  background: #fbefe4;
+  box-shadow: inset 3px 0 #b14a1e;
+}
+.shift-summary .ri {
+  height: 36px;
+  width: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: #425c6c;
+  border: 1px solid #dbe3e7;
+  border-radius: 8px;
+  background: #f4f7f8;
+}
+.shift-summary .late .ri {
+  background: #fff7f1;
+  color: #9d3f18;
+  border-color: #e7c8b3;
+}
+.shift-summary .grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.shift-summary .grow,
+.shift-summary .paytable td {
+  overflow-wrap: anywhere;
+}
+.shift-summary .amount,
+.shift-summary .balance {
+  white-space: nowrap;
+}
+.shift-summary .empty {
+  padding: 18px 19px;
+  border-top: 1px solid var(--soft-line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.shift-summary .empty p {
+  margin-top: 3px;
+}
+.shift-summary .status.closed {
+  color: #445867;
+  background: #edf1f3;
+  border-color: #c7d0d5;
+}
+.shift-summary .cashfoot:hover,
+.shift-summary .link:hover {
+  text-decoration: underline;
+}
+.shift-summary .keybar strong {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+}
+.shift-summary .grow b {
+  font-size: 16px;
+  letter-spacing: -0.3px;
+}
+.shift-summary .sub {
+  color: #526876;
+  font-size: 12px;
+  margin-top: 3px;
+}
+.shift-summary .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.shift-summary .badge::before {
+  content: "";
+  height: 6px;
+  width: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.shift-summary .badge.danger {
+  color: #82320f;
+  background: #f7dcc4;
+}
+.shift-summary .badge.good {
+  color: #20563d;
+  background: #e4f0e9;
+}
+.shift-summary .badge.neutral {
+  color: #3e596d;
+  background: #edf2f4;
+}
+.shift-summary .footlink {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #e2e8eb;
+  padding: 12px 19px;
+  font-size: 12px;
+  color: #566c7a;
+}
+.shift-summary .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.shift-summary .right {
+  text-align: right;
+}
+.shift-summary .balance {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+.shift-summary .keybar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 8px;
+  padding: 10px 16px;
+  gap: 12px 21px;
+}
+.shift-summary .key {
+  gap: 7px;
+  color: #425967;
+  font-size: 12px;
+}
+.shift-summary .keybar strong {
+  font-size: 12px;
+  margin-right: auto;
+}
+.shift-summary kbd {
+  display: grid;
+  place-items: center;
+  height: 23px;
+  min-width: 28px;
+  border: 1px solid #c9d4d9;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: #405966;
+  background: #f5f8f9;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+.shift-summary .rail {
+  display: flex;
+  flex-direction: column;
+}
+.shift-summary .railhead {
+  background: #f8eee6;
+  border-bottom: 1px solid #e9d6c6;
+  padding: 16px 18px;
+}
+.shift-summary .railhead h3 {
+  font-size: 23px;
+  font-weight: 680;
+  letter-spacing: -0.8px;
+  margin-top: 4px;
+}
+.shift-summary .status {
+  color: #20563d;
+  font-size: 12px;
+  border: 1px solid #bfd3c5;
+  background: #e6f1e9;
+  border-radius: 99px;
+  padding: 4px 8px;
+  font-weight: 650;
+}
+.shift-summary .metric {
+  padding: 13px 18px 12px;
+  border-bottom: 1px solid #e0e6e8;
+}
+.shift-summary .metric > span,
+.shift-summary .metric > p {
+  font-size: 13px;
+  font-weight: 620;
+  color: #425966;
+}
+.shift-summary .metric strong {
+  display: block;
+  font-size: 29px;
+  letter-spacing: -1.2px;
+  line-height: 1.2;
+  margin-top: 3px;
+}
+.shift-summary .metric.sml strong {
+  font-size: 25px;
+}
+.shift-summary .metric .sub {
+  margin-top: 2px;
+}
+.shift-summary .channels {
+  padding: 12px 18px 14px;
+}
+.shift-summary .mini {
+  font-size: 10px;
+  color: #5c707d;
+}
+.shift-summary .dist {
+  display: flex;
+  overflow: hidden;
+  height: 5px;
+  background: #f0f3f4;
+  border-radius: 2px;
+  margin: 9px 0 7px;
+}
+.shift-summary .chan {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: #506774;
+  margin-top: 6px;
+}
+.shift-summary .chan b {
+  font-size: 13px;
+}
+.shift-summary .bullet {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  margin-right: 7px;
+}
+.shift-summary .channels .explain {
+  font-size: 12px;
+  color: #566b79;
+  line-height: 1.4;
+  margin-top: 12px;
+}
+.shift-summary .cashfoot {
+  margin-top: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid #e2e8eb;
+  padding: 14px 18px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+.shift-summary .ledger {
+  margin-top: 15px;
+}
+.shift-summary .ledger .pad {
+  padding: 14px 18px;
+}
+.shift-summary .ledger .titles h3 {
+  font-size: 21px;
+}
+.shift-summary .table-list {
+  max-height: min(32vh, 300px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shift-summary .paytable {
+  width: 100%;
+  min-width: 650px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.shift-summary .paytable th {
+  background: #f3f6f7;
+  color: #506574;
+  border-block: 1px solid #dfe6e9;
+  font-size: 12px;
+  font-weight: 730;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+.shift-summary .paytable td {
+  padding: 12px;
+  color: #3a505e;
+  border-bottom: 1px solid #edf0f1;
+}
+.shift-summary .paytable th:first-child,
+.shift-summary .paytable td:first-child {
+  padding-left: 18px;
+}
+.shift-summary .paytable th:last-child,
+.shift-summary .paytable td:last-child {
+  padding-right: 18px;
+}
+.shift-summary .paytable .right {
+  text-align: right;
+}
+.shift-summary :where(a, button, [tabindex]):focus-visible {
+  outline: 3px solid #176a88;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.shift-summary .work-list {
+  max-height: min(48vh, 440px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (min-width: 1100px) {
+  .shift-summary { padding: 4px 7px 0; }
+}
+@media (max-width: 1050px) {
+  .shift-summary .dashgrid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 12px;
+  }
+  .shift-summary .row {
+    flex-wrap: wrap;
+  }
+  .shift-summary .badge {
+    margin-left: 49px;
+  }
+}
+@media (max-width: 760px) {
+  .shift-summary .dashgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shift-summary .head {
+    align-items: flex-start;
+  }
+  .shift-summary .headaside {
+    max-width: 40%;
+  }
+  .shift-summary .keybar strong {
+    flex-basis: 100%;
+  }
+  .shift-summary .footlink {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+@media (max-width: 480px) {
+  .shift-summary .head {
+    flex-direction: column;
+  }
+  .shift-summary .headaside {
+    max-width: none;
+    text-align: left;
+  }
+  .shift-summary .pad {
+    padding: 14px;
+  }
+  .shift-summary .row {
+    padding: 13px 14px;
+    gap: 9px;
+  }
+  .shift-summary .row .grow {
+    flex-basis: calc(100% - 50px);
+  }
+  .shift-summary .badge {
+    margin-left: 45px;
+  }
+  .shift-summary .titles h3,
+  .shift-summary .railhead h3 {
+    font-size: 20px;
+  }
+  .shift-summary .table-list {
+    max-height: 260px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shift-summary .table-list {
+    scroll-behavior: smooth;
+  }
+}

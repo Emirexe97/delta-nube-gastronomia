@@ -8,7 +8,9 @@ import type {
   ShiftAuditSection,
   ShiftOrderAuditDto,
 } from "@gastronomy/contracts";
-import { Button, Field, Input, Modal } from "@gastronomy/ui";
+import { Button, Field, Input } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 import {
   formatMoney,
   humanError,
@@ -39,9 +41,17 @@ export function ShiftAuditModal({
   onClose: () => void;
 }) {
   return (
-    <Modal open={open} onClose={onClose} title="Auditar turno">
+    <OperationDialog
+      area="Caja"
+      crumb="Cierre y trazabilidad"
+      open={open}
+      onClose={onClose}
+      title="Auditar turno"
+      headingBadge="Consulta"
+      width={990}
+    >
       {open && sessionId && <Audit key={sessionId} sessionId={sessionId} />}
-    </Modal>
+    </OperationDialog>
   );
 }
 function Audit({ sessionId }: { sessionId: string }) {
@@ -65,6 +75,10 @@ function Audit({ sessionId }: { sessionId: string }) {
   });
   const session = result.data?.session;
   return (
+    <OperationReview id="caja-auditar-turno" facts={session ? [
+      { label: "Turno", value: `Caja #${session.number}` },
+      { label: "Estado", value: session.status === "OPEN" ? "Abierta" : "Cerrada" },
+    ] : []}>
     <div className="space-y-4">
       {session && (
         <p className="text-sm font-bold">
@@ -181,6 +195,7 @@ function Audit({ sessionId }: { sessionId: string }) {
         </>
       )}
     </div>
+    </OperationReview>
   );
 }
 function Facts({ values }: { values: Array<[string, string]> }) {

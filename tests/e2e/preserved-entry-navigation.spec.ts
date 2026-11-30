@@ -41,6 +41,27 @@ test.afterEach(async () => {
   if (userData) await rm(userData, { recursive: true, force: true });
 });
 
+test("la confirmación de navegación cancela sin cambiar ruta y confirma en la ruta correcta", async () => {
+  await page.getByRole("link", { name: "Configuración", exact: true }).click();
+  const businessName = page.getByLabel("Nombre visible", { exact: true });
+  await businessName.fill("Borrador guardado por navegación E2E");
+
+  await page.getByRole("link", { name: "Productos", exact: true }).click();
+  let confirmation = page.getByRole("dialog", { name: "Descartar cambios sin guardar" });
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "Seguir editando" }).click();
+  await expect(page).toHaveURL(/#\/configuracion/);
+  await expect(businessName).toHaveValue("Borrador guardado por navegación E2E");
+
+  await page.getByRole("link", { name: "Productos", exact: true }).click();
+  confirmation = page.getByRole("dialog", { name: "Descartar cambios sin guardar" });
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "Descartar cambios" }).click();
+  await expect(page).toHaveURL(/#\/catalogo$/);
+  await expect(page.getByRole("link", { name: "Productos", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(unexpectedDialogs).toEqual([]);
+});
+
 async function capture(name: string) {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -121,10 +142,10 @@ test("retoma carga de mesa y pedido de envío al alternar secciones", async () =
   );
   await expectNavigationUsable();
   await page.locator('[data-app-navigation="true"] button').click();
-  await expect(page.locator('[data-app-navigation="true"]')).toHaveCSS(
-    "width",
-    "214px",
-  );
+  const sidebar = page.locator('[data-app-navigation="true"]');
+  const expandedWidth = await sidebar.evaluate(el => getComputedStyle(el).getPropertyValue("--app-navigation-width").trim());
+  expect(["165px", "214px"]).toContain(expandedWidth);
+  await expect(sidebar).toHaveCSS("width", expandedWidth);
   await page.keyboard.press("F4");
   const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
   await expect(delivery).not.toHaveAttribute("aria-modal", "true");

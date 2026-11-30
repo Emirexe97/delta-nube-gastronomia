@@ -1,0 +1,321 @@
+.cedit-dialog {
+  --cedit-ink: #223541;
+  --cedit-line: #cfdae0;
+  --cedit-rust: #98411f;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(640px, calc(100vw - 32px));
+  max-width: 790px;
+  max-height: 94vh;
+  overflow: hidden;
+  color: var(--cedit-ink);
+  background: #f3f7f8;
+  border: 1px solid #bdcdd4;
+  border-radius: 9px;
+  box-shadow: 0 16px 48px #17293c38;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.cedit-dialog.cedit-conflict {
+  width: min(790px, calc(100vw - 32px));
+}
+.cedit-dialog,
+.cedit-dialog * {
+  box-sizing: border-box;
+}
+.cedit-dialog > header {
+  flex: none;
+  padding: 16px 20px;
+  background: #fff;
+  border-bottom: 1px solid var(--cedit-line);
+}
+.cedit-dialog > header > div {
+  align-items: center;
+  gap: 13px;
+}
+.cedit-dialog > header > div > div {
+  flex: 1;
+  min-width: 0;
+}
+.cedit-identity {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+.cedit-mark {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  color: #416274;
+  background: #edf3f4;
+  border: 1px solid #cbdae0;
+  border-radius: 7px;
+}
+.cedit-mark svg {
+  width: 25px;
+  height: 25px;
+}
+.cedit-heading-copy {
+  min-width: 0;
+}
+.cedit-crumb {
+  margin: 0;
+  color: var(--cedit-rust);
+  font-size: 11px;
+  font-weight: 760;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.cedit-identity h2 {
+  min-width: 0;
+  margin: 3px 0 0;
+  color: #203541;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  font-weight: 745;
+  overflow-wrap: anywhere;
+}
+.cedit-dialog > header > div > button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: #476170;
+  background: #fff;
+  border: 1px solid #c6d4dc;
+  border-radius: 5px;
+}
+.cedit-dialog > div {
+  display: flex;
+  flex-direction: column;
+  scrollbar-gutter: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.cedit-content {
+  display: grid;
+  flex: 1 1 auto;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 15px 20px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.cedit-card {
+  min-width: 0;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #ccdae0;
+  border-radius: 7px;
+}
+.cedit-band {
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 13px;
+  color: #304855;
+  background: #f7efe5;
+  border-bottom: 1px solid #e5d5c4;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 680;
+}
+.cedit-person {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 11px 14px;
+}
+.cedit-person-copy {
+  min-width: 0;
+}
+.cedit-person strong {
+  display: block;
+  font-size: 19px;
+  line-height: 1.25;
+  letter-spacing: -0.022em;
+  overflow-wrap: anywhere;
+}
+.cedit-person p {
+  margin: 3px 0 0;
+  color: #526b79;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cedit-status {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 3px 7px;
+  color: #804622;
+  background: #f9f0e7;
+  border: 1px solid #e8cdb4;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.cedit-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-top: 1px solid #dce5e9;
+  background: #fbfcfd;
+}
+.cedit-rows:not(.is-conflict) .cedit-change {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cedit-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
+}
+.cedit-change + .cedit-change {
+  border-top: 1px solid #d6e1e6;
+}
+.cedit-version {
+  min-width: 0;
+  padding: 12px 14px 13px;
+}
+.cedit-saved {
+  background: #f7fafb;
+  border-left: 1px solid #d6e1e6;
+}
+.cedit-eyebrow {
+  display: block;
+  color: #526a78;
+  font-size: 11px;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  font-weight: 690;
+  overflow-wrap: anywhere;
+}
+.cedit-version p {
+  margin: 5px 0 0;
+  color: #203a49;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 610;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cedit-no-differences {
+  margin: 0;
+  padding: 13px 14px;
+  color: #526a78;
+  border-top: 1px solid #dce5e9;
+}
+.cedit-impact {
+  padding: 10px 13px;
+  color: #563e2e;
+  background: #fbf3e9;
+  border-left: 3px solid #bc845c;
+  border-radius: 0 4px 4px 0;
+  font-size: 13px;
+}
+.cedit-impact p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cedit-impact strong {
+  font-weight: 700;
+}
+.cedit-foot {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  background: #fff;
+  border-top: 1px solid #cfdce2;
+}
+.cedit-foot button {
+  min-height: 36px;
+  padding: 7px 12px;
+  color: #365365;
+  background: #fff;
+  border: 1px solid #bfd0d9;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 640;
+  white-space: normal;
+}
+.cedit-foot .cedit-primary {
+  color: #fff;
+  background: #954322;
+  border-color: #954322;
+}
+.cedit-foot .cedit-danger {
+  color: #8b3c34;
+  border-color: #dcbbb4;
+}
+.cedit-foot .cedit-left {
+  margin-right: auto;
+}
+.cedit-dialog :is(button):focus-visible,
+.cedit-dialog:focus-visible {
+  outline: 3px solid #2f708c99;
+  outline-offset: 2px;
+  border-color: #245e78;
+}
+@media (max-width: 570px) {
+  .cedit-dialog,
+  .cedit-dialog.cedit-conflict {
+    width: calc(100vw - 16px);
+    max-height: 96vh;
+  }
+  .cedit-dialog > header {
+    padding: 14px;
+  }
+  .cedit-identity {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 9px;
+  }
+  .cedit-mark {
+    width: 40px;
+    height: 40px;
+  }
+  .cedit-identity h2 {
+    font-size: 21px;
+  }
+  .cedit-dialog > header > div {
+    gap: 8px;
+  }
+  .cedit-dialog > header > div > button {
+    width: 34px;
+    height: 34px;
+  }
+  .cedit-content {
+    padding: 12px 14px;
+  }
+  .cedit-change {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cedit-saved {
+    border-top: 1px solid #d6e1e6;
+    border-left: 0;
+  }
+  .cedit-foot {
+    padding: 10px 14px;
+  }
+  .cedit-foot .cedit-left {
+    margin-right: 0;
+  }
+  .cedit-foot button {
+    flex: 1 1 auto;
+  }
+}

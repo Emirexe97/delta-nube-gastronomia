@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { OrderItemDto } from "@gastronomy/contracts";
-import { Button, Field, Input, Modal } from "@gastronomy/ui";
+import { Button, Field, Input } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import { moneyInputValue, parsePriceInput } from "../lib";
 
 export function OrderItemPriceModal({
@@ -27,12 +28,16 @@ export function OrderItemPriceModal({
     /^\d{4,8}$/.test(pin);
 
   return (
-    <Modal
+    <OperationDialog
       open
       onClose={onClose}
       closeDisabled={isPending}
+      area="Pedidos"
+      crumb="Precio"
       title="Editar precio"
-      description={`${item.quantity} × ${item.productNameSnapshot}`}
+      headingBadge={`${item.quantity} × ${item.productNameSnapshot}`}
+      description="Autorizá el cambio para actualizar el precio unitario de este pedido."
+      width={560}
     >
       <form
         className="grid gap-3"
@@ -87,6 +92,6 @@ export function OrderItemPriceModal({
           </Button>
         </div>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }

@@ -1,0 +1,236 @@
+.pay-workspace {
+  --pay-ink: #23343b;
+  --pay-muted: #647782;
+  --pay-line: #d7e1e4;
+  --pay-soft: #f5f8f8;
+  --pay-accent: #a44d25;
+  --pay-accent-dark: #76351d;
+  --pay-green: #347152;
+  color: var(--pay-ink);
+  max-width: 100%;
+  padding: 2px 1px 4px;
+}
+.pay-workspace form {
+  min-width: 0;
+}
+.pay-workspace fieldset {
+  display: grid;
+  gap: 0;
+}
+.pay-workspace :is(input, select, button):focus-visible {
+  outline: 2px solid #a44d25;
+  outline-offset: 2px;
+}
+.pay-hero {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 4px;
+  min-height: 124px;
+  padding: 20px 23px;
+  border: 1px solid #4a5d63;
+  border-radius: 9px;
+  color: white;
+  background: linear-gradient(120deg, #23363e 0%, #1d2c32 70%, #304b4f 100%);
+  background-color: #23363e;
+  box-shadow: 0 9px 22px rgba(34, 49, 56, 0.12);
+}
+.pay-hero::after {
+  content: "";
+  position: absolute;
+  width: 180px;
+  height: 180px;
+  right: -48px;
+  top: -73px;
+  border: 1px solid rgba(224, 169, 126, 0.35);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 16px rgba(224, 169, 126, 0.07),
+    0 0 0 32px rgba(224, 169, 126, 0.045);
+}
+.pay-hero > * {
+  position: relative;
+  z-index: 1;
+}
+.pay-hero .text-slate-400 {
+  color: #b6c6c8;
+  letter-spacing: 0.1em;
+}
+.pay-hero-amount {
+  margin: 0;
+  font-size: clamp(2.15rem, 5vw, 3.3rem);
+  line-height: 1;
+  font-weight: 760;
+  letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums;
+}
+.pay-hero .text-indigo-200 {
+  color: #dfc4af;
+}
+.pay-hero button {
+  position: relative;
+  z-index: 2;
+}
+.pay-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 16px;
+  padding: 13px;
+  border: 1px solid var(--pay-line);
+  border-radius: 8px;
+  background: #fbfcfc;
+}
+.pay-methods-title {
+  flex: 0 0 100%;
+  margin: 0 0 2px;
+  color: var(--pay-muted);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.pay-methods button {
+  min-height: 38px;
+  border-radius: 5px;
+  border-color: #c5d2d6;
+  color: #3a5059;
+  background: white;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+.pay-methods button:hover {
+  border-color: #a44d25;
+  transform: translateY(-1px);
+}
+.pay-methods button[aria-pressed="true"] {
+  border-color: var(--pay-accent);
+  color: #743619;
+  background: #fff2e9;
+  box-shadow: inset 0 -2px 0 var(--pay-accent);
+}
+.pay-input-card {
+  max-width: 560px;
+  margin-top: 12px;
+  padding: 15px;
+  border: 1px solid var(--pay-line);
+  border-radius: 8px;
+  background: white;
+}
+.pay-input-card label,
+.pay-workspace .pay-input-card label {
+  color: #536b75;
+  font-weight: 690;
+}
+.pay-input-card input {
+  height: 44px;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+.pay-expand {
+  margin-top: 11px;
+  color: var(--pay-accent-dark);
+  font-size: 12px;
+  font-weight: 720;
+  text-underline-offset: 3px;
+}
+.pay-mixed-title {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--pay-muted);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.pay-workspace > form > fieldset > .grid.gap-3.sm\:grid-cols-2 {
+  padding: 14px;
+  border: 1px solid var(--pay-line);
+  border-radius: 8px;
+  background: var(--pay-soft);
+}
+.pay-workspace .rounded-xl {
+  border-radius: 8px;
+}
+.pay-workspace .border-slate-200 {
+  border-color: var(--pay-line);
+}
+.pay-workspace .bg-indigo-50 {
+  background: #f4f3f8;
+  border-color: #d6d2e1;
+}
+.pay-workspace .bg-sky-50\/70 {
+  background: #eff5f5;
+  border-color: #c9dfe1;
+}
+.pay-workspace .bg-emerald-50\/80 {
+  background: #eff8f1;
+  border-color: #b9d9c1;
+}
+.pay-workspace .pay-allocation {
+  border: 1px solid var(--pay-line);
+  min-height: 48px;
+  background: #f3f6f6;
+  color: #3d5b64;
+  font-variant-numeric: tabular-nums;
+}
+.pay-workspace .pay-allocation.bg-emerald-50 {
+  background: #eff8f1;
+  color: var(--pay-green);
+  border-color: #b9d9c1;
+}
+.pay-workspace .pay-allocation.bg-blue-50 {
+  background: #eef4f8;
+  color: #365a72;
+  border-color: #c7dbe6;
+}
+.pay-workspace .pay-allocation.bg-amber-50 {
+  background: #fff7e8;
+  color: #83521f;
+  border-color: #e7d1a5;
+}
+.pay-workspace .pay-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin-inline: -1px;
+  padding: 12px 1px 2px;
+  border-top: 1px solid var(--pay-line);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff 11px);
+}
+.pay-actions button {
+  min-height: 40px;
+  border-radius: 5px;
+  font-weight: 720;
+}
+.pay-actions button[type="submit"] {
+  background: var(--pay-accent);
+  border-color: var(--pay-accent);
+}
+.pay-actions button[type="submit"]:hover:not(:disabled) {
+  background: #873b1f;
+}
+.pay-workspace [role="alert"] {
+  line-height: 1.45;
+}
+@media (max-width: 680px) {
+  .pay-workspace {
+    padding-inline: 0;
+  }
+  .pay-hero {
+    min-height: 108px;
+    padding: 17px;
+  }
+  .pay-methods {
+    margin-top: 11px;
+    padding: 10px;
+  }
+  .pay-methods button {
+    flex: 1 1 calc(50% - 7px);
+  }
+  .pay-actions {
+    margin-inline: 0;
+  }
+}

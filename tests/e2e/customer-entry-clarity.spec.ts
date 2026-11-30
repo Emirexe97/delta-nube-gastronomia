@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   test,
   expect,
@@ -348,8 +349,8 @@ test("cancelar alta inline y nuevo pedido no deja pedido ni cliente parcial", as
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Cliente no guardado");
   await dialog.getByLabel("Teléfono *", { exact: true }).fill("11 4567-8901");
-  page.once("dialog", (confirmation) => confirmation.accept());
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(dialog).toBeHidden();
   const after = await page.evaluate(() => window.gastronomy.bootstrap());
   expect(after.orders).toEqual(before.orders);

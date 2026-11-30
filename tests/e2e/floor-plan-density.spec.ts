@@ -90,7 +90,7 @@ async function createCrowdedSector(count = 60) {
 async function openFloorPlan() {
   // Fixtures use IPC directly; refresh the bootstrap query before rendering them.
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByRole("tab", { name: "Plano por sectores" }).click();
 }
 
@@ -294,7 +294,7 @@ test("compacta 60 mesas sin solapes ni pérdida de pedidos, figuras o geometría
     await expect(canvas).toBeVisible();
     if (width === 1100) {
       await page.reload();
-      await page.getByRole("link", { name: "Salón" }).click();
+      await page.getByRole("link", { name: "Salón", exact: true }).click();
       await page.getByRole("tab", { name: "Plano por sectores" }).click();
       await page
         .getByRole("tab", { name: `${fixture.sector.name} · 60` })

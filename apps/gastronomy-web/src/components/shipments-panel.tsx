@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { BootstrapDto, DeliveryShipmentDto } from "@gastronomy/contracts";
-import { Button, Card, Field, Input, Modal, Select } from "@gastronomy/ui";
+import { Button, Card, Field, Input, Select } from "@gastronomy/ui";
 import { useApiMutation } from "../api";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 import type { DeliveryHistoryScope } from "../delivery-history";
 import {
   formatMoney,
@@ -13,11 +15,13 @@ import {
 } from "../lib";
 
 export function ShipmentsPanel({
+  active,
   data,
   scope,
   date,
   driverFilter,
 }: {
+  active: boolean;
   data: BootstrapDto;
   scope: DeliveryHistoryScope;
   date: string;
@@ -48,6 +52,7 @@ export function ShipmentsPanel({
         page,
         pageSize: 12,
       }),
+    enabled: active,
     networkMode: "always",
   });
   const assign = useApiMutation(
@@ -73,7 +78,10 @@ export function ShipmentsPanel({
   return (
     <Card className="space-y-3 p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h3 className="text-sm font-bold">Pedidos con envío</h3>
+        <div>
+          <p className="rep-kicker">Distribución</p>
+          <h3 className="text-sm font-bold">Pedidos con envío</h3>
+        </div>
         <Field label="Buscar envío">
           <Input
             value={query}
@@ -199,79 +207,31 @@ export function ShipmentsPanel({
           </Button>
         </div>
       )}
-      <Modal
+      <OperationDialog
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
         title="Asignar envío"
+        description="Elegí el repartidor y registrá el pago acordado para este envío."
+        area="Repartidores"
+        crumb="Envíos / Asignar"
+        headingBadge="Asignación"
       >
         {editing && (
-          <form
-            className="space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (remuneration.trim() && parsed === null) return;
-              assign.mutate({
-                orderId: editing.orderId,
-                driverUserId: driver || null,
-                driverRemunerationMinor: parsed,
-              });
-            }}
-          >
-            <p>
-              Pedido #{editing.orderNumber} ·{" "}
-              {editing.customerName ?? "Sin cliente"}
-            </p>
-            <Field label="Repartidor">
-              <Select
-                value={driver}
-                onChange={(e) => setDriver(e.target.value)}
-              >
-                <option value="">Sin asignar</option>
-                {drivers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.fullName}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field
-              label="Pago acordado al repartidor ($)"
-              hint="Dejá el importe vacío para aplicar la tarifa configurada. Podés ingresar 0."
-            >
-              <Input
-                inputMode="decimal"
-                value={remuneration}
-                disabled={editing.paymentStatus !== "UNPAID"}
-                placeholder="Tarifa configurada"
-                onChange={(e) => setRemuneration(e.target.value)}
-              />
-            </Field>
-            {assign.isError && (
-              <p role="alert" className="text-sm text-rose-700">
-                {humanError(assign.error)}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setEditing(null)}
-              >
-                Cancelar
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  assign.isPending ||
-                  (Boolean(remuneration.trim()) && parsed === null)
-                }
-              >
-                Guardar
-              </Button>
-            </div>
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (remuneration.trim() && parsed === null) return; assign.mutate({ orderId: editing.orderId, driverUserId: driver || null, driverRemunerationMinor: parsed }); }}>
+            <OperationReview id="repartidores-asignar-envio" facts={[{ label: "Pedido", value: `#${editing.orderNumber}` }, { label: "Cliente", value: editing.customerName ?? "Sin cliente" }]}>
+              <Field label="Repartidor"><Select autoFocus value={driver} onChange={(e) => setDriver(e.target.value)}><option value="">Sin asignar</option>{drivers.map((u) => <option key={u.id} value={u.id}>{u.fullName}</option>)}</Select></Field>
+              <Field label="Pago acordado al repartidor ($)" hint="Dejá el importe vacío para aplicar la tarifa configurada. Podés ingresar 0.">
+                <Input inputMode="decimal" value={remuneration} disabled={editing.paymentStatus !== "UNPAID"} placeholder="Tarifa configurada" onChange={(e) => setRemuneration(e.target.value)} />
+              </Field>
+              {assign.isError && <p role="alert" className="text-sm text-rose-700">{humanError(assign.error)}</p>}
+            </OperationReview>
+            <OperationFooter>
+              <Button type="button" variant="secondary" onClick={() => setEditing(null)}>Cancelar</Button>
+              <Button type="submit" disabled={assign.isPending || (Boolean(remuneration.trim()) && parsed === null)}>{assign.isPending ? "Guardando…" : "Guardar"}</Button>
+            </OperationFooter>
           </form>
         )}
-      </Modal>
+      </OperationDialog>
     </Card>
   );
 }

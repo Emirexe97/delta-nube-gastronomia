@@ -1,3 +1,9 @@
+import "./catalog-workspace.css";
+import "../components/onboarding-product-states.css";
+import "./product-form.css";
+import { CatalogOverview } from "./catalog-overview";
+import { OperationDialog, OperationFooter, OperationGrid, OperationIdentity, OperationMetric, OperationNote, OperationSection } from "../components/operation-dialog";
+import { ProductSummaryMetrics, ProductCostQuickAccess, InventoryLevelsScale } from "../components/product-form-summary";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,6 +19,12 @@ import type {
   PriceBooksDto,
 } from "@gastronomy/contracts";
 import {
+  BookOpen,
+  Leaf,
+  Stack,
+  Storefront,
+  SquaresFour,
+  UploadSimple,
   CaretDown,
   ClockCounterClockwise,
   Copy,
@@ -36,10 +48,12 @@ import {
   Modal,
   Select,
   cn,
+  confirmPosAction,
 } from "@gastronomy/ui";
 import { useApiMutation } from "../api";
 import { catalogOffsets, catalogWindow } from "./catalog-window";
 import { ComboConfigModal } from "../components/combo-config-modal";
+import { OperationReview } from "../components/operation-review";
 import { CombosTable } from "../components/combos-table";
 import { IngredientsPanel } from "../components/ingredients-panel";
 import { ProductCostEditor } from "../components/product-cost-editor";
@@ -240,6 +254,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
   const [comboOpen, setComboOpen] = useState(false);
   const [ingredientOpen, setIngredientOpen] = useState(false);
   const [costProduct, setCostProduct] = useState<ProductDto | null>(null);
+  const [costSaving, setCostSaving] = useState(false);
   const queryClient = useQueryClient();
   const [webSync, setWebSync] = useState<{ state: string; lastSyncedAt: string | null; message: string } | null>(null);
   const [webSyncError, setWebSyncError] = useState<string | null>(null);
@@ -314,6 +329,11 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
         productCosts.map((cost) => [cost.productId, cost as ProductCost]),
       ),
     [productCosts],
+  );
+  const costReference = costProduct ? costs.get(costProduct.id) : undefined;
+  const shareCostReference = Boolean(
+    canViewCosts && !costLoading && !costError && costReference &&
+    costReference.unitCostMinor != null && costReference.source !== "UNKNOWN",
   );
   const costUnavailable =
     canViewCosts &&
@@ -580,14 +600,15 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
   };
 
   return (
-    <div className="panel-enter mx-auto max-w-[1500px] space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="panel-enter catalog-page">
+      <div className="catalog-head">
         <div>
+          <p className="catalog-kicker">Gestión &nbsp;/&nbsp; Carta del local</p>
           <h2 className="text-lg font-extrabold">
             Catálogo, modificadores y stock
           </h2>
           <p className="text-xs text-slate-600">
-            Productos, listas de precios y control de existencias
+            Administrá los artículos, precios y existencias de la carta.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -622,44 +643,58 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
             </Button>
           ) : null}
           {tab === "PRODUCTS" && (data.currentUser.permissions.includes("*") || data.currentUser.permissions.includes("prices.bulk_update")) ? (
-            <Button variant="secondary" onClick={() => setCatalogImportOpen(true)}>Importar CSV</Button>
+            <Button variant="secondary" onClick={() => setCatalogImportOpen(true)}><UploadSimple size={16} aria-hidden="true" /> Importar CSV</Button>
           ) : null}
         </div>
       </div>
 
       <div
-        className="flex gap-1 rounded-xl border border-slate-200 bg-white p-1"
+        className="catalog-tabs"
         role="tablist"
         aria-label="Secciones del catálogo"
       >
         {(
           [
-            ["PRODUCTS", "Productos"],
-            ["CATEGORIES", "Categorías"],
-            ["MODIFIERS", "Modificadores"],
-            ["COMBOS", "Combos"],
-            ["INGREDIENTS", "Ingredientes"],
-            ["PRICE_BOOKS", "Listas de precios"],
+            ["PRODUCTS", "Productos", Package],
+            ["CATEGORIES", "Categorías", SquaresFour],
+            ["MODIFIERS", "Modificadores", SlidersHorizontal],
+            ["COMBOS", "Combos", Stack],
+            ["INGREDIENTS", "Ingredientes", Leaf],
+            ["PRICE_BOOKS", "Listas de precios", BookOpen],
           ] as const
         )
           .filter(
             ([value]) =>
               value !== "INGREDIENTS" || canViewCosts || canManageCosts,
           )
-          .map(([value, label]) => (
+          .map(([value, label, Icon]) => (
             <button
               key={value}
               type="button"
               role="tab"
               aria-selected={tab === value}
               disabled={tab === "PRICE_BOOKS" && priceBookDraftState === "saving" && value !== tab}
-              onClick={() => {
-                if (tab === "PRICE_BOOKS" && value !== tab && priceBookDraftState === "dirty" &&
-                  !window.confirm("¿Descartar los cambios de listas de precios y cambiar de pestaña?")) return;
+              onClick={async () => {
+                if (
+                  tab === "PRICE_BOOKS" &&
+                  value !== tab &&
+                  priceBookDraftState === "dirty" &&
+                  !(await confirmPosAction({
+                    title: "¿Descartar los cambios de listas de precios?",
+                    description:
+                      "Los cambios sin guardar se perderán al cambiar de pestaña.",
+                    confirmLabel: "Descartar cambios",
+                    cancelLabel: "Seguir editando",
+                    destructive: true,
+                    context: "Productos / Listas de precios",
+                  }))
+                )
+                  return;
                 setTab(value);
               }}
-              className={`h-9 flex-1 rounded-lg text-xs font-bold transition ${tab === value ? "bg-brand-600 text-white" : "text-slate-500 hover:bg-slate-50"}`}
+              className="transition"
             >
+              <Icon size={16} aria-hidden="true" />
               {label}
               {value === "PRODUCTS" && selectedProductIds.size
                 ? ` · ${selectedProductIds.size}`
@@ -701,13 +736,37 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
         <PriceBooksPanel products={data.products} permissions={data.currentUser.permissions} onUpdated={setPriceBooks} onDraftStateChange={setPriceBookDraftState} />
       ) : tab === "PRODUCTS" ? (
         <>
-        <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm" aria-label="Sincronización de catálogo web">
-          <div><strong>Tienda web</strong><span className="ml-2 text-slate-700" role="status" aria-live="polite">{webSyncError || (!webSync || webSync.state === "UNCONFIGURED" ? "Sin configurar" : webSync.state === "ERROR" ? webSync.message || "Error de sincronización" : webSync.state === "SYNCED" ? "Sincronizado" : "Sincronización pendiente")}</span></div>
-          {webSync && webSync.state !== "UNCONFIGURED" && webSync.state !== "SYNCED" ? <Button variant="secondary" className="h-8 px-3 text-xs" disabled={webRetryBusy} onClick={() => { setWebRetryBusy(true); void window.gastronomy.retryWebSync().then((status) => { setWebSync(status); setWebSyncError(null); }).catch((error) => setWebSyncError(humanError(error))).finally(() => setWebRetryBusy(false)); }}>{webRetryBusy ? "Reintentando…" : "Reintentar sincronización"}</Button> : null}
-        </section>
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-3">
-            <div className="relative min-w-0 flex-1 sm:min-w-64">
+        <CatalogOverview products={data.products}>
+          <section className="catalog-presence" aria-label="Sincronización de catálogo web">
+            <div className="catalog-presence-head"><Storefront size={17} /><strong>Tienda web</strong></div>
+            <span className="catalog-sync-state" role="status" aria-live="polite">{webSyncError || (!webSync || webSync.state === "UNCONFIGURED" ? "Sin configurar" : webSync.state === "ERROR" ? webSync.message || "Error de sincronización" : webSync.state === "SYNCED" ? "Sincronizado" : "Sincronización pendiente")}</span>
+            {webSync && webSync.state !== "UNCONFIGURED" && webSync.state !== "SYNCED" ? <Button variant="secondary" className="h-8 px-3 text-xs" disabled={webRetryBusy} onClick={() => { setWebRetryBusy(true); void window.gastronomy.retryWebSync().then((status) => { setWebSync(status); setWebSyncError(null); }).catch((error) => setWebSyncError(humanError(error))).finally(() => setWebRetryBusy(false)); }}>{webRetryBusy ? "Reintentando…" : "Reintentar sincronización"}</Button> : null}
+          </section>
+        </CatalogOverview>
+        <Card className="catalog-list overflow-hidden">
+          <header className="catalog-list-head"><div><span className="catalog-kicker">Inventario</span><h3>Listado de productos</h3></div>
+          <div className="catalog-list-meta">
+            <div className="catalog-result" aria-live="polite">
+              {!costUnavailable
+                ? `${matchedIds.size} coincidencia${matchedIds.size === 1 ? "" : "s"}`
+                : costLoading
+                  ? "Esperando datos de costo; filtros suspendidos…"
+                  : "Resultados de costo no disponibles."}
+            </div>
+            <Button
+              variant="secondary"
+              disabled={!selectedProductIds.size}
+              onClick={() => setBulkOpen(true)}
+            >
+              <SelectionAll size={16} />
+              Operación masiva
+              {selectedProductIds.size ? ` · ${selectedProductIds.size}` : ""}
+            </Button>
+          </div>
+          </header>
+          <div className="catalog-tools">
+          <div className="catalog-filters">
+            <label className="catalog-search"><span>Buscar producto</span><span className="relative block">
               <MagnifyingGlass className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <Input
                 aria-label="Buscar productos"
@@ -716,8 +775,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                 placeholder="Buscar nombre, código o categoría"
                 className="pl-9"
               />
-            </div>
-            <div className="grid w-full gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            </span></label>
+            <div className="catalog-selectors">
               <Field label="Categoría">
                 <Select
                   aria-label="Filtrar por categoría"
@@ -792,6 +851,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                 </Select>
               </Field>
             </div>
+          </div>
+          <div className="catalog-actions">
             {!canViewCosts ? (
               <span className="w-full text-xs text-slate-500">
                 Requiere permiso para consultar costos.
@@ -815,23 +876,6 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                 Limpiar filtros
               </Button>
             ) : null}
-            {!costUnavailable ? (
-              <span
-                className="w-full text-xs text-slate-500"
-                aria-live="polite"
-              >
-                {matchedIds.size} coincidencia{matchedIds.size === 1 ? "" : "s"}
-              </span>
-            ) : (
-              <span
-                className="w-full text-xs text-slate-500"
-                aria-live="polite"
-              >
-                {costLoading
-                  ? "Esperando datos de costo; filtros suspendidos…"
-                  : "Resultados de costo no disponibles."}
-              </span>
-            )}
             {canViewCosts && costLoading ? (
               <span className="w-full text-xs text-slate-500">
                 Cargando costos…
@@ -893,15 +937,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                   : "Expandir variantes"}
               </Button>
             ) : null}
-            <Button
-              variant="secondary"
-              disabled={!selectedProductIds.size}
-              onClick={() => setBulkOpen(true)}
-            >
-              <SelectionAll size={16} />
-              Operación masiva
-              {selectedProductIds.size ? ` · ${selectedProductIds.size}` : ""}
-            </Button>
+
+          </div>
           </div>
           {selectedProducts.length ? (
             <section
@@ -1017,6 +1054,10 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                             product.stockMinor == null
                               ? "Sin control"
                               : `${(product.stockMinor / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} u.`;
+                          const stockState = product.stockMinor == null ? "untracked"
+                            : product.stockMinor <= 0 ? "out"
+                            : product.stockMinMinor != null && product.stockMinor < product.stockMinMinor ? "low"
+                            : "tracked";
                           const expanded = isGroupExpanded(group);
                           const hasVariants = group.variants.length > 0;
                           return (
@@ -1024,6 +1065,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                               key={product.id}
                               data-virtual-row
                               data-product-id={product.id}
+                              data-inactive={!product.active}
                               aria-rowindex={virtualStart + renderedIndex + 2}
                               className={cn(
                                 isVariant
@@ -1108,10 +1150,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                                           />
                                         </button>
                                       ) : (
-                                        <span
-                                          className="w-6 shrink-0"
-                                          aria-hidden="true"
-                                        />
+                                        <span className="catalog-marker" aria-hidden="true"><Package size={16} /></span>
                                       )}
                                       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                         <span>{product.name}</span>
@@ -1171,6 +1210,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                               <td>
                                 <button
                                   type="button"
+                                  data-stock={stockState}
+                                  aria-description={stockState === "out" ? `${stock} · Agotado` : stockState === "low" ? `${stock} · Bajo` : stock}
                                   aria-label={`Stock actual de ${product.name}; seleccionar para ajustar`}
                                   onClick={() => setStockProduct(product)}
                                   className={cn(
@@ -1178,7 +1219,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                                     isVariant && "text-xs",
                                   )}
                                 >
-                                  {stock}
+                                  {stock}{stockState === "out" ? " · Agotado" : stockState === "low" ? " · Bajo" : ""}
                                 </button>
                               </td>
                               <td>
@@ -1326,6 +1367,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
         priceBooks={priceBooks?.books ?? []}
         priceBooksLoaded={Boolean(priceBooks)}
         priceBooksError={priceBooksError}
+        costStatus={!canViewCosts ? "hidden" : costLoading ? "loading" : costError ? "error" : "ready"}
+        productCost={canViewCosts && !costLoading && !costError && editingProduct ? costs.get(editingProduct.id) : undefined}
         initialCategoryId={newProductCategoryId}
         onClose={closeProduct}
         onDuplicate={(source) => {
@@ -1335,7 +1378,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
           setProductOpen(true);
         }}
         onManageCost={canManageCosts && editingProduct && !editingProduct.comboDefinition
-          ? (product) => { closeProduct(); setCostProduct(product); }
+          ? (product) => { closeProduct(); setCostSaving(false); setCostProduct(product); }
           : undefined}
         onDeleteProduct={(product) => { closeProduct(); setDeletingProduct(product); }}
         onRequestVariant={(product) => {
@@ -1397,23 +1440,34 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
           setComboProduct(null);
         }}
       />
-      <Modal
+      <OperationDialog
         open={Boolean(costProduct)}
-        onClose={() => setCostProduct(null)}
+        onClose={() => { if (!costSaving) setCostProduct(null); }}
+        closeDisabled={costSaving}
         title={`Costo · ${costProduct?.name ?? ""}`}
-        width="max-w-3xl"
+        headingText="Gestionar costo"
+        description={costProduct ? [costProduct.name, costProduct.code].filter(Boolean).join(" · ") : ""}
+        area="Productos"
+        crumb="Costo por unidad"
+        width={920}
       >
         {costProduct && (
           <ProductCostEditor
             key={costProduct.id}
             product={costProduct}
+            onClose={() => { if (!costSaving) setCostProduct(null); }}
+            onBusyChange={setCostSaving}
+            {...(shareCostReference && costReference
+              ? { effectiveCost: costReference.unitCostMinor, effectiveSource: costReference.source }
+              : {})}
             onSaved={() => {
+              setCostSaving(false);
               setCostProduct(null);
               setCostReload((value) => value + 1);
             }}
           />
         )}
-      </Modal>
+      </OperationDialog>
       {bulkOpen ? <BulkProductsModal
         priceBooks={priceBooks}
         open={bulkOpen}
@@ -1492,11 +1546,16 @@ function CategoryModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Productos"
+      crumb="Catálogo"
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
       title={category ? `Editar · ${category.name}` : "Nueva categoría"}
+      headingText={category ? "Editar categoría" : "Nueva categoría"}
+      headingBadge={category ? "Edición" : "Alta"}
+      width={820}
       description={
         category
           ? "Renombrá, ordená o desactivá la categoría con trazabilidad."
@@ -1510,6 +1569,29 @@ function CategoryModal({
           mutation.mutate();
         }}
       >
+        <OperationReview id={category ? "categoria-editar" : "categoria-nueva"} facts={category ? [{ label: "Categoría", value: category.name }, { label: "Estado", value: active ? "Activa" : "Inactiva" }] : []}
+          authorization={category ? <>
+              <Field label="Motivo del cambio">
+                <Input
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                  placeholder="Ej.: reorganización del menú"
+                  required
+                />
+              </Field>
+              <Field label="PIN de autorización">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={pin}
+                  onChange={(event) =>
+                    setPin(event.target.value.replace(/\D/g, ""))
+                  }
+                  required
+                />
+              </Field>
+          </> : null}>
         <Field label="Nombre de la categoría">
           <Input
             autoFocus
@@ -1585,28 +1667,6 @@ function CategoryModal({
                 Categoría activa
               </label>
             </div>
-            <div className="grid gap-3 sm:grid-cols-[1fr_150px]">
-              <Field label="Motivo del cambio">
-                <Input
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
-                  placeholder="Ej.: reorganización del menú"
-                  required
-                />
-              </Field>
-              <Field label="PIN de autorización">
-                <Input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={8}
-                  value={pin}
-                  onChange={(event) =>
-                    setPin(event.target.value.replace(/\D/g, ""))
-                  }
-                  required
-                />
-              </Field>
-            </div>
             {!active ? (
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
                 Para desactivarla, primero reasigná o desactivá todos sus
@@ -1623,7 +1683,8 @@ function CategoryModal({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        </OperationReview>
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -1650,9 +1711,9 @@ function CategoryModal({
                 ? "Guardar categoría"
                 : "Crear categoría"}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -1735,12 +1796,14 @@ function BulkProductsModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={onClose}
-      width="max-w-4xl"
+      width={855}
       title={`Operación masiva · ${productIds.length} producto${productIds.length === 1 ? "" : "s"}`}
       description="Ingresá el PIN para autorizar los cambios."
+      area="Productos"
+      crumb="Catálogo / Edición por lote"
     >
       <form
         className="grid gap-4"
@@ -1763,7 +1826,8 @@ function BulkProductsModal({
               ? {
                   mode,
                   value: parsedValue!,
-                  priceListCodes: [], bookIds: [...lists],
+                  priceListCodes: [],
+                  bookIds: [...lists],
                 }
               : null,
             reason,
@@ -1771,35 +1835,35 @@ function BulkProductsModal({
           });
         }}
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Cambiar categoría">
-            <Select
-              value={categoryId}
-              onChange={(event) => setCategoryId(event.target.value)}
-            >
-              <option value="">No cambiar</option>
-              {categories
-                .filter((category) => category.active)
-                .map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-          <Field label="Cambiar estado">
-            <Select
-              value={active}
-              onChange={(event) =>
-                setActive(event.target.value as typeof active)
-              }
-            >
-              <option value="">No cambiar</option>
-              <option value="ACTIVE">Activar productos</option>
-              <option value="INACTIVE">Desactivar productos</option>
-            </Select>
-          </Field>
-        </div>
+        <OperationSection title="Qué se modifica">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Cambiar categoría">
+              <Select
+                value={categoryId}
+                onChange={(event) => setCategoryId(event.target.value)}
+              >
+                <option value="">No cambiar</option>
+                {categories
+                  .filter((category) => category.active)
+                  .map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+            <Field label="Cambiar estado">
+              <Select
+                value={active}
+                onChange={(event) => setActive(event.target.value as typeof active)}
+              >
+                <option value="">No cambiar</option>
+                <option value="ACTIVE">Activar productos</option>
+                <option value="INACTIVE">Desactivar productos</option>
+              </Select>
+            </Field>
+          </div>
+        </OperationSection>
 
         <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
           <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -1817,18 +1881,14 @@ function BulkProductsModal({
                 <Field label="Tipo de ajuste">
                   <Select
                     value={mode}
-                    onChange={(event) =>
-                      setMode(event.target.value as typeof mode)
-                    }
+                    onChange={(event) => setMode(event.target.value as typeof mode)}
                   >
                     <option value="PERCENTAGE">Porcentaje</option>
                     <option value="FIXED">Importe fijo por producto</option>
                   </Select>
                 </Field>
                 <Field
-                  label={
-                    mode === "PERCENTAGE" ? "Variación (%)" : "Variación ($)"
-                  }
+                  label={mode === "PERCENTAGE" ? "Variación (%)" : "Variación ($)"}
                   hint="Admite valores negativos para reducir."
                 >
                   <Input
@@ -1845,9 +1905,12 @@ function BulkProductsModal({
                 <p className="mb-2 text-xs font-bold text-slate-600">
                   Listas a modificar
                 </p>
-                <p className="mb-2 text-xs text-slate-600">Ajustar la Principal actualiza los precios heredados. Si elegís otra lista, el resultado queda como precio propio.</p>
+                <p className="mb-2 text-xs text-slate-600">
+                  Ajustar la Principal actualiza los precios heredados. Si elegís otra
+                  lista, el resultado queda como precio propio.
+                </p>
                 <div className="flex flex-wrap gap-3">
-                  {books.map(({id:code, name}) => (
+                  {books.map(({ id: code, name }) => (
                     <label
                       key={code}
                       className="flex items-center gap-2 text-xs font-semibold text-slate-600"
@@ -1874,23 +1937,46 @@ function BulkProductsModal({
           ) : null}
         </section>
 
-        <section className="overflow-hidden rounded-xl border border-slate-200">
+        <OperationSection
+          title="Vista previa del lote"
+          aside={`${products.length} seleccionados`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
             <div>
               <h3 className="text-xs font-extrabold text-slate-800">
                 Vista previa antes de aplicar
               </h3>
               <p className="text-xs text-slate-500">
-                Revisá cada fila; podés quitar productos sin cerrar esta
-                ventana.
+                Revisá cada fila; podés quitar productos sin cerrar esta ventana.
               </p>
             </div>
             <Badge tone="orange">{products.length} seleccionados</Badge>
-            {pageCount > 1 && <nav aria-label="Páginas de la vista previa" className="flex items-center gap-2 text-xs">
-              <Button variant="secondary" type="button" disabled={!effectivePage} onClick={() => setPreviewPage(effectivePage - 1)}>Anterior</Button>
-              <span aria-live="polite">{effectivePage + 1} de {pageCount}</span>
-              <Button variant="secondary" type="button" disabled={effectivePage + 1 >= pageCount} onClick={() => setPreviewPage(effectivePage + 1)}>Siguiente</Button>
-            </nav>}
+            {pageCount > 1 && (
+              <nav
+                aria-label="Páginas de la vista previa"
+                className="flex items-center gap-2 text-xs"
+              >
+                <Button
+                  variant="secondary"
+                  type="button"
+                  disabled={!effectivePage}
+                  onClick={() => setPreviewPage(effectivePage - 1)}
+                >
+                  Anterior
+                </Button>
+                <span aria-live="polite">
+                  {effectivePage + 1} de {pageCount}
+                </span>
+                <Button
+                  variant="secondary"
+                  type="button"
+                  disabled={effectivePage + 1 >= pageCount}
+                  onClick={() => setPreviewPage(effectivePage + 1)}
+                >
+                  Siguiente
+                </Button>
+              </nav>
+            )}
           </div>
           {products.length ? (
             <div className="max-h-64 overflow-auto">
@@ -1900,57 +1986,77 @@ function BulkProductsModal({
                     <th>Producto</th>
                     <th>Categoría</th>
                     <th>Estado</th>
-                    {books.map(book => <th key={book.id} className="text-right">{book.name}</th>)}
+                    {books.map((book) => (
+                      <th key={book.id} className="text-right">
+                        {book.name}
+                      </th>
+                    ))}
                     <th className="w-20 text-right">Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {products.slice(effectivePage * pageSize, (effectivePage + 1) * pageSize).map((product) => {
-                    const nextCategory = categoryId
-                      ? (categories.find(
-                          (category) => category.id === categoryId,
-                        )?.name ?? product.categoryName)
-                      : product.categoryName;
-                    const nextActive =
-                      active === "" ? product.active : active === "ACTIVE";
-                    return (
-                      <tr key={product.id}>
-                        <td className="font-bold text-slate-900">
-                          {product.name}
-                        </td>
-                        <td>
-                          <PreviewChange
-                            before={product.categoryName}
-                            after={nextCategory}
-                          />
-                        </td>
-                        <td>
-                          <PreviewChange
-                            before={product.active ? "Activo" : "Inactivo"}
-                            after={nextActive ? "Activo" : "Inactivo"}
-                          />
-                        </td>
-                        {books.map(book => {
-                          const before = product.priceBook;
-                          const after = nextBooks.get(product.id) ?? before;
-                          const amount = (cfg: NonNullable<typeof before>) => formatMoney(book.isBase ? cfg.baseMinor : calculateBookPrice(cfg.baseMinor, book.adjustmentBps, cfg.overrides[book.id], book.roundingIncrementMinor));
-                          return <td key={book.id} className="text-right"><PreviewChange before={before ? amount(before) : "—"} after={after ? amount(after) : "—"} /></td>;
-                        })}
-                        <td className="text-right">
-                          <button
-                            type="button"
-                            aria-label={`Quitar ${product.name} del lote`}
-                            title="Quitar del lote"
-                            onClick={() => onRemoveProduct(product.id)}
-                            className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-bold text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
-                          >
-                            <X size={13} aria-hidden="true" />
-                            Quitar
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {products
+                    .slice(effectivePage * pageSize, (effectivePage + 1) * pageSize)
+                    .map((product) => {
+                      const nextCategory = categoryId
+                        ? (categories.find((category) => category.id === categoryId)
+                            ?.name ?? product.categoryName)
+                        : product.categoryName;
+                      const nextActive =
+                        active === "" ? product.active : active === "ACTIVE";
+                      return (
+                        <tr key={product.id}>
+                          <td className="font-bold text-slate-900">{product.name}</td>
+                          <td>
+                            <PreviewChange
+                              before={product.categoryName}
+                              after={nextCategory}
+                            />
+                          </td>
+                          <td>
+                            <PreviewChange
+                              before={product.active ? "Activo" : "Inactivo"}
+                              after={nextActive ? "Activo" : "Inactivo"}
+                            />
+                          </td>
+                          {books.map((book) => {
+                            const before = product.priceBook;
+                            const after = nextBooks.get(product.id) ?? before;
+                            const amount = (cfg: NonNullable<typeof before>) =>
+                              formatMoney(
+                                book.isBase
+                                  ? cfg.baseMinor
+                                  : calculateBookPrice(
+                                      cfg.baseMinor,
+                                      book.adjustmentBps,
+                                      cfg.overrides[book.id],
+                                      book.roundingIncrementMinor,
+                                    ),
+                              );
+                            return (
+                              <td key={book.id} className="text-right">
+                                <PreviewChange
+                                  before={before ? amount(before) : "—"}
+                                  after={after ? amount(after) : "—"}
+                                />
+                              </td>
+                            );
+                          })}
+                          <td className="text-right">
+                            <button
+                              type="button"
+                              aria-label={`Quitar ${product.name} del lote`}
+                              title="Quitar del lote"
+                              onClick={() => onRemoveProduct(product.id)}
+                              className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-bold text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                            >
+                              <X size={13} aria-hidden="true" />
+                              Quitar
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -1959,40 +2065,45 @@ function BulkProductsModal({
               No quedan productos en este lote. Volvé y elegí al menos uno.
             </p>
           )}
-        </section>
+        </OperationSection>
 
-        {adjustmentError && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">{adjustmentError}</p>}
+        {adjustmentError && (
+          <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">
+            {adjustmentError}
+          </p>
+        )}
 
-        <div className="grid gap-3 rounded-xl border border-brand-100 bg-brand-50/40 p-3 sm:grid-cols-[1fr_150px]">
-          <Field label="Motivo">
-            <Input
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              placeholder="Ej.: actualización de lista de septiembre"
-            />
-          </Field>
-          <Field label="PIN de autorización">
-            <Input
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              value={pin}
-              onChange={(event) =>
-                setPin(event.target.value.replace(/\D/g, ""))
-              }
-              placeholder="••••"
-            />
-          </Field>
-        </div>
+        <OperationSection title="Autorización">
+          <div className="grid gap-3 sm:grid-cols-[1fr_150px]">
+            <Field label="Motivo">
+              <Input
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder="Ej.: actualización de lista de septiembre"
+              />
+            </Field>
+            <Field label="PIN de autorización">
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={pin}
+                onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
+                placeholder="••••"
+              />
+            </Field>
+          </div>
+        </OperationSection>
+        <OperationNote tone="warning">
+          El PIN autoriza los cambios seleccionados. Revisá la vista previa antes de
+          aplicar.
+        </OperationNote>
         {error ? (
-          <p
-            role="alert"
-            className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
-          >
+          <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancelar
           </Button>
@@ -2009,9 +2120,9 @@ function BulkProductsModal({
           >
             {mutation.isPending ? "Aplicando…" : "Aplicar a seleccionados"}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2217,11 +2328,16 @@ function DeleteCategoryModal({
     { onSuccess: onClose, onError: (value) => setError(humanError(value)) },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Productos"
+      crumb="Catálogo"
       open={Boolean(category)}
       onClose={onClose}
       closeDisabled={mutation.isPending}
       title={`Eliminar categoría · ${category?.name ?? ""}`}
+      headingText="Eliminar categoría"
+      headingBadge="Irreversible"
+      width={760}
       description="Esta acción es irreversible y no elimina productos ni historial."
     >
       <form
@@ -2232,10 +2348,7 @@ function DeleteCategoryModal({
           mutation.mutate();
         }}
       >
-        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-          Sólo se puede eliminar una categoría sin productos ni referencias
-          históricas. Si tiene relaciones, desactivala desde Editar.
-        </p>
+        <OperationReview id="categoria-eliminar" facts={[{ label: "Categoría", value: category?.name }]} authorization={<>
         <Field label="Motivo">
           <Input
             autoFocus
@@ -2254,6 +2367,11 @@ function DeleteCategoryModal({
             required
           />
         </Field>
+        </>}>
+        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+          Sólo se puede eliminar una categoría sin productos ni referencias
+          históricas. Si tiene relaciones, desactivala desde Editar.
+        </p>
         {error ? (
           <p
             role="alert"
@@ -2262,7 +2380,8 @@ function DeleteCategoryModal({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        </OperationReview>
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Volver
           </Button>
@@ -2272,9 +2391,9 @@ function DeleteCategoryModal({
           >
             Eliminar categoría
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2305,11 +2424,16 @@ function DeleteProductModal({
     { onSuccess: onClose, onError: (value) => setError(humanError(value)) },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Productos"
+      crumb="Catálogo"
       open={Boolean(product)}
       onClose={onClose}
       closeDisabled={mutation.isPending}
       title={`Eliminar producto · ${product?.name ?? ""}`}
+      headingText="Eliminar producto"
+      headingBadge="Irreversible"
+      width={760}
       description="Esta acción es irreversible y no elimina ventas ni compras históricas."
     >
       <form
@@ -2320,10 +2444,7 @@ function DeleteProductModal({
           mutation.mutate();
         }}
       >
-        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-          Sólo se puede eliminar un producto sin ventas, compras ni variantes
-          asociadas. Si tiene relaciones, desactivalo desde Editar.
-        </p>
+        <OperationReview id="producto-eliminar" facts={[{ label: "Producto", value: product?.name }]} authorization={<>
         <Field label="Motivo">
           <Input
             autoFocus
@@ -2342,6 +2463,11 @@ function DeleteProductModal({
             required
           />
         </Field>
+        </>}>
+        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+          Sólo se puede eliminar un producto sin ventas, compras ni variantes
+          asociadas. Si tiene relaciones, desactivalo desde Editar.
+        </p>
         {error ? (
           <p
             role="alert"
@@ -2350,7 +2476,8 @@ function DeleteProductModal({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        </OperationReview>
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Volver
           </Button>
@@ -2360,9 +2487,9 @@ function DeleteProductModal({
           >
             Eliminar producto
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -2409,8 +2536,7 @@ function ProductModal(props: Parameters<typeof ProductFormModal>[0]) {
   useEffect(() => {
     if (!id) return;
     let live = true;
-    window.gastronomy
-      .getProductImage({ productId: id })
+    window.gastronomy.getProductImage({ productId: id })
       .then((url) => {
         if (live) setPhoto({ id, url });
       })
@@ -2430,13 +2556,18 @@ function ProductModal(props: Parameters<typeof ProductFormModal>[0]) {
   );
   if (id && photo?.id !== id)
     return (
-      <Modal
+      <OperationDialog
         open
         onClose={props.onClose}
+        area="Productos"
+        crumb="Ficha de producto"
         title={`Abrir ficha · ${source?.name ?? ""}`}
+        headingText={`Abrir ficha · ${source?.name ?? ""}`}
+        width={760}
       >
         {failure?.id === id ? (
-          <div role="alert">
+          <div role="alert" className="dn-product-state dn-product-state--error">
+            <div>
             <p>No se pudo cargar la foto. {failure.message}</p>
             <Button
               onClick={() => {
@@ -2446,11 +2577,12 @@ function ProductModal(props: Parameters<typeof ProductFormModal>[0]) {
             >
               Reintentar
             </Button>
+            </div>
           </div>
         ) : (
-          <p role="status">Cargando la ficha…</p>
+          <div className="dn-product-state" role="status" aria-busy="true"><div className="dn-state-spinner" aria-hidden="true" /><p>Cargando la ficha del producto…</p></div>
         )}
-      </Modal>
+      </OperationDialog>
     );
   return (
     <ProductFormModal
@@ -2466,21 +2598,23 @@ function HalfAndHalfAssignmentField({
   categoryId,
   value,
   onChange,
+  compact = false,
 }: {
   categories: CategoryDto[];
   categoryId: string;
   value: HalfAndHalfAssignment;
   onChange(value: HalfAndHalfAssignment): void;
+  compact?: boolean;
 }) {
   const category = categories.find(({ id }) => id === categoryId);
   const groups = category?.halfAndHalfGroups ?? [];
   const defaultId = category?.defaultHalfAndHalfGroupId;
   return (
-    <section className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/40 p-3" aria-label="Configuración mitad y mitad">
-      <div>
+    <section className="pf-half-config space-y-2 rounded-xl border border-violet-200 bg-violet-50/40 p-3" aria-label="Configuración mitad y mitad">
+      {!compact ? <div>
         <h3 className="text-sm font-bold text-slate-900">Mitad y mitad</h3>
         <p className="text-xs text-slate-600">Define qué grupos de esta categoría puede usar este producto.</p>
-      </div>
+      </div> : <p className="text-xs text-slate-600">Define qué grupos puede usar este producto.</p>}
       <Select aria-label="Asignación mitad y mitad" value={value.mode === "GROUP" ? `GROUP:${value.groupId}` : value.mode} onChange={(event) => {
         const next = event.target.value;
         onChange(next === "DISABLED" ? { mode: "DISABLED" } : next.startsWith("GROUP:") ? { mode: "GROUP", groupId: next.slice(6) } : { mode: "INHERIT" });
@@ -2512,6 +2646,8 @@ function ProductFormModal({
   priceBooks,
   priceBooksLoaded,
   priceBooksError,
+  costStatus,
+  productCost,
 }: {
   open: boolean;
   product: ProductDto | null;
@@ -2519,6 +2655,8 @@ function ProductFormModal({
   priceBooks: PriceBookDto[];
   priceBooksLoaded: boolean;
   priceBooksError: string | null;
+  costStatus: "hidden" | "loading" | "error" | "ready";
+  productCost?: ProductCost;
   categories: CategoryDto[];
   allProducts?: ProductDto[];
   initialCategoryId: string | null;
@@ -2544,6 +2682,7 @@ function ProductFormModal({
     return allProducts.filter((p) => p.parentProductId === product.id);
   }, [allProducts, product]);
   const [categoryId, setCategoryId] = useState("");
+  const currentCategoryName = categories.find((item) => item.id === categoryId)?.name ?? product?.categoryName ?? "";
   const [halfAndHalf, setHalfAndHalf] = useState<HalfAndHalfAssignment>({ mode: "INHERIT" });
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -2727,30 +2866,43 @@ function ProductFormModal({
           ? ""
           : String(product.stockCriticalMinor / 1000))),
   );
-  const runExternalAction = (action: () => void) => {
+  const externalActionPending = useRef(false);
+  const runExternalAction = async (action: () => void) => {
+    if (externalActionPending.current) return;
     if (imageProcessing || mutation.isPending || submitLockRef.current) return;
-    if (
-      hasDraftChanges &&
-      !window.confirm(
-        "Tenés cambios sin guardar. ¿Querés descartarlos y continuar?",
-      )
-    )
-      return;
+    if (hasDraftChanges) {
+      externalActionPending.current = true;
+      try {
+        if (
+          !(await confirmPosAction({
+            title: "¿Descartar los cambios del producto?",
+            description: "Tenés cambios sin guardar. Si continuás, se perderán.",
+            confirmLabel: "Descartar cambios",
+            cancelLabel: "Seguir editando",
+            destructive: true,
+            context: "Productos / Producto",
+          }))
+        )
+          return;
+      } finally { externalActionPending.current = false; }
+    }
     action();
   };
   const requestClose = () => runExternalAction(onClose);
   const tabs = isVariant
     ? productSections.filter(([id]) => id !== "variants")
     : productSections;
-  const panelProps = (id: ProductTab) =>
-    editing
+  const panelProps = (id: ProductTab) => ({
+    "data-panel": id,
+    ...(editing
       ? {
-          role: "tabpanel",
+          role: "tabpanel" as const,
           id: `product-panel-${id}`,
           "aria-labelledby": `product-tab-${id}`,
           hidden: activeTab !== id,
         }
-      : {};
+      : { id: `product-panel-${id}` }),
+  });
 
   const parsedStockMinor = trackStock
     ? stock.trim()
@@ -2758,6 +2910,7 @@ function ProductFormModal({
       : 0
     : null;
   const invalidPrices = parsePriceInput(basePrice) == null || hasInvalidCalculatedBookPrice(basePrice, priceBooks, bookOverrides) || priceBooks.some((book) => !book.isBase && bookOverrides[book.id] !== undefined && parsePriceInput(bookOverrides[book.id] ?? "") == null);
+  const parsedBaseMinor = parsePriceInput(basePrice);
   const invalidStock =
     trackStock && Boolean(stock.trim()) && parseStockInput(stock) == null;
   const parsedTarget =
@@ -2840,11 +2993,16 @@ function ProductFormModal({
   };
 
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={requestClose}
       closeDisabled={mutation.isPending}
-      width="max-w-4xl"
+      area="Productos"
+      crumb={editing ? "Editar ficha" : "Alta de catálogo"}
+      headingText={editing ? name || product?.name || "Producto" : "Nuevo producto"}
+      headingBadge={editing ? active ? "Activo" : "Inactivo" : "Alta"}
+      description={editing ? [currentCategoryName, code].filter(Boolean).join(" · ") : "Definí cómo se identifica, se vende y se controla el producto."}
+      width={980}
       title={
         editing
           ? isVariant
@@ -2858,14 +3016,15 @@ function ProductFormModal({
           event.preventDefault();
           submit("close");
         }}
-        className="grid gap-4"
+        className="pf-form grid gap-4"
+        data-mode={editing ? "edit" : "create"}
       >
         <fieldset className="contents" disabled={mutation.isPending}>
         {editing ? (
           <div
             role="tablist"
             aria-label="Secciones de edición"
-            className="flex flex-wrap gap-1 border-b border-slate-200 pb-2"
+            className="pf-tablist flex flex-wrap gap-1 border-b border-slate-200 pb-2"
           >
             {tabs.map(([id, label]) => (
               <button
@@ -2901,7 +3060,7 @@ function ProductFormModal({
                   setActiveTab(nextId);
                   document.getElementById(`product-tab-${nextId}`)?.focus();
                 }}
-                className={`focus-ring rounded-lg px-3 py-2 text-xs font-bold ${activeTab === id ? "bg-brand-50 text-brand-700" : "text-slate-600 hover:bg-slate-50"}`}
+                className={`pf-tab focus-ring rounded-lg px-3 py-2 text-xs font-bold ${activeTab === id ? "bg-brand-50 text-brand-700" : "text-slate-600 hover:bg-slate-50"}`}
               >
                 {label}
               </button>
@@ -2944,28 +3103,15 @@ function ProductFormModal({
           </div>
         ) : null}
         {showDuplicateNotice ? <div role="note" className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">Plantilla para revisar: se copian categoría, precios, imagen y niveles de stock. La existencia queda en cero (o sin control); no se copian código, identificadores, combos, recetas, costos ni historial. No se guardará hasta que confirmes.</div> : null}
+        <div className="pf-panels">
         <div
           {...panelProps("general")}
-          className="grid gap-4 [&[hidden]]:hidden"
+          className="pf-panel grid gap-4 [&[hidden]]:hidden"
         >
-          <Field label="Categoría">
-            <Select
-              aria-label="Categoría"
-              value={categoryId}
-              onChange={(event) => handleCategoryChange(event.target.value)}
-            >
-              {categories
-                .filter((item) => item.active)
-                .map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-          <HalfAndHalfAssignmentField categories={categories} categoryId={categoryId} value={halfAndHalf} onChange={setHalfAndHalf} />
-          <div className="grid gap-3 sm:grid-cols-[1fr_150px]">
-            <Field label="Nombre">
+          {editing && product ? <div className="pf-summary"><ProductSummaryMetrics priceMinor={parsedBaseMinor} stockMinor={parsedStockMinor} costStatus={costStatus} cost={costStatus === "ready" ? productCost : undefined} stockTracked={trackStock} /></div> : null}
+          <div className="pf-general-identity"><OperationSection title="Identidad del producto" aside={editing ? "Ficha general" : "Alta nueva"}>
+          <div className="pf-identity-fields">
+            <Field label="Nombre" className="pf-name-field">
               <Input
                 aria-label="Nombre"
                 ref={nameInputRef}
@@ -2975,16 +3121,31 @@ function ProductFormModal({
                 required={!editing || activeTab === "general"}
               />
             </Field>
-            <Field label="Código">
-              <Input
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                placeholder="MUZG"
-              />
-            </Field>
+            <div className="pf-identity-secondary">
+              <Field label="Categoría">
+                <Select
+                  aria-label="Categoría"
+                  value={categoryId}
+                  onChange={(event) => handleCategoryChange(event.target.value)}
+                >
+                  {categories
+                    .filter((item) => item.active)
+                    .map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+              <Field label="Código">
+                <Input value={code} onChange={(event) => setCode(event.target.value)} placeholder="MUZG" />
+              </Field>
+            </div>
           </div>
+          </OperationSection></div>
+          <div className="pf-general-photo"><OperationSection title="Foto del producto">
           <section
-            className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3"
+            className="pf-photo flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3"
             aria-label="Imagen del producto"
           >
             {imageDataUrl ? (
@@ -3033,51 +3194,47 @@ function ProductFormModal({
               </Button>
             ) : null}
           </section>
-          {editing && (
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={active}
-                onChange={(event) => setActive(event.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-300"
-              />
-              Producto activo y disponible para nuevos pedidos
-            </label>
-          )}
+          </OperationSection></div>
+          <div className="pf-general-half"><OperationSection title="Mitad y mitad">
+            <HalfAndHalfAssignmentField categories={categories} categoryId={categoryId} value={halfAndHalf} onChange={setHalfAndHalf} compact />
+          </OperationSection></div>
+          {editing ? <div className="pf-general-availability"><OperationSection title="Disponibilidad" aside={active ? "Activo" : "Inactivo"}>
+              <label className="pf-availability-toggle flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={(event) => setActive(event.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-300"
+                />
+                Producto activo y disponible para nuevos pedidos
+              </label>
+              {!hasDraftChanges && <p className="text-xs text-slate-600">Para guardar cambios se pedirán el motivo y el PIN de autorización.</p>}
+          </OperationSection></div> : null}
         </div>
         <div
           {...panelProps("prices")}
-          className="grid gap-3 [&[hidden]]:hidden"
+          className="pf-panel grid gap-3 [&[hidden]]:hidden"
         >
+          <div className="pf-price-content">
           <PriceBookPricingEditor
             books={priceBooks}
             basePrice={basePrice}
             onBasePriceChange={setBasePrice}
             overrides={bookOverrides}
             onOverridesChange={setBookOverrides}
+            variant="product-ficha"
+            quickCost={editing && product ? <ProductCostQuickAccess cost={costStatus === "ready" ? productCost : undefined} costStatus={costStatus} onManage={onManageCost ? () => runExternalAction(() => onManageCost(product)) : undefined} /> : undefined}
           />
           {!priceBooksLoaded ? <p role="alert" className="rounded-md bg-rose-50 p-2 text-xs text-rose-700">No se pudieron cargar las listas de precios ({priceBooksError ?? "carga pendiente"}). No guardes precios hasta reintentar desde la pestaña Listas de precios.</p> : null}
-          {editing && onManageCost && product ? (
-            <Button
-              type="button"
-              className="justify-self-start"
-              variant="secondary"
-              onClick={() => runExternalAction(() => onManageCost(product))}
-            >
-              <SlidersHorizontal size={15} aria-hidden="true" /> Gestionar costo
-            </Button>
-          ) : null}
+          </div>
         </div>
         <div
           {...panelProps("inventory")}
-          className="grid gap-3 [&[hidden]]:hidden"
+          className="pf-panel grid gap-3 [&[hidden]]:hidden"
         >
-          <section
-            className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3"
-            aria-label="Inventario"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+          <div className="pf-inventory-grid">
+            <OperationSection title="Existencias" aside={trackStock ? "Con control de stock" : "Sin control de stock"}>
+              <label className="pf-stock-toggle flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={trackStock}
@@ -3098,77 +3255,43 @@ function ProductFormModal({
                 />
                 Controlar stock de este producto
               </label>
-              <Badge tone={trackStock ? "blue" : "slate"}>
-                {trackStock ? "Con control de stock" : "Sin control de stock"}
-              </Badge>
-            </div>
-
-            {trackStock ? (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 pt-1">
-                {(
-                  [
-                    ["Stock actual", stock, setStock],
-                    ["Objetivo", stockTarget, setStockTarget],
-                    ["Mínimo", stockMin, setStockMin],
-                    ["Crítico", stockCritical, setStockCritical],
-                  ] as const
-                ).map(([label, value, setter]) => (
-                  <Field key={label} label={label}>
-                    <Input
-                      inputMode="decimal"
-                      value={value}
-                      aria-invalid={invalidInventory}
-                      placeholder="0"
-                      onChange={(event) => {
-                        setter(event.target.value);
-                        if (error) setError(null);
-                      }}
-                    />
-                  </Field>
-                ))}
-                <p className="text-xs text-slate-600 sm:col-span-2 lg:col-span-4">
-                  Admite hasta tres decimales. Los niveles deben respetar
-                  Crítico ≤ Mínimo ≤ Objetivo.
-                </p>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 italic py-1">
-                Este producto se venderá sin descontar inventario ni alertar por
-                existencias mínimas.
-              </p>
-            )}
-          </section>
-          {editing && onAdjustStock && product ? (
-            <Button
-              type="button"
-              className="justify-self-start"
-              variant="secondary"
-              onClick={() => runExternalAction(() => onAdjustStock(product))}
-            >
-              <Package size={15} aria-hidden="true" /> Ajustar inventario
-            </Button>
-          ) : null}
+              {trackStock ? (
+                <Field label="Stock actual" hint="Existencia disponible al momento del alta o edición.">
+                  <Input inputMode="decimal" value={stock} aria-invalid={invalidInventory} placeholder="0" onChange={(event) => { setStock(event.target.value); if (error) setError(null); }} />
+                </Field>
+              ) : (
+                <p className="pf-untracked-note text-xs text-slate-500">Este producto se venderá sin descontar inventario ni alertar por existencias mínimas.</p>
+              )}
+              {editing && onAdjustStock && product ? (
+                <Button type="button" className="justify-self-start" variant="secondary" onClick={() => runExternalAction(() => onAdjustStock(product))}>
+                  <Package size={15} aria-hidden="true" /> Ajustar inventario
+                </Button>
+              ) : null}
+            </OperationSection>
+            <OperationSection title="Niveles de stock" aside="Crítico · Mínimo · Objetivo">
+              {trackStock ? <>
+                <div className="pf-stock-level-fields">
+                  {(
+                    [["Crítico", stockCritical, setStockCritical], ["Mínimo", stockMin, setStockMin], ["Objetivo", stockTarget, setStockTarget]] as const
+                  ).map(([label, value, setter]) => (
+                    <Field key={label} label={label}>
+                      <Input inputMode="decimal" value={value} aria-invalid={invalidInventory} placeholder="0" onChange={(event) => { setter(event.target.value); if (error) setError(null); }} />
+                    </Field>
+                  ))}
+                </div>
+                <p className="pf-stock-level-hint text-xs text-slate-600">Admite hasta tres decimales. Los niveles deben respetar Crítico ≤ Mínimo ≤ Objetivo.</p>
+                {editing && !invalidInventory ? <InventoryLevelsScale stockMinor={parsedStockMinor} criticalMinor={parsedCritical} minMinor={parsedMin} targetMinor={parsedTarget} /> : null}
+              </> : <p className="pf-untracked-note text-xs text-slate-500">Activá el control de stock para configurar alertas y objetivo.</p>}
+            </OperationSection>
+          </div>
         </div>
 
         {editing && !isVariant ? (
-          <div {...panelProps("variants")} className=" [&[hidden]]:hidden">
-            <section
-              className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/30 p-3.5"
-              aria-label="Variantes del producto"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100/80 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <Copy size={17} className="text-indigo-600" />
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-800">
-                      Variantes de este producto ({variants.length})
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      Presentaciones o tamaños derivados (ej. Chica, Mediana,
-                      Litro) con precios y existencias propias.
-                    </p>
-                  </div>
-                </div>
+          <div {...panelProps("variants")} className="pf-panel pf-variant-list [&[hidden]]:hidden">
+            <OperationSection title="Variantes del producto" aside={`${variants.length} ${variants.length === 1 ? "variante" : "variantes"}`}>
+              <div className="pf-variant-content space-y-3" aria-label="Variantes del producto">
+              <div className="pf-variant-toolbar flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">Presentaciones o tamaños derivados (ej. Chica, Mediana, Litro) con precios y existencias propias.</p>
                 {onRequestVariant && product && variants.length > 0 ? (
                   <Button
                     type="button"
@@ -3188,8 +3311,7 @@ function ProductFormModal({
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-100 bg-slate-50/80 text-xs font-bold uppercase tracking-wider text-slate-500">
                       <tr>
-                        <th className="px-3 py-2">Variante</th>
-                        <th className="px-3 py-2">Código</th>
+                        <th className="px-3 py-2">Variante y código</th>
                         <th className="px-3 py-2 text-right">Precio Principal</th>
                         <th className="px-3 py-2">Stock</th>
                         <th className="px-3 py-2">Estado</th>
@@ -3203,9 +3325,7 @@ function ProductFormModal({
                           <tr key={variant.id} className="hover:bg-slate-50/60">
                             <td className="px-3 py-2.5 font-bold text-slate-800">
                               {variant.name}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono text-xs text-slate-500">
-                              {variant.code || "—"}
+                              <small className="block font-normal text-slate-600">{variant.code || "Sin código"}</small>
                             </td>
                             <td className="px-3 py-2.5 text-right font-semibold text-slate-700">
                               {formatMoney(principalPrice)}{Object.keys(variant.priceBook?.overrides ?? {}).length ? <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="Tiene precios propios fijos en listas derivadas">Fijos</span> : null}
@@ -3242,14 +3362,10 @@ function ProductFormModal({
                             <td className="px-3 py-2.5 text-right">
                               <div className="flex justify-end gap-1">
                                 {onEditVariant ? (
-                                  <EditProductButton
-                                    product={variant}
-                                    onEdit={(value) =>
-                                      runExternalAction(() =>
-                                        onEditVariant(value),
-                                      )
-                                    }
-                                  />
+                                  <Button type="button" variant="secondary" aria-label={`Editar ${variant.name}`}
+                                    onClick={() => runExternalAction(() => onEditVariant(variant))}>
+                                    <PencilSimple size={15} aria-hidden="true" /> Editar
+                                  </Button>
                                 ) : null}
                               </div>
                             </td>
@@ -3278,20 +3394,15 @@ function ProductFormModal({
                   ) : null}
                 </div>
               )}
-            </section>
+              </div>
+            </OperationSection>
           </div>
         ) : null}
 
         {editing ? (
-          <div {...panelProps("history")} className=" [&[hidden]]:hidden">
-            <section
-              aria-label="Historial reciente de cambios"
-              className="rounded-xl border border-slate-200"
-            >
-              <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                <ClockCounterClockwise size={15} />
-                Historial reciente
-              </div>
+          <div {...panelProps("history")} className="pf-panel pf-history [&[hidden]]:hidden">
+            <OperationSection title="Historial reciente de cambios">
+              <div className="pf-history-content">
               {historyLoading ? (
                 <p className="px-3 py-3 text-xs text-slate-600">
                   Cargando cambios…
@@ -3303,28 +3414,15 @@ function ProductFormModal({
               ) : history.length ? (
                 <ul className="divide-y divide-slate-100">
                   {history.map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                    >
-                      <span className="font-semibold text-slate-700">
-                        <span className="block">
-                          {auditActionLabel(entry.action)}
-                        </span>
-                        <span className="font-normal">
-                          {entry.reason || "Sin detalle"}
-                        </span>
-                      </span>
-                      <span className="text-slate-600">
-                        {new Date(entry.timestamp).toLocaleString("es-AR")} ·{" "}
-                        {entry.operatorName ||
-                          entry.authorizerName ||
-                          "Sistema"}
-                        {entry.authorizerName &&
-                        entry.authorizerName !== entry.operatorName
-                          ? ` · Autorizó ${entry.authorizerName}`
-                          : null}
-                      </span>
+                    <li key={entry.id} className="pf-history-entry flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div className="pf-history-event">
+                        <strong className="block">{auditActionLabel(entry.action)}</strong>
+                        <span>{entry.reason || "Sin detalle"}</span>
+                      </div>
+                      <div className="pf-history-meta text-slate-600">
+                        <span>{new Date(entry.timestamp).toLocaleDateString("es-AR")} · {new Date(entry.timestamp).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+                        <span>Operador: {entry.operatorName || entry.authorizerName || "Sistema"}{entry.authorizerName && entry.authorizerName !== entry.operatorName ? ` · Autorizó ${entry.authorizerName}` : ""}</span>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -3333,9 +3431,11 @@ function ProductFormModal({
                   No hay ediciones ni ajustes de stock registrados.
                 </p>
               )}
-            </section>
+              </div>
+            </OperationSection>
           </div>
         ) : null}
+        </div>
 
         {editing && hasDraftChanges ? (
           <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-[1fr_150px]">
@@ -3381,7 +3481,8 @@ function ProductFormModal({
             {error}
           </p>
         ) : null}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <OperationFooter>
+        <div className="pf-actionbar flex flex-wrap items-center justify-between gap-2">
           {editing && activeTab === "general" && product && onDeleteProduct ? (
             <button
               type="button"
@@ -3427,9 +3528,10 @@ function ProductFormModal({
             </Button>
           </div>
         </div>
+        </OperationFooter>
         </fieldset>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -3502,7 +3604,8 @@ function CreateVariantModal({
     );
   }, [baseProduct]);
 
-  useEffect(() => {
+  // Prefill before the variant is interactive, so initialization never overwrites the first edit.
+  useLayoutEffect(() => {
     if (!baseProduct || !open) {
       initializedKeyRef.current = "";
       return;
@@ -3668,12 +3771,16 @@ function CreateVariantModal({
   if (!baseProduct || baseProduct.parentProductId) return null;
 
   return (
-    <Modal
+    <OperationDialog
+      area="Productos"
+      crumb="Catálogo"
       open={open}
       onClose={onClose}
       closeDisabled={mutation.isPending}
-      width="max-w-4xl"
       title={`Generar variante · ${baseProduct.name}`}
+      headingText="Generar variante"
+      headingBadge="Variante"
+      width={1040}
       description="Creá una nueva presentación o tamaño derivado manteniendo la categoría y definiendo sus propios precios e inventario."
     >
       <form
@@ -3683,6 +3790,7 @@ function CreateVariantModal({
         }}
         className="grid gap-4"
       >
+        <OperationReview id="variante-generar" facts={[{ label: "Producto base", value: baseProduct.name }, { label: "Categoría", value: baseProduct.categoryName }]}>
         <section
           aria-label="Información del producto base"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50/50 p-3"
@@ -3986,7 +4094,8 @@ function CreateVariantModal({
           </p>
         ) : null}
 
-        <div className="flex justify-end gap-2">
+        </OperationReview>
+        <OperationFooter>
           <Button
             type="button"
             variant="secondary"
@@ -4009,9 +4118,9 @@ function CreateVariantModal({
           >
             {mutation.isPending ? "Creando variante…" : "Crear variante"}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -4033,10 +4142,14 @@ function ModifierModal({ open, onClose }: { open: boolean; onClose(): void }) {
     },
   );
   return (
-    <Modal
+    <OperationDialog
+      area="Productos"
+      crumb="Catálogo"
       open={open}
       onClose={onClose}
       title="Nuevo modificador"
+      headingBadge="Alta"
+      width={735}
       description="Se podrá aplicar completo o a una mitad"
     >
       <form
@@ -4054,6 +4167,7 @@ function ModifierModal({ open, onClose }: { open: boolean; onClose(): void }) {
           mutation.mutate({ groupName, name, priceMinor });
         }}
       >
+        <OperationReview id="modificador-nuevo" facts={groupName.trim() ? [{ label: "Grupo", value: groupName.trim() }] : []}>
         <Field label="Grupo">
           <Input
             value={groupName}
@@ -4084,7 +4198,8 @@ function ModifierModal({ open, onClose }: { open: boolean; onClose(): void }) {
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        </OperationReview>
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancelar
           </Button>
@@ -4099,9 +4214,9 @@ function ModifierModal({ open, onClose }: { open: boolean; onClose(): void }) {
           >
             Crear modificador
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
@@ -4124,6 +4239,9 @@ function StockModal({
     setError(null);
   }, [product]);
   const parsedQuantity = quantity.trim() ? parseStockInput(quantity) : null;
+  const stockDifference = product?.stockMinor == null || parsedQuantity == null
+    ? null
+    : parsedQuantity - product.stockMinor;
   const invalidQuantity = Boolean(quantity.trim()) && parsedQuantity == null;
   const mutation = useApiMutation(
     (input: Parameters<typeof window.gastronomy.adjustStock>[0]) =>
@@ -4138,11 +4256,14 @@ function StockModal({
     },
   );
   return (
-    <Modal
+    <OperationDialog
       open={Boolean(product)}
       onClose={onClose}
       title={`Ajustar stock · ${product?.name ?? ""}`}
-      description="Acepta decimales para medias porciones"
+      description="Ingresá la existencia final contada; se registrará la diferencia."
+      area="Productos"
+      crumb="Inventario / Recuento"
+      width={740}
     >
       <form
         className="grid gap-4"
@@ -4166,56 +4287,98 @@ function StockModal({
           });
         }}
       >
-        <Field
-          label="Nueva existencia"
-          hintMode={invalidQuantity ? "inline" : "help"}
-          hint={
-            invalidQuantity
-              ? "Ingresá un número mayor o igual a cero con hasta tres decimales."
-              : "Admite hasta tres decimales."
-          }
-        >
-          <Input
-            autoFocus
-            inputMode="decimal"
-            value={quantity}
-            aria-invalid={invalidQuantity}
-            onChange={(event) => {
-              setQuantity(event.target.value);
-              if (error) setError(null);
-            }}
-            className={invalidQuantity ? "border-rose-300" : ""}
-            placeholder={
-              product?.stockMinor == null
-                ? "0"
-                : String(product.stockMinor / 1000)
+        <OperationSection title="Producto">
+          <OperationIdentity
+            name={product?.name ?? ""}
+            detail={
+              product
+                ? [product.code, product.categoryName].filter(Boolean).join(" · ")
+                : ""
             }
+            badge={product?.stockMinor == null ? "Stock sin control" : "Stock controlado"}
           />
-        </Field>
-        <Field label="Motivo">
-          <Input
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
-        </Field>
-        <Field label="PIN de autorización">
-          <Input
-            type="password"
-            inputMode="numeric"
-            maxLength={8}
-            value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-          />
-        </Field>
+        </OperationSection>
+        <OperationSection title="Recuento de unidades">
+          <OperationGrid columns={3}>
+            <OperationMetric
+              label="Existencia actual"
+              value={
+                product?.stockMinor == null
+                  ? "Sin control"
+                  : (product.stockMinor / 1000).toLocaleString("es-AR", {
+                      maximumFractionDigits: 3,
+                    })
+              }
+              hint="Antes de ajustar"
+            />
+            <Field
+              label="Nueva existencia"
+              hintMode={invalidQuantity ? "inline" : "help"}
+              hint={
+                invalidQuantity
+                  ? "Ingresá un número mayor o igual a cero con hasta tres decimales."
+                  : "Admite hasta tres decimales."
+              }
+            >
+              <Input
+                autoFocus
+                inputMode="decimal"
+                value={quantity}
+                aria-invalid={invalidQuantity}
+                onChange={(event) => {
+                  setQuantity(event.target.value);
+                  if (error) setError(null);
+                }}
+                className={invalidQuantity ? "border-rose-300" : ""}
+                placeholder={
+                  product?.stockMinor == null ? "0" : String(product.stockMinor / 1000)
+                }
+              />
+            </Field>
+            <OperationMetric
+              label="Diferencia"
+              value={
+                stockDifference == null
+                  ? "—"
+                  : `${stockDifference > 0 ? "+" : stockDifference < 0 ? "−" : ""}${Math.abs(stockDifference / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })}`
+              }
+              hint={
+                product?.stockMinor == null
+                  ? "No aplica sin control de stock"
+                  : "Unidades a registrar"
+              }
+              tone={
+                stockDifference != null && stockDifference < 0 ? "warning" : "neutral"
+              }
+            />
+          </OperationGrid>
+          <OperationNote>
+            Ingresá la existencia final, no la cantidad que querés descontar. Se permiten
+            cantidades decimales de hasta tres posiciones.
+          </OperationNote>
+        </OperationSection>
+        <OperationSection title="Autorización">
+          <OperationGrid>
+            <Field label="Motivo">
+              <Input value={reason} onChange={(event) => setReason(event.target.value)} />
+            </Field>
+            <Field label="PIN de autorización">
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={pin}
+                onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
+              />
+            </Field>
+          </OperationGrid>
+        </OperationSection>
         {error ? (
-          <p
-            role="alert"
-            className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
-          >
+          <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
+        <OperationFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Volver
           </Button>
@@ -4233,8 +4396,8 @@ function StockModal({
           >
             Guardar stock
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }

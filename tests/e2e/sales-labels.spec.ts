@@ -174,16 +174,13 @@ for (const width of [1280, 1100, 1366]) {
       ]).toEqual(expected);
       await page.reload();
       const dashboardCard = page
-        .locator('section[aria-label="Estado de la operación"] > *')
-        .filter({
-          has: page.getByText("Pagos registrados", { exact: true }),
-        });
+        .getByRole("region", { name: "Control de caja" })
+        .getByRole("group", { name: "Pagos registrados" });
       await expect(dashboardCard).toHaveCount(1);
       await expect(dashboardCard).toBeVisible();
       await expect(dashboardCard).toContainText(formatMoney(expected[0]!));
-      await expect(dashboardCard).toContainText("día comercial");
       await expect(dashboardCard).toContainText(
-        `${snapshot.dashboard.orderCount} pedido${snapshot.dashboard.orderCount === 1 ? "" : "s"} con pago`,
+        `Día comercial · ${snapshot.dashboard.orderCount} pedido${snapshot.dashboard.orderCount === 1 ? "" : "s"} con pago`,
       );
       const salesHelp = dashboardCard.getByRole("button", {
         name: "Pagos registrados",
@@ -201,7 +198,8 @@ for (const width of [1280, 1100, 1366]) {
       await expect(salesTooltip).toHaveCount(0);
       await expect(
         page.getByRole("heading", {
-          name: /^Pedidos con pagos registrados/,
+          name: "Últimos pedidos con pago",
+          exact: true,
         }),
       ).toBeVisible();
       if (expected[0])

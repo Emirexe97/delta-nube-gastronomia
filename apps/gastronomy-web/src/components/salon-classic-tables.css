@@ -1,0 +1,353 @@
+.salon-classic-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 353px;
+  gap: 16px;
+  align-items: stretch;
+}
+.salon-classic-grid-column {
+  min-width: 0;
+  border: 1px solid #d7dfe3;
+  border-radius: 12px;
+  background: #fff;
+  padding: 20px;
+}
+.salon-classic-toolbar {
+  margin: -20px -20px 18px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e5eaed;
+}
+.salon-classic-table-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.salon-classic-card {
+  min-width: 0;
+  border: 1px solid #d7dfe3;
+  border-radius: 9px;
+  background: #fff;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    background 0.15s;
+}
+.salon-classic-card.is-focused {
+  border-color: #bd4c1b;
+  box-shadow: 0 0 0 1px #bd4c1b;
+}
+.salon-classic-card.is-occupied {
+  background: #fceddf;
+  border-color: #bd4c1b;
+}
+.salon-classic-card-action {
+  display: flex;
+  width: 100%;
+  min-height: 116px;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 13px 14px;
+  text-align: left;
+  color: #173047;
+}
+.salon-classic-card-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.salon-classic-card-heading,
+.salon-classic-focus-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.salon-classic-eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 10px;
+  font-weight: 800;
+  color: #647987;
+}
+.salon-classic-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #267255;
+  font-size: 11px;
+  font-weight: 700;
+}
+.salon-classic-state.occupied {
+  color: #924119;
+}
+.salon-classic-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.salon-classic-number {
+  display: block;
+  margin-top: 5px;
+  font-size: 32px;
+  line-height: 1;
+  font-weight: 800;
+  color: #385b6f;
+}
+.is-occupied .salon-classic-number {
+  color: #94451f;
+}
+.salon-classic-card-meta,
+.salon-classic-open-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 10px;
+  color: #344f62;
+  font-size: 11px;
+}
+.salon-classic-card-meta {
+  font-weight: 700;
+}
+.salon-classic-open-label {
+  font-weight: 500;
+}
+.salon-classic-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 22px 0 0;
+  color: #557083;
+  font-size: 12px;
+}
+.salon-classic-empty,
+.salon-classic-muted {
+  color: #647987;
+  font-size: 13px;
+}
+.salon-classic-focus-panel {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #d7dfe3;
+  border-radius: 12px;
+  background: #fff;
+}
+.salon-classic-focus-header {
+  padding: 20px 20px 17px;
+  border-bottom: 1px solid #d7dfe3;
+  background: #f8fafb;
+}
+.salon-classic-focus-header .salon-classic-eyebrow {
+  color: #b2471d;
+}
+.salon-classic-focus-header h2 {
+  margin: 5px 0 0;
+  font-size: 34px;
+  line-height: 1;
+  font-weight: 800;
+  color: #173047;
+}
+.salon-classic-focus-header p {
+  margin: 8px 0 0;
+  color: #587183;
+  font-size: 12px;
+}
+.salon-classic-focus-badge {
+  border: 1px solid #e9b99d;
+  border-radius: 999px;
+  padding: 5px 9px;
+  color: #a3431c;
+  font-size: 11px;
+  font-weight: 800;
+}
+.salon-classic-focus-details {
+  display: grid;
+  gap: 11px;
+  padding: 18px 20px;
+  border-bottom: 1px solid #d7dfe3;
+}
+.salon-classic-focus-details div,
+.salon-classic-focus-details span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.salon-classic-focus-details span {
+  justify-content: flex-start;
+  color: #587183;
+  font-size: 12px;
+}
+.salon-classic-focus-details span svg {
+  color: #6a8796;
+}
+.salon-classic-focus-details strong {
+  font-size: 12px;
+  color: #173047;
+}
+.salon-classic-consumption {
+  flex: 1;
+  padding: 19px 20px;
+}
+.salon-classic-consumption h3 {
+  margin: 0 0 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 10px;
+  color: #587183;
+}
+.salon-classic-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e6ecef;
+  color: #29485d;
+  font-size: 12px;
+}
+.salon-classic-line strong {
+  white-space: nowrap;
+  color: #173047;
+}
+.salon-classic-notes {
+  display: grid;
+  gap: 3px;
+  margin-top: 16px;
+  color: #587183;
+  font-size: 12px;
+}
+.salon-classic-notes strong {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.salon-classic-focus-footer {
+  padding: 18px 20px;
+  background: #fff;
+  border-top: 1px solid #d7dfe3;
+}
+.salon-classic-focus-footer div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  color: #173047;
+  font-size: 12px;
+  font-weight: 700;
+}
+.salon-classic-focus-footer div strong {
+  font-size: 21px;
+}
+.salon-classic-focus-footer button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: #b94b1b;
+  padding: 12px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+}
+.salon-classic-focus-footer button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+@media (max-width: 1100px) {
+  .salon-classic-layout {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .salon-classic-table-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 800px) {
+  .salon-classic-layout {
+    grid-template-columns: 1fr;
+  }
+  .salon-classic-focus-panel {
+    min-height: 0;
+  }
+  .salon-classic-table-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 430px) {
+  .salon-classic-grid-column {
+    padding: 14px;
+  }
+  .salon-classic-toolbar {
+    margin: -14px -14px 14px;
+    padding: 12px 14px;
+  }
+  .salon-classic-table-grid {
+    gap: 8px;
+  }
+  .salon-classic-card-action {
+    padding: 11px;
+    min-height: 108px;
+  }
+}
+
+/* Detail and keyboard affordances */
+.salon-classic-card-action:focus-visible,
+.salon-classic-focus-footer button:focus-visible {
+  outline: 3px solid #1d6f8c;
+  outline-offset: 2px;
+}
+.salon-classic-card.is-occupied .salon-classic-card-heading {
+  color: #924119;
+}
+.salon-classic-focus-panel.is-occupied .salon-classic-focus-header {
+  background: #fceddf;
+}
+.salon-classic-focus-panel {
+  min-width: 0;
+}
+.salon-classic-consumption {
+  min-height: 0;
+  overflow: auto;
+  max-height: 390px;
+}
+.salon-classic-line span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.salon-classic-focus-header p,
+.salon-classic-card-meta {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 800px) {
+  .salon-classic-consumption {
+    max-height: 300px;
+  }
+}
+
+.salon-classic-card-meta {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.salon-classic-card-meta,
+.salon-classic-open-label,
+.salon-classic-alias {
+  font-size: 12px;
+}
+.salon-classic-alias {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #50616c;
+}
+
+.salon-classic-focus-panel:not(.is-occupied) .salon-classic-focus-badge {
+  border-color: #b9d6c4;
+  color: #246449;
+}

@@ -52,11 +52,6 @@ const states = [
   "paid-ready",
   "mixed-terminal",
 ] as const;
-function statCard(label: string) {
-  return page
-    .locator('section[aria-label="Estado de la operación"] > *')
-    .filter({ has: page.getByText(label, { exact: true }) });
-}
 for (const width of [1280, 1100, 1366])
   for (const state of states) {
     test(`open order scope ${state} at ${width}px`, async () => {
@@ -76,17 +71,19 @@ for (const width of [1280, 1100, 1366])
         async function create(
           type: "DINE_IN" | "TAKEAWAY" | "DELIVERY",
           confirmed = true,
+          tableIndex = 0,
         ) {
           const order = await api.createOrder({
             type,
             tableId:
               type === "DINE_IN"
-                ? boot.tables.find((table) => table.active)!.id
+                ? boot.tables.filter((table) => table.active)[tableIndex]!.id
                 : undefined,
             customerName: "US05 aislado",
             customerPhone: "1155000500",
             deliveryAddress:
               type === "DELIVERY" ? "Calle de prueba 123" : undefined,
+            promisedAt: "2030-02-03T18:45:00-03:00",
           });
           await api.addOrderItem({ orderId: order.id, productId: product.id });
           return confirmed
@@ -95,8 +92,10 @@ for (const width of [1280, 1100, 1366])
                 (candidate) => candidate.id === order.id,
               )!;
         }
-        if (state === "table-only" || state === "mixed-terminal")
-          await create("DINE_IN");
+        if (state === "table-only" || state === "mixed-terminal") {
+          await create("DINE_IN", true, 0);
+          await create("DINE_IN", true, 1);
+        }
         if (state === "takeaway-draft" || state === "mixed-terminal")
           expectedNumbers.push((await create("TAKEAWAY", false)).number);
         if (state === "delivery-confirmed" || state === "mixed-terminal")
@@ -141,6 +140,24 @@ for (const width of [1280, 1100, 1366])
             0,
           ),
           tableCount: tableOrders.length,
+          expectedOrders: data.orders
+            .filter((order) => expectedNumbers.includes(order.number))
+            .map((order) => ({
+              number: order.number,
+              client: order.customerNameSnapshot,
+              type: order.type,
+              promisedAt: order.promisedAt,
+              totalMinor: order.totalMinor,
+              status: order.lifecycleStatus === "DRAFT"
+                ? "Borrador"
+                : order.operationalStatus === "READY"
+                  ? order.type === "DELIVERY" ? "Listo para enviar" : "Listo para retirar"
+                  : "En preparación",
+            })),
+          expectedTables: tableOrders.map((order) => ({
+            number: order.number,
+            pendingMinor: order.totalMinor - order.paidMinor,
+          })),
         };
       }, state);
       expect(fixture.expectedNumbers.length).toBe(
@@ -151,62 +168,55 @@ for (const width of [1280, 1100, 1366])
             : 1,
       );
       expect(fixture.tableCount).toBe(
-        state === "table-only" || state === "mixed-terminal" ? 1 : 0,
+        state === "table-only" || state === "mixed-terminal" ? 2 : 0,
       );
       await page.reload();
       await page.getByRole("link", { name: "Resumen", exact: true }).click();
       await expect(page.locator(".panel-enter")).toHaveCSS("opacity", "1");
-      const stat = statCard("Retiros y envíos abiertos");
-      await expect(stat).toHaveCount(1);
-      await expect(stat.locator("p").nth(1)).toHaveText(
-        String(fixture.expectedNumbers.length),
-      );
-      await expect(stat).toContainText(
-        fixture.expectedNumbers.length
-          ? "requieren seguimiento"
-          : "sin pendientes de entrega",
-      );
-      expect(
-        await stat.locator("p").evaluateAll((paragraphs) =>
-          paragraphs.every((p) => {
-            const range = document.createRange();
-            range.selectNodeContents(p);
-            const ink = range.getBoundingClientRect();
-            const box = p.getBoundingClientRect();
-            return (
-              ink.left >= box.left - 1 &&
-              ink.right <= box.right + 1 &&
-              p.scrollWidth <= p.clientWidth + 1
-            );
-          }),
-        ),
-      ).toBe(true);
-      const tableStat = statCard("Mesas por cobrar");
-      await expect(tableStat).toHaveCount(1);
-      await expect(tableStat).toContainText(formatMoney(fixture.tableTotal));
-      const heading = page.getByRole("heading", {
-        name: "Retiros y envíos en curso",
-        exact: true,
-      });
-      const panel = heading.locator("..").locator("..").locator("..");
+      const dispatchRegion = page.getByRole("region", { name: "Qué atender ahora" });
+      await expect(dispatchRegion.locator(".tag")).toHaveText(`${fixture.expectedNumbers.length} en curso`);
+      await expect(dispatchRegion.getByRole("link", { name: "Ver retiros y envíos" })).toHaveAttribute("href", /#\/pedidos$/);
+      const workList = dispatchRegion.locator("ul.work-list");
       await expect(
-        panel.getByRole("link", { name: "Ver todos" }),
-      ).toHaveAttribute("href", /#\/pedidos$/);
+        workList.locator("li.row"),
+      ).toHaveCount(fixture.expectedNumbers.length);
       if (fixture.expectedNumbers.length) {
-        await expect(panel.locator("tbody tr")).toHaveCount(
-          fixture.expectedNumbers.length,
-        );
-        for (const number of fixture.expectedNumbers)
-          await expect(
-            panel.getByText(`#${number}`, { exact: true }),
-          ).toBeVisible();
+        for (const order of fixture.expectedOrders) {
+          const kind = order.type === "DELIVERY" ? "Envío" : "Retiro";
+          const row = workList.locator("li.row").filter({ hasText: `${kind} #${order.number} · ${order.client}` });
+          await expect(row.locator("b")).toContainText(`${kind} #${order.number} · ${order.client}`);
+          await expect(row.locator(".badge")).toHaveText(order.status);
+          const detail = row.locator(".sub");
+          await expect(detail).toContainText(formatMoney(order.totalMinor));
+          if (order.promisedAt) {
+            const date = new Date(order.promisedAt);
+            const localDate = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "2-digit" }).format(date);
+            await expect(row.locator("time")).toHaveAttribute("datetime", order.promisedAt);
+            await expect(row.locator("time"), "una promesa en otra fecha conserva fecha corta y hora").toContainText(localDate);
+          }
+          expect(await row.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            return [...element.querySelectorAll(".sub, .badge")].every((node) => {
+              const rect = node.getBoundingClientRect();
+              return rect.left >= box.left - 1 && rect.right <= box.right + 1 && node.scrollWidth <= node.clientWidth + 1;
+            });
+          })).toBe(true);
+        }
       } else {
-        await expect(
-          panel.getByText("No hay retiros ni envíos abiertos", { exact: true }),
-        ).toBeVisible();
-        await expect(panel).toContainText(
-          "F3 crea un pedido para retirar · F4 crea un envío",
-        );
+        await expect(dispatchRegion.getByText("No hay retiros ni envíos abiertos", { exact: true })).toBeVisible();
+      }
+      const tableRegion = page.getByRole("region", { name: "Mesas con saldo" });
+      const tableList = tableRegion.locator("ul");
+      await expect(tableList.locator("li")).toHaveCount(fixture.tableCount);
+      if (fixture.tableCount) {
+        for (const table of fixture.expectedTables) {
+          const row = tableList.locator("li").filter({ hasText: `#${table.number}` });
+          await expect(row).toContainText(formatMoney(table.pendingMinor));
+        }
+        if (fixture.tableCount > 1)
+          await expect(tableRegion.locator(".footlink")).toContainText(formatMoney(fixture.tableTotal));
+      } else {
+        await expect(tableRegion.getByText("No hay mesas con saldo pendiente.", { exact: true })).toBeVisible();
       }
       await expect(
         page.getByText("Pedidos abiertos", { exact: true }),

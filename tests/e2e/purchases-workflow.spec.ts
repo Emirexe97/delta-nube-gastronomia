@@ -61,6 +61,11 @@ test("registra una compra e incrementa el stock", async () => {
     };
   });
   await page.getByRole("link", { name: "Compras" }).click();
+  const history = page.getByRole("region", { name: "Historial de ingresos" });
+  const search = history.getByRole("searchbox", { name: "Buscar ingreso", exact: true });
+  const status = history.getByRole("combobox", { name: "Estado", exact: true });
+  await search.fill("proveedor que no existe");
+  await status.selectOption("Anulada");
   await page.getByRole("button", { name: /Registrar ingreso/i }).click();
   const dialog = page.getByRole("dialog", { name: /Registrar ingreso/i });
   await dialog.getByLabel("Proveedor").fill("Proveedor E2E");
@@ -71,8 +76,17 @@ test("registra una compra e incrementa el stock", async () => {
   await dialog.getByLabel("PIN autorizador", { exact: true }).fill("748259");
   await dialog.getByRole("button", { name: "Confirmar ingreso" }).click();
 
-  await expect(page.getByText("Proveedor E2E", { exact: true })).toBeVisible();
-  await expect(page.getByText("FAC-E2E-1", { exact: false })).toBeVisible();
+  const purchaseRow = page.getByRole("button", {
+    name: "Ver ingreso de Proveedor E2E · FAC-E2E-1",
+  });
+  await expect(search).toHaveValue("");
+  await expect(status).toHaveValue("");
+  await expect(purchaseRow).toBeVisible();
+  await expect(purchaseRow).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("heading", { name: "Proveedor E2E", exact: true }),
+  ).toBeVisible();
+  await expect(purchaseRow).toContainText("FAC-E2E-1");
   const persisted = await page.evaluate(async (productId) => {
     const [data, purchases] = await Promise.all([
       window.gastronomy.bootstrap(),

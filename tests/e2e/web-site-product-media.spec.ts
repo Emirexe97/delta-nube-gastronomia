@@ -165,9 +165,11 @@ test("logo y foto de producto se editan en borrador y solo publican al confirmar
 
     // Changing product with an uncommitted POS photo is cancellable; then replace
     // and remove both brand assets to prove draft operations never publish.
-    page.once("dialog", (dialog) => void dialog.dismiss());
     await panel.getByLabel("Buscar producto").fill("Producto Media QA sin foto");
     await panel.getByRole("button", { name: /Producto Media QA sin foto/ }).click();
+    const discardPhoto = page.getByRole("dialog", { name: "¿Descartar la foto sin publicar?", exact: true });
+    await expect(discardPhoto).toBeVisible();
+    await discardPhoto.getByRole("button", { name: "Seguir editando", exact: true }).click();
     await expect(panel.getByLabel("Foto de producto").getByText("Producto Media QA con foto POS", { exact: true })).toBeVisible();
     await panel.getByLabel("Elegir logo del negocio").setInputFiles(replacementPath);
     await panel.getByLabel("Elegir foto del producto").setInputFiles(replacementPath);

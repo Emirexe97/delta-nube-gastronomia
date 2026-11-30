@@ -324,3 +324,35 @@ test("las listas derivadas y overrides afectan canales nuevos, no el precio de p
     lineTotalMinor: result.originalItem.lineTotalMinor,
   });
 });
+
+test("generar variante precarga el inventario de la base antes de editar y cancelar no crea productos", async () => {
+  const base = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const boot = await api.bootstrap();
+    return api.createProduct({categoryId: boot.categories.find(c => c.active)!.id,
+      name: "Base con inventario QA", code: "BASE-INV-QA", stockMinor: 8000,
+      prices: (["SALON", "DELIVERY", "TAKEAWAY"] as const).map(priceListCode => ({ priceListCode, amountMinor: 325000 }))});
+  });
+  await page.reload();
+  await page.getByRole("link", {name: "Productos", exact:true}).click();
+  await page.getByRole("button", {name: "Editar " + base.name, exact:true}).click();
+  const ficha = page.getByRole("dialog", {name: "Editar · " + base.name, exact:true});
+  await ficha.getByRole("tab", {name:"Variantes", exact:true}).click();
+  await ficha.getByRole("button", {name:/Crear primera variante|Generar variante/}).click();
+  const variante = page.getByRole("dialog", {name:"Generar variante · " + base.name, exact:true});
+  const nombre = variante.getByLabel("Nombre de la nueva variante", {exact:true});
+  await nombre.fill("Edición rápida sin guardar");
+  const stock = variante.getByRole("checkbox", {name:"Controlar stock de esta variante"});
+  await expect(stock).toBeChecked();
+  await expect(variante.getByLabel("Código SKU / PLU", {exact:true})).toHaveValue("BASE-INV-QA-");
+  await stock.focus();
+  await stock.press("Space");
+  await expect(variante.getByLabel("Stock actual", {exact:true})).toHaveCount(0);
+  await stock.press("Space");
+  await expect(variante.getByLabel("Stock actual", {exact:true})).toBeVisible();
+  await expect(nombre).toHaveValue("Edición rápida sin guardar");
+  await variante.getByRole("button", {name:"Cancelar", exact:true}).click();
+  await expect(variante).toHaveCount(0);
+  const children = await page.evaluate(async id => (await window.gastronomy.bootstrap()).products.filter(p => p.parentProductId === id),base.id);
+  expect(children).toHaveLength(0);
+});

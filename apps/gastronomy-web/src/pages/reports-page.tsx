@@ -1,305 +1,281 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import type { BootstrapDto } from "@gastronomy/contracts";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import type { DetailedReportDto, ReportFilters } from "@gastronomy/contracts";
 import {
-  ChartBar,
+  CalendarDots,
+  CashRegister,
+  ChartPieSlice,
+  Clock,
   DownloadSimple,
-  Motorcycle,
-  Receipt,
+  Info,
+  Package,
   Wallet,
 } from "@phosphor-icons/react";
-import { Button, Card, Field, Input } from "@gastronomy/ui";
-import { formatMoney, localDateValue, typeLabels } from "../lib";
-import { useApiMutation } from "../api";
+import { Card } from "@gastronomy/ui";
+import { formatMoney, humanError, typeLabels } from "../lib";
+import { ReportsOverview } from "./reports-overview";
+import { ReportsCashTable } from "./reports-cash-table";
+import { initialReportPeriod, validReportPeriod } from "./reports-period";
+import "./reports-page.css";
 
-export function ReportsPage({ data }: { data: BootstrapDto }) {
+const sections = [
+  ["summary", "Resumen", ChartPieSlice],
+  ["products", "Productos y categorías", Package],
+  ["payments", "Canales y cobros", Wallet],
+  ["people", "Personal y horarios", Clock],
+  ["cash", "Caja y reparto", CashRegister],
+] as const;
+type Section = (typeof sections)[number][0];
+
+export function ReportsPage() {
   const [params] = useSearchParams();
-  const requestedFrom = params.get("desde") ?? "";
-  const requestedTo = params.get("hasta") ?? "";
-  const hasRange = [requestedFrom,requestedTo].every((date)=>/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))
-    && requestedFrom <= requestedTo;
-  const [dateFrom, setDateFrom] = useState(() => {
-    if (hasRange) return requestedFrom;
-    const date = new Date();
-    date.setDate(date.getDate() - 6);
-    return localDateValue(date);
-  });
-  const [dateTo, setDateTo] = useState(() => hasRange ? requestedTo : localDateValue());
-  const [message, setMessage] = useState<string | null>(null);
-  const report = useQuery({
-    queryKey: ["detailed-report", dateFrom, dateTo],
-    queryFn: () => window.gastronomy.getDetailedReport({ dateFrom, dateTo }),
-  });
-  const exportMutation = useApiMutation(
-    () => window.gastronomy.exportSalesCsv({ dateFrom, dateTo }),
-    {
-      onSuccess: (result) =>
-        setMessage(
-          result.path
-            ? `Archivo guardado en ${result.path}`
-            : "Exportación cancelada",
-        ),
-      onError: (error) => setMessage(error.message),
-    },
-  );
-  const summary = report.data;
-  const validPeriod = Boolean(dateFrom && dateTo && dateFrom <= dateTo);
+  const from = params.get("desde") ?? "",
+    to = params.get("hasta") ?? "";
   return (
-    <div
-      data-enter-navigation
-      className="panel-enter mx-auto max-w-[1450px] space-y-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <ReportsWorkspace key={JSON.stringify([from, to])} from={from} to={to} />
+  );
+}
+
+function ReportsWorkspace({ from, to }: { from: string; to: string }) {
+  const [range, setRange] = useState(() => initialReportPeriod(from, to));
+  const [section, setSection] = useState<Section>("summary");
+  const validPeriod = validReportPeriod(range.dateFrom, range.dateTo);
+  const report = useQuery({
+    queryKey: ["detailed-report", range.dateFrom, range.dateTo],
+    queryFn: () => window.gastronomy.getDetailedReport(range),
+    enabled: validPeriod,
+  });
+  // This export reads confirmed orders; unlike an order/payment mutation it must not
+  // invalidate or rewrite business state. Bind the dialog to the range that was clicked.
+  const csv = useMutation({
+    mutationFn: (selected: ReportFilters) =>
+      window.gastronomy.exportSalesCsv(selected),
+  });
+  const currentExport =
+    csv.variables?.dateFrom === range.dateFrom &&
+    csv.variables?.dateTo === range.dateTo;
+  const result = report.data;
+  return (
+    <div data-enter-navigation className="reports-page panel-enter">
+      <header className="reports-page__head">
         <div>
-          <h2 className="text-lg font-extrabold">Informes operativos</h2>
-          <p className="text-xs text-slate-600">
-            Ventas, productos, caja, personal y envíos por día comercial
+          <p className="reports-kicker">Control &nbsp;/&nbsp; Día comercial</p>
+          <h2>Informes operativos</h2>
+          <p className="reports-page__subtitle">
+            Ventas, productos, caja y reparto del período
           </p>
         </div>
-        <Button
-          variant="secondary"
-          disabled={exportMutation.isPending || !validPeriod}
-          onClick={() => exportMutation.mutate()}
+        <button
+          type="button"
+          className="reports-page__export"
+          disabled={csv.isPending || !validPeriod}
+          title="Exporta los pedidos confirmados por su día comercial de creación, incluidos su total y el importe pagado"
+          onClick={() => csv.mutate({ ...range })}
         >
-          <DownloadSimple />
-          {exportMutation.isPending ? "Exportando…" : "Exportar ventas CSV"}
-        </Button>
-      </div>
-      <Card className="p-3">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[180px_180px_1fr]">
-          <Field label="Día comercial desde">
-            <Input
-              type="date"
-              value={dateFrom}
-              onChange={(event) => setDateFrom(event.target.value)}
-            />
-          </Field>
-          <Field label="Hasta">
-            <Input
-              type="date"
-              value={dateTo}
-              onChange={(event) => setDateTo(event.target.value)}
-            />
-          </Field>
-          {!validPeriod ? (
-            <p role="alert" className="self-end pb-2 text-xs text-rose-700">
-              Ingresá un período válido: la fecha inicial no puede ser posterior
-              a la final.
-            </p>
-          ) : null}
-          <div className="self-end pb-1 text-xs leading-5 text-slate-600 sm:col-span-2 lg:col-span-1">
-            Las ventas se muestran netas en su día original; las devoluciones de
-            caja se muestran en el día en que se realizaron.
-          </div>
-        </div>
-      </Card>
-      {message ? (
-        <div className="rounded-lg border border-sky-200 bg-sky-50 p-2 text-xs text-sky-800">
-          {message}
-        </div>
-      ) : null}
-      {!validPeriod ? null : report.isLoading ? (
-        <Card className="grid h-64 place-items-center text-xs font-semibold text-slate-600">
-          Calculando informe…
-        </Card>
-      ) : report.isError || !summary ? (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-          {report.error?.message ?? "No se pudo calcular el informe."}
-        </div>
-      ) : (
-        <>
-          <section className="grid gap-3 md:grid-cols-4">
-            <Metric
-              icon={<Wallet />}
-              label="Venta total"
-              value={formatMoney(summary.salesTotalMinor)}
-              tone="text-emerald-600"
-            />
-            <Metric
-              icon={<Receipt />}
-              label="Pedidos"
-              value={String(summary.orderCount)}
-              detail={`Ticket ${formatMoney(summary.averageTicketMinor)}`}
-              tone="text-brand-600"
-            />
-            <Metric
-              icon={<ChartBar />}
-              label="Diferencias acumuladas"
-              value={formatMoney(summary.cash.differencesMinor)}
-              detail={`${summary.cash.sessions.length} turno${summary.cash.sessions.length === 1 ? "" : "s"} en el rango`}
-              tone="text-sky-600"
-            />
-            <Metric
-              icon={<Motorcycle />}
-              label="Importes de envío"
-              value={formatMoney(summary.delivery.feesMinor)}
-              detail={`${summary.delivery.orderCount} entregas`}
-              tone="text-amber-600"
-            />
-          </section>
-          <ReportTable
-            title="Diferencias de caja por turno"
-            headers={[
-              "Turno",
-              "Apertura",
-              "Cierre",
-              "Estado",
-              "Esperado",
-              "Contado",
-              "Diferencia",
-            ]}
-            rows={summary.cash.sessions.map((session) => [
-              `Caja #${session.number}`,
-              formatReportDateTime(session.openedAt),
-              session.closedAt ? formatReportDateTime(session.closedAt) : "—",
-              session.status === "OPEN" ? "Abierta" : "Cerrada",
-              formatMoney(session.expectedAmountMinor),
-              session.countedAmountMinor == null
-                ? "—"
-                : formatMoney(session.countedAmountMinor),
-              session.differenceMinor == null
-                ? "Pendiente"
-                : formatMoney(session.differenceMinor),
-            ])}
+          <DownloadSimple aria-hidden="true" size={16} />
+          {csv.isPending ? "Exportando…" : "Exportar ventas CSV"}
+        </button>
+      </header>
+      <nav className="reports-page__tabs" aria-label="Secciones de Informes">
+        {sections.map(([key, label, Icon]) => (
+          <button
+            type="button"
+            key={key}
+            aria-current={section === key ? "page" : undefined}
+            onClick={() => setSection(key)}
+          >
+            <Icon aria-hidden="true" size={16} />
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div
+        className="reports-period"
+        role="group"
+        aria-label="Período del informe"
+      >
+        <span className="reports-period__title">
+          <CalendarDots aria-hidden="true" size={31} />
+          Período
+        </span>
+        <label>
+          Día comercial desde
+          <input
+            type="date"
+            value={range.dateFrom}
+            onChange={(e) => setRange({ ...range, dateFrom: e.target.value })}
           />
-          <section className="grid gap-4 lg:grid-cols-2">
-            <ReportTable
-              title="Productos más vendidos"
-              headers={["Producto", "Cantidad", "Facturación"]}
-              rows={summary.byProduct
-                .slice(0, 12)
-                .map((row) => [
-                  row.name,
-                  String(row.quantity),
-                  formatMoney(row.amountMinor),
-                ])}
-            />
-            <ReportTable
-              title="Categorías"
-              headers={["Categoría", "Cantidad", "Facturación"]}
-              rows={summary.byCategory.map((row) => [
-                row.name,
-                String(row.quantity),
-                formatMoney(row.amountMinor),
-              ])}
-            />
-            <ReportTable
-              title="Canales"
-              headers={["Canal", "Pedidos", "Facturación"]}
-              rows={summary.byType.map((row) => [
-                typeLabels[row.type],
-                String(row.orderCount),
-                formatMoney(row.amountMinor),
-              ])}
-            />
-            <ReportTable
-              title="Medios de pago"
-              headers={["Medio", "", "Importe"]}
-              rows={summary.byPaymentMethod.map((row) => [
-                row.name,
-                "",
-                formatMoney(row.amountMinor),
-              ])}
-            />
-            <ReportTable
-              title="Ventas por hora"
-              headers={["Hora", "Pedidos", "Facturación"]}
-              rows={summary.byHour.map((row) => [
-                `${String(row.hour).padStart(2, "0")}:00`,
-                String(row.orderCount),
-                formatMoney(row.amountMinor),
-              ])}
-            />
-            <ReportTable
-              title="Por mozo / operador"
-              headers={["Usuario", "Pedidos", "Facturación"]}
-              rows={summary.byWaiter.map((row) => [
-                row.name,
-                String(row.orderCount),
-                formatMoney(row.amountMinor),
-              ])}
-            />
-          </section>
-          <section className="grid gap-3 md:grid-cols-2">
-            <Card className="p-4">
-              <h3 className="text-sm font-bold">Caja acumulada</h3>
-              <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                <Stat
-                  label="Cambio inicial"
-                  value={formatMoney(summary.cash.openingMinor)}
-                />
-                <Stat
-                  label="Ingresos"
-                  value={formatMoney(summary.cash.incomeMinor)}
-                />
-                <Stat
-                  label="Gastos"
-                  value={formatMoney(summary.cash.expenseMinor)}
-                />
-                <Stat
-                  label="Retiros"
-                  value={formatMoney(summary.cash.withdrawalMinor)}
-                />
-                <Stat
-                  label="Devoluciones"
-                  value={formatMoney(summary.cash.refundMinor)}
-                />
-              </dl>
-            </Card>
-            <Card className="p-4">
-              <h3 className="text-sm font-bold">Saldos de reparto</h3>
-              <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                <Stat
-                  label="Repartidores deben"
-                  value={formatMoney(summary.delivery.pendingDriverOwesMinor)}
-                />
-                <Stat
-                  label="Negocio debe"
-                  value={formatMoney(summary.delivery.pendingBusinessOwesMinor)}
-                />
-              </dl>
-            </Card>
-          </section>
-        </>
+        </label>
+        <label>
+          Hasta
+          <input
+            type="date"
+            value={range.dateTo}
+            onChange={(e) => setRange({ ...range, dateTo: e.target.value })}
+          />
+        </label>
+        <p className="reports-period__help">
+          <Info aria-hidden="true" size={15} />
+          Las ventas se muestran netas en su día original; las devoluciones de
+          caja, en el día en que se realizaron.
+        </p>
+      </div>
+      {currentExport && csv.isSuccess && (
+        <p role="status" className="reports-notice">
+          {csv.data.path
+            ? "Archivo guardado en " + csv.data.path
+            : "Exportación cancelada"}
+        </p>
+      )}
+      {currentExport && csv.isError && (
+        <p role="alert" className="reports-notice error">
+          {humanError(csv.error)}
+        </p>
+      )}
+      {!validPeriod ? (
+        <p role="alert" className="reports-notice error">
+          Ingresá un período válido: la fecha inicial no puede ser posterior a
+          la final.
+        </p>
+      ) : report.isError ? (
+        <p role="alert" className="reports-notice error">
+          {report.error?.message || "No se pudo calcular el informe."}
+        </p>
+      ) : !result || report.isLoading ? (
+        <p role="status" className="reports-loading">
+          Calculando informe…
+        </p>
+      ) : (
+        <ReportSection section={section} report={result} />
       )}
     </div>
   );
 }
 
-function formatReportDateTime(value: string) {
-  return new Intl.DateTimeFormat("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
-}
-
-function Metric({
-  icon,
-  label,
-  value,
-  detail,
-  tone,
+function ReportSection({
+  section,
+  report: r,
 }: {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  detail?: string;
-  tone: string;
+  section: Section;
+  report: DetailedReportDto;
 }) {
-  return (
-    <Card className="p-4">
-      <div className={tone}>{icon}</div>
-      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-slate-600">
-        {label}
-      </p>
-      <p className="text-2xl font-extrabold">{value}</p>
-      {detail ? <p className="text-xs text-slate-600">{detail}</p> : null}
-    </Card>
-  );
+  switch (section) {
+    case "summary":
+      return (
+        <ReportsOverview
+          report={r}
+          cashTable={<ReportsCashTable cash={r.cash} />}
+        />
+      );
+    case "products":
+      return (
+        <div className="reports-detail-grid">
+          <ReportTable
+            title="Productos más vendidos"
+            headers={["Producto", "Cantidad", "Facturación"]}
+            rows={r.byProduct.map((row) => [
+              row.name,
+              String(row.quantity),
+              formatMoney(row.amountMinor),
+            ])}
+          />
+          <ReportTable
+            title="Categorías"
+            headers={["Categoría", "Cantidad", "Facturación"]}
+            rows={r.byCategory.map((row) => [
+              row.name,
+              String(row.quantity),
+              formatMoney(row.amountMinor),
+            ])}
+          />
+        </div>
+      );
+    case "payments": {
+      const total = r.byPaymentMethod.reduce(
+        (sum, row) => sum + row.amountMinor,
+        0,
+      );
+      const canShare =
+        total > 0 && r.byPaymentMethod.every((row) => row.amountMinor >= 0);
+      return (
+        <div className="reports-detail-grid">
+          <ReportTable
+            title="Canales"
+            headers={["Canal", "Pedidos", "Facturación"]}
+            rows={r.byType.map((row) => [
+              typeLabels[row.type],
+              String(row.orderCount),
+              formatMoney(row.amountMinor),
+            ])}
+          />
+          <ReportTable
+            title="Medios de pago"
+            headers={["Medio", "Participación", "Importe"]}
+            rows={r.byPaymentMethod.map((row) => [
+              row.name,
+              canShare ? percent.format(row.amountMinor / total) : "—",
+              formatMoney(row.amountMinor),
+            ])}
+          />
+        </div>
+      );
+    }
+    case "people":
+      return (
+        <div className="reports-detail-grid">
+          <ReportTable
+            title="Ventas por hora"
+            headers={["Hora", "Pedidos", "Facturación"]}
+            rows={r.byHour.map((row) => [
+              String(row.hour).padStart(2, "0") + ":00",
+              String(row.orderCount),
+              formatMoney(row.amountMinor),
+            ])}
+          />
+          <ReportTable
+            title="Por mozo / operador"
+            headers={["Usuario", "Pedidos", "Facturación"]}
+            rows={r.byWaiter.map((row) => [
+              row.name,
+              String(row.orderCount),
+              formatMoney(row.amountMinor),
+            ])}
+          />
+        </div>
+      );
+    case "cash":
+      return (
+        <>
+          <ReportsCashTable cash={r.cash} />
+          <div className="reports-detail-grid">
+            <ReportStats
+              title="Caja acumulada"
+              rows={[
+                ["Cambio inicial", r.cash.openingMinor],
+                ["Ingresos", r.cash.incomeMinor],
+                ["Gastos", r.cash.expenseMinor],
+                ["Retiros", r.cash.withdrawalMinor],
+                ["Devoluciones", r.cash.refundMinor],
+              ]}
+            />
+            <ReportStats
+              title="Saldos de reparto"
+              rows={[
+                ["Repartidores deben", r.delivery.pendingDriverOwesMinor],
+                ["Negocio debe", r.delivery.pendingBusinessOwesMinor],
+              ]}
+            />
+          </div>
+        </>
+      );
+  }
 }
+const percent = new Intl.NumberFormat("es-AR", {
+  style: "percent",
+  maximumFractionDigits: 1,
+});
+
 function ReportTable({
   title,
   headers,
@@ -310,43 +286,30 @@ function ReportTable({
   rows: string[][];
 }) {
   return (
-    <Card className="overflow-hidden">
-      <div className="border-b border-slate-100 px-4 py-3">
-        <h3 className="text-sm font-bold">{title}</h3>
-      </div>
+    <Card className="reports-detail-card">
+      <h3>{title}</h3>
       {rows.length ? (
         <div className="overflow-x-auto">
-          <table
-            className={headers.length > 3 ? "dn-table min-w-[640px]" : "dn-table"}
-          >
+          <table aria-label={title} className="dn-table">
             <thead>
               <tr>
-                {headers.map((header, index) => (
-                  <th
-                    key={header}
-                    className={
-                      index
-                        ? "text-right whitespace-nowrap"
-                        : "whitespace-nowrap"
-                    }
-                  >
-                    {header}
+                {headers.map((h, k) => (
+                  <th scope="col" key={h} className={k ? "text-right" : ""}>
+                    {h}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, index) => (
-                <tr key={`${row[0]}-${index}`}>
-                  {row.map((cell, cellIndex) => (
+              {rows.map((cells, index) => (
+                <tr key={index}>
+                  {cells.map((cell, k) => (
                     <td
-                      key={cellIndex}
+                      key={k}
                       className={
-                        cellIndex
-                          ? "whitespace-nowrap text-right font-semibold"
-                          : headers.length > 3
-                            ? "font-semibold"
-                            : "font-semibold [overflow-wrap:anywhere]"
+                        k
+                          ? "text-right whitespace-nowrap"
+                          : "[overflow-wrap:anywhere]"
                       }
                     >
                       {cell}
@@ -358,20 +321,29 @@ function ReportTable({
           </table>
         </div>
       ) : (
-        <div className="grid h-32 place-items-center text-xs text-slate-600">
-          Sin datos para el rango
-        </div>
+        <p className="reports-empty">Sin datos para el rango</p>
       )}
     </Card>
   );
 }
-function Stat({ label, value }: { label: string; value: string }) {
+function ReportStats({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: [string, number][];
+}) {
   return (
-    <div className="rounded-lg bg-slate-50 p-3">
-      <dt className="text-xs font-bold uppercase text-slate-600">
-        {label}
-      </dt>
-      <dd className="mt-1 font-extrabold">{value}</dd>
-    </div>
+    <Card className="reports-detail-card">
+      <h3>{title}</h3>
+      <dl className="reports-stat-list">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{formatMoney(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
   );
 }

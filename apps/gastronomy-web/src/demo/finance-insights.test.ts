@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDemoApi, type DemoStorage } from "./demo-api";
 
 class MemoryStorage implements DemoStorage {
@@ -15,7 +15,12 @@ class MemoryStorage implements DemoStorage {
 }
 
 describe("informe financiero demo", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("conserva venta recobrada y muestra agenda con vencimiento originado antes del rango", async () => {
+    // A correction can record all three movements within the same millisecond.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-20T18:00:00Z"));
     const api = createDemoApi(new MemoryStorage());
     const session = (await api.bootstrap()).cashSession!;
     const before = await api.getFinanceReport({
@@ -63,6 +68,9 @@ describe("informe financiero demo", () => {
       to: session.businessDate,
     });
     expect(report.salesMinor).toBe(before.salesMinor + order.totalMinor);
+    const movements = report.orderMoneyDetails.find(item => item.orderId === order.id)!.movements;
+    expect(new Set(movements.map(event => event.occurredAt)).size).toBe(1);
+    expect(movements.map(event => event.kind)).toEqual(["PAYMENT", "REFUND", "PAYMENT"]);
     expect(
       report.orderMoneyDetails.find((item) => item.orderId === order.id)
         ?.recoveredMinor,

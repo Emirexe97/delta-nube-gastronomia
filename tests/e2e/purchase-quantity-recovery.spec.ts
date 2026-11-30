@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { openPurchaseAction } from "./purchase-detail-fixture";
 import {
   test,
   expect,
@@ -123,15 +124,14 @@ async function fixture() {
   await page.reload();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
   await expect(
-    page.getByText("Proveedor cantidad original", { exact: true }),
+    page.getByRole("heading", { name: "Proveedor cantidad original", exact: true }),
   ).toBeVisible();
   return purchase;
 }
 
-async function openQuantity() {
-  await page
-    .getByRole("button", { name: "Corregir cantidad", exact: true })
-    .click();
+async function openQuantity(purchase: any) {
+  const zoom = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor());
+  await openPurchaseAction(page, purchase, "Corregir cantidad", zoom === 2);
   const dialog = page.getByRole("dialog", {
     name: "Corregir cantidad de compra",
     exact: true,
@@ -248,7 +248,7 @@ test("quantity correction composes with cost correction and preserves stock, cas
   await page.reload();
   await expect(page.getByText("3,5", { exact: false })).toBeVisible();
   await expect(page.getByText("2,5", { exact: false })).toBeVisible();
-  const quantityDialog = await openQuantity();
+  const quantityDialog = await openQuantity(purchase);
   await fillQuantity(quantityDialog, "3,5");
   await expect(
     quantityDialog
@@ -269,12 +269,12 @@ test("quantity correction composes with cost correction and preserves stock, cas
 });
 
 test("zero quantity and invalid PIN are rejected while correction fields remain recoverable", async () => {
-  await fixture();
-  const trigger = page.getByRole("button", {
+  const purchase = await fixture();
+  const trigger = page.getByRole("region", { name: "Detalle del ingreso", exact: true }).getByRole("button", {
     name: "Corregir cantidad",
     exact: true,
   });
-  const dialog = await openQuantity();
+  const dialog = await openQuantity(purchase);
   await fillQuantity(dialog, "0", "0000");
   await dialog
     .getByRole("button", { name: "Guardar cantidad", exact: true })
@@ -286,7 +286,7 @@ test("zero quantity and invalid PIN are rejected while correction fields remain 
   await dialog.getByLabel("PIN autorizador", { exact: true }).fill("748259");
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(trigger).toBeFocused();
-  const reopened = await openQuantity();
+  const reopened = await openQuantity(purchase);
   await fillQuantity(reopened, "3,5", "0000");
   await reopened
     .getByRole("button", { name: "Guardar cantidad", exact: true })
@@ -300,17 +300,17 @@ test("zero quantity and invalid PIN are rejected while correction fields remain 
 
 test("stale revision keeps fields, Escape restores focus, and pending IPC cannot duplicate or dismiss", async () => {
   const purchase = await fixture();
-  const trigger = page.getByRole("button", {
+  const trigger = page.getByRole("region", { name: "Detalle del ingreso", exact: true }).getByRole("button", {
     name: "Corregir cantidad",
     exact: true,
   });
-  let dialog = await openQuantity();
+  let dialog = await openQuantity(purchase);
   await fillQuantity(dialog, "3,5");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
 
-  dialog = await openQuantity();
+  dialog = await openQuantity(purchase);
   await fillQuantity(dialog, "3,5");
   await page.evaluate(async (purchase) => {
     const item = purchase.items[0];
@@ -331,7 +331,7 @@ test("stale revision keeps fields, Escape restores focus, and pending IPC cannot
   await expect(dialog.getByLabel("Cantidad correcta", { exact: true })).toHaveValue("3,5");
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
 
-  dialog = await openQuantity();
+  dialog = await openQuantity(purchase);
   await fillQuantity(dialog, "4");
   await app.evaluate(({ ipcMain }) => {
     const original = (ipcMain as any)._invokeHandlers.get(
@@ -359,11 +359,11 @@ test("stale revision keeps fields, Escape restores focus, and pending IPC cannot
 });
 
 test("native 200 percent zoom keeps quantity correction reachable without horizontal overflow", async () => {
-  await fixture();
+  const purchase = await fixture();
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(2),
   );
-  const dialog = await openQuantity();
+  const dialog = await openQuantity(purchase);
   await fillQuantity(dialog, "3,5");
   await dialog
     .getByRole("button", { name: "Guardar cantidad", exact: true })

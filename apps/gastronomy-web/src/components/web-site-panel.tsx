@@ -6,7 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Card, Field, Input } from "@gastronomy/ui";
+import { Button, Card, Field, Input, confirmPosAction } from "@gastronomy/ui";
 import type { ProductDto, WebSiteStatus } from "@gastronomy/contracts";
 import { humanError } from "../lib";
 import { normalizeSiteSlug, siteChoice } from "./web-site-input";
@@ -384,30 +384,54 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
     setError(null);
     saveBranding.reset();
   };
-  const selectProduct = (next: ProductDto) => {
+  const productSelectionPending = useRef(false);
+  const selectProduct = async (next: ProductDto) => {
+    if (productSelectionPending.current) return;
     if (selectedProduct?.id === next.id) return;
     if (getStorefrontProductPrice(next) === null) return;
-    if (
-      productPhotoChanged &&
-      !window.confirm(
-        "La foto de este producto tiene cambios sin publicar. ¿Descartarla y cambiar de producto?",
-      )
-    )
-      return;
+    if (productPhotoChanged) {
+      productSelectionPending.current = true;
+      let confirmed = false;
+      try {
+        confirmed = await confirmPosAction({
+          title: "¿Descartar la foto sin publicar?",
+          description:
+            "La foto de este producto tiene cambios sin publicar. Si cambiás de producto, se perderán.",
+          confirmLabel: "Descartar cambios",
+          cancelLabel: "Seguir editando",
+          destructive: true,
+          context: "Sitio web / Fotos de productos",
+        });
+      } finally {
+        productSelectionPending.current = false;
+      }
+      if (!confirmed) return;
+    }
     setSelectedProduct(next);
     setProductQuery("");
     setProductPhotoSrc(null);
     setProductPhotoChanged(false);
     setProductPhotoError(null);
   };
-  const clearSelectedProduct = () => {
-    if (
-      productPhotoChanged &&
-      !window.confirm(
-        "La foto de este producto tiene cambios sin publicar. ¿Descartarla y quitar el producto de la vista previa?",
-      )
-    )
-      return;
+  const clearSelectedProduct = async () => {
+    if (productSelectionPending.current) return;
+    if (productPhotoChanged) {
+      productSelectionPending.current = true;
+      let confirmed = false;
+      try {
+        confirmed = await confirmPosAction({
+          title: "¿Quitar el producto de la vista previa?",
+          description: "La foto tiene cambios sin publicar. Si continuás, se perderán.",
+          confirmLabel: "Descartar cambios",
+          cancelLabel: "Seguir editando",
+          destructive: true,
+          context: "Sitio web / Fotos de productos",
+        });
+      } finally {
+        productSelectionPending.current = false;
+      }
+      if (!confirmed) return;
+    }
     productPhotoRequestId.current += 1;
     setSelectedProduct(null);
     setProductPublishedPhoto(null);

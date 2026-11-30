@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import type {
   BootstrapDto,
   CashMovementDto,
@@ -7,7 +8,6 @@ import type {
   CashMovementType,
   CashSessionDto,
   CloseCashSessionInput,
-  DashboardSummaryDto,
   ReverseCashMovementInput,
 } from "@gastronomy/contracts";
 import {
@@ -19,7 +19,8 @@ import {
   PlusCircle,
   Receipt,
   WarningCircle,
-  ShieldCheck,
+  ArrowsLeftRight,
+  ClockCounterClockwise,
 } from "@phosphor-icons/react";
 import {
   Badge,
@@ -31,6 +32,15 @@ import {
   Select,
   Textarea,
 } from "@gastronomy/ui";
+import {
+  OperationDialog,
+  OperationFooter,
+  OperationGrid,
+  OperationMetric,
+  OperationNote,
+  OperationSection,
+} from "../components/operation-dialog";
+import { OperationReview } from "../components/operation-review";
 import { useApiMutation } from "../api";
 import { cashClosingTotals } from "@gastronomy/domain";
 import {
@@ -48,6 +58,16 @@ import {
   statusLabels,
   typeLabels,
 } from "../lib";
+import { CashShiftBoard, CashShiftHeader } from "./cash-shift-board";
+import { cashMethodSummary } from "./cash-method-summary";
+import { cashDrawerComposition, reversalCashEffect } from "./cash-drawer-composition";
+
+const cashTabs = [
+  { id: "current", view: "", label: "Turno actual", icon: CashRegister },
+  { id: "sales", view: "ventas", label: "Ventas", icon: Receipt },
+  { id: "movements", view: "movimientos", label: "Movimientos", icon: ArrowsLeftRight },
+  { id: "history", view: "historial", label: "Historial", icon: ClockCounterClockwise },
+] as const;
 
 export function CashPage({ data }: { data: BootstrapDto }) {
   const queryClient = useQueryClient();
@@ -59,7 +79,14 @@ export function CashPage({ data }: { data: BootstrapDto }) {
   const [reverseMovement, setReverseMovement] = useState<CashMovementDto | null>(
     null,
   );
-  const [activeTab, setActiveTab] = useState<"current" | "sales" | "movements" | "history">("current");
+  const [params, setParams] = useSearchParams();
+  const activeTab = cashTabs.find((tab) => tab.view === params.get("vista"))?.id ?? "current";
+  const setActiveView = (view: typeof cashTabs[number]["view"]) => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    if (view) next.set("vista", view);
+    else next.delete("vista");
+    return next;
+  }, { replace: true });
   const [salesPage, setSalesPage] = useState(1);
   const [movementsLimit, setMovementsLimit] = useState(100);
   const [auditOpen, setAuditOpen] = useState(false);
@@ -94,25 +121,19 @@ export function CashPage({ data }: { data: BootstrapDto }) {
     }
     return totals;
   }, [paidOrders]);
-  const paymentTotals = useMemo(() => {
-    const map = new Map<string, { name: string; amountMinor: number }>();
-    for (const order of paidOrders) {
-      for (const payment of order.payments) {
-        if (payment.status === "REFUNDED") continue;
-        const net = payment.amountMinor - payment.refundedMinor;
-        const item = map.get(payment.methodCode);
-        if (item) {
-          item.amountMinor += net;
-        } else {
-          map.set(payment.methodCode, {
-            name: payment.methodName || payment.methodCode,
-            amountMinor: net,
-          });
-        }
-      }
-    }
-    return map;
-  }, [paidOrders]);
+  const methodItems = useMemo(() => {
+    if (!session) return [];
+    // Native sessions attribute payments to this drawer, even across business days.
+    // Older snapshots can lack this aggregate: fall back to the session's paid orders only.
+    const sales = session.salesByPaymentMethod ?? paidOrders.flatMap((order) =>
+      order.payments.filter((payment) => payment.status !== "REFUNDED").map((payment) => ({
+        code: payment.methodCode,
+        name: payment.methodName || payment.methodCode,
+        amountMinor: payment.amountMinor - payment.refundedMinor,
+      })),
+    );
+    return cashMethodSummary(sales, session.movements ?? [], data.paymentMethods);
+  }, [session, paidOrders, data.paymentMethods]);
   const {
     pendingDeliveryLedger,
     pendingDriverOwesMinor,
@@ -147,92 +168,29 @@ export function CashPage({ data }: { data: BootstrapDto }) {
     [data.orders, session?.id],
   );
   return (
-    <div className="panel-enter mx-auto max-w-[1200px] space-y-4">
-      <div>
+    <div className="panel-enter cash-shift-workspace">
+      {session ? (
+        <CashShiftHeader
+          session={session}
+          onAudit={() => { setAuditSessionId(session.id); setAuditOpen(true); }}
+          onMovement={() => setMovementOpen(true)}
+        />
+      ) : (
         <h2 className="text-lg font-extrabold">Caja y día comercial</h2>
-      </div>
-      <nav aria-label="Secciones de caja" className="sticky top-0 z-10 -mx-1 flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white/95 p-1 shadow-sm">
-        {([['current', 'Turno actual'], ['sales', 'Ventas'], ['movements', 'Movimientos'], ['history', 'Historial']] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-current={activeTab === value ? "page" : undefined} onClick={() => setActiveTab(value)} className={`whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition ${activeTab === value ? "bg-slate-950 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
-            {label}
+      )}
+      <nav className="cash-shift-tabs" aria-label="Secciones de caja">
+        {cashTabs.map((tab) => (
+          <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => setActiveView(tab.view)}>
+            <tab.icon size={16} aria-hidden="true" />{tab.label}
           </button>
         ))}
       </nav>
+      <div className="space-y-4">
       {session ? (
         <>
-          {activeTab === "current" ? (
-          <>
-          <Card className="overflow-hidden">
-            <div className="grid items-stretch gap-px bg-slate-200 md:grid-cols-4">
-              <CashHeader label="Caja">
-                <p className="text-2xl font-extrabold">#{session.number}</p>
-                <Badge tone="green">Abierta</Badge>
-              </CashHeader>
-              <CashHeader label="Día comercial">
-                <p className="mt-1 text-lg font-extrabold">
-                  {session.businessDate}
-                </p>
-                <p className="text-xs text-slate-600">
-                  Apertura {new Date(session.openedAt).toLocaleString("es-AR")}
-                </p>
-              </CashHeader>
-              <CashHeader label="Cambio inicial">
-                <p className="mt-1 text-lg font-extrabold">
-                  {formatMoney(session.openingAmountMinor)}
-                </p>
-              </CashHeader>
-              <div className="flex min-h-[104px] flex-col justify-center bg-slate-950 p-4 text-white">
-                <SmallLabel dark>Efectivo esperado en caja</SmallLabel>
-                <p className="mt-1 text-2xl font-extrabold">
-                  {formatMoney(session.expectedAmountMinor)}
-                </p>
-                <p className="mt-1 text-xs leading-4 text-slate-300">Incluye el cambio inicial</p>
-              </div>
-            </div>
-          </Card>
-          <section className="grid gap-3 md:grid-cols-3">
-            <ActionCard
-              icon={<PlusCircle size={21} />}
-              title="Registrar movimiento"
-              description="Ingreso, gasto, retiro o ajuste con motivo"
-              onClick={() => setMovementOpen(true)}
-            />
-            <ActionCard
-              icon={<Lock size={21} />}
-              title="Conciliar y cerrar caja"
-              description="Contar efectivo, definir cambio final y revisar diferencias"
-              onClick={() => setCloseOpen(true)}
-              danger
-            />
-            <ActionCard
-              icon={<ShieldCheck size={21} />}
-              title="Auditar turno"
-              description="Cierre, pedidos, cobros, movimientos y repartidores"
-              onClick={() => { setAuditSessionId(session.id); setAuditOpen(true); }}
-            />
-          </section>
-          <section className="grid gap-3 lg:grid-cols-2">
-            <CashBreakdown session={session} />
-            <div className="space-y-2">
-              <PaymentMethodSummary
-                salesByPaymentMethod={
-                  session.salesByPaymentMethod ??
-                  [...paymentTotals].map(([code, value]) => ({
-                    code,
-                    ...value,
-                  }))
-                }
-                movements={session.movements}
-                allPaymentMethods={data.paymentMethods}
-              />
-              <p className="rounded-xl border border-sky-100 bg-sky-50 p-3 text-xs text-sky-800">
-                Las ventas con tarjeta o transferencia impactan el resumen, pero
-                no aumentan el efectivo esperado de esta caja.
-              </p>
-            </div>
-          </section>
-          </>
-          ) : null}
+          {activeTab === "current" && (
+            <CashShiftBoard session={session} methods={methodItems} onClose={() => setCloseOpen(true)} />
+          )}
           {activeTab === "sales" ? (
           <>
           <Card className="overflow-hidden">
@@ -437,7 +395,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
           ) : null}
         </>
       ) : activeTab === "history" ? null : activeTab !== "current" ? (
-        <Card className="p-5"><p className="text-sm">La caja está cerrada. Podés consultar las ventas y los movimientos de cada turno en el historial.</p><Button className="mt-3" variant="secondary" onClick={() => setActiveTab("history")}>Ir al historial</Button></Card>
+        <Card className="p-5"><p className="text-sm">La caja está cerrada. Podés consultar las ventas y los movimientos de cada turno en el historial.</p><Button className="mt-3" variant="secondary" onClick={() => setActiveView("historial")}>Ir al historial</Button></Card>
       ) : (
         <Card className="grid min-h-[380px] place-items-center p-8 text-center">
           <div className="max-w-md">
@@ -457,18 +415,25 @@ export function CashPage({ data }: { data: BootstrapDto }) {
           </div>
         </Card>
       )}
+      {activeTab === "history" && (
+        <CashSessionHistory
+          onReport={(id) => { setReportSessionId(id); setReportOpen(true); }}
+          onAudit={(id) => { setAuditSessionId(id); setAuditOpen(true); }}
+        />
+      )}
+      </div>
       <OpenCashModal open={openModal} onClose={() => setOpenModal(false)} />
-      <MovementModal
-        open={movementOpen}
-        paymentMethods={data.paymentMethods}
-        onClose={() => setMovementOpen(false)}
-      />
+      {movementOpen && (
+        <MovementModal
+          paymentMethods={data.paymentMethods}
+          onClose={() => setMovementOpen(false)}
+        />
+      )}
       {session ? (
         <CloseCashModal
           open={closeOpen}
           session={session}
-          paymentMethods={data.dashboard.byPaymentMethod}
-          allPaymentMethods={data.paymentMethods}
+          methodItems={methodItems}
           pendingOrderCount={pendingOrderCount}
           pendingDeliveryCount={pendingDeliveryLedger.length}
           pendingDriverOwesMinor={pendingDriverOwesMinor}
@@ -486,15 +451,6 @@ export function CashPage({ data }: { data: BootstrapDto }) {
             setReportSessionId(closed.id);
             setReportOpen(true);
           }}
-        />
-      ) : null}
-      {activeTab === "history" ? (
-        <CashSessionHistory
-          onReport={(id) => {
-            setReportSessionId(id);
-            setReportOpen(true);
-          }}
-          onAudit={(id) => { setAuditSessionId(id); setAuditOpen(true); }}
         />
       ) : null}
       <CashSessionReportModal
@@ -515,51 +471,6 @@ export function CashPage({ data }: { data: BootstrapDto }) {
   );
 }
 
-function CashHeader({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-[104px] flex-col justify-center bg-white p-4">
-      <SmallLabel>{label}</SmallLabel>
-      {children}
-    </div>
-  );
-}
-
-function ActionCard({
-  icon,
-  title,
-  description,
-  onClick,
-  danger,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  onClick(): void;
-  danger?: boolean;
-}) {
-  return (
-    <button onClick={onClick} className="text-left">
-      <Card className="h-full p-4 transition hover:border-brand-300 hover:shadow-md">
-        <div
-          className={`grid h-10 w-10 place-items-center rounded-xl ${
-            danger ? "bg-rose-50 text-rose-600" : "bg-brand-50 text-brand-600"
-          }`}
-        >
-          {icon}
-        </div>
-        <p className="mt-3 text-sm font-bold">{title}</p>
-        <p className="mt-1 text-xs text-slate-600">{description}</p>
-      </Card>
-    </button>
-  );
-}
-
 function OpenCashModal({ open, onClose }: { open: boolean; onClose(): void }) {
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
@@ -573,12 +484,14 @@ function OpenCashModal({ open, onClose }: { open: boolean; onClose(): void }) {
     if (!mutation.isPending) onClose();
   };
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={close}
       closeDisabled={mutation.isPending}
       title="Abrir caja"
-      description="El día comercial se toma de este momento"
+      area="Caja"
+      crumb="Turno · Fondo inicial"
+      width={680}
     >
       <form
         onSubmit={(event) => {
@@ -590,45 +503,56 @@ function OpenCashModal({ open, onClose }: { open: boolean; onClose(): void }) {
             note: note || undefined,
           });
         }}
-        className="grid gap-4"
+        className="op-form grid gap-4"
       >
-        <Field label="Cambio / fondo inicial">
-          <Input
-            autoFocus
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-            inputMode="decimal"
-            placeholder="50000"
-            required
-          />
-        </Field>
-        <Field label="Observación">
-          <Textarea
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            placeholder="Opcional"
-          />
-        </Field>
+        <OperationSection title="Apertura de turno">
+          <OperationGrid>
+            <Field label="Cambio / fondo inicial">
+              <Input
+                autoFocus
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+                inputMode="decimal"
+                placeholder="50000"
+                required
+              />
+            </Field>
+            <Field label="Observación">
+              <Textarea
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="Opcional"
+              />
+            </Field>
+          </OperationGrid>
+        </OperationSection>
+        <OperationNote>
+          El día comercial queda fijado al abrir la caja. La apertura habilita mesas,
+          pedidos y cobros.
+        </OperationNote>
         {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={close} disabled={mutation.isPending}>
+        <OperationFooter>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={close}
+            disabled={mutation.isPending}
+          >
             Cancelar
           </Button>
           <Button type="submit" disabled={mutation.isPending}>
             Abrir caja
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
 function MovementModal({
-  open,
   paymentMethods,
   onClose,
 }: {
-  open: boolean;
   paymentMethods: BootstrapDto["paymentMethods"];
   onClose(): void;
 }) {
@@ -643,17 +567,6 @@ function MovementModal({
   const [authorizerPin, setAuthorizerPin] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (open) {
-      setType("EXPENSE");
-      setPaymentMethodCode(defaultMethodCode);
-      setAmount("");
-      setReason("");
-      setAuthorizerPin("");
-      setError(null);
-    }
-  }, [open, defaultMethodCode]);
-
   const mutation = useApiMutation(
     (input: CashMovementInput) => window.gastronomy.registerCashMovement(input),
     { onSuccess: onClose, onError: (value) => setError(humanError(value)) },
@@ -665,13 +578,19 @@ function MovementModal({
     type === "WITHDRAWAL" ||
     type === "EXPENSE" ||
     (type === "ADJUSTMENT" && amount.trim().startsWith("-"));
+  const method = paymentMethods.find((item) => item.code === paymentMethodCode);
+  const movementLabel = {
+    INCOME: "Ingreso", EXPENSE: "Gasto", WITHDRAWAL: "Retiro", ADJUSTMENT: "Ajuste",
+  }[type];
   return (
-    <Modal
-      open={open}
+    <OperationDialog
+      open
       onClose={close}
       closeDisabled={mutation.isPending}
       title="Movimiento de caja"
-      description="Los movimientos sensibles nunca se eliminan"
+      area="Caja"
+      crumb={`Turno · ${movementLabel} manual`}
+      width={700}
     >
       <form
         onSubmit={(event) => {
@@ -681,9 +600,7 @@ function MovementModal({
             amount.startsWith("-") ? amount.slice(1) : amount,
           );
           const value =
-            type === "ADJUSTMENT" &&
-            amount.trim().startsWith("-") &&
-            parsed != null
+            type === "ADJUSTMENT" && amount.trim().startsWith("-") && parsed != null
               ? -parsed
               : parsed;
           if (value == null) return setError("Importe inválido.");
@@ -701,83 +618,105 @@ function MovementModal({
             ...(needsAuthorization ? { authorizerPin } : {}),
           });
         }}
-        className="grid gap-4"
+        className="op-form grid gap-4"
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Tipo">
-            <Select
-              value={type}
-              onChange={(event) => {
-                setType(event.target.value as CashMovementInput["type"]);
-                setAuthorizerPin("");
-              }}
-            >
-              <option value="INCOME">Ingreso</option>
-              <option value="EXPENSE">Gasto</option>
-              <option value="WITHDRAWAL">Retiro</option>
-              <option value="ADJUSTMENT">Ajuste</option>
-            </Select>
-          </Field>
-          <Field label="Medio">
-            <Select
-              value={paymentMethodCode}
-              onChange={(event) => setPaymentMethodCode(event.target.value)}
-            >
-              {paymentMethods
-                .filter((m) => m.active && m.code !== "ACCOUNT")
-                .map((m) => (
-                  <option key={m.code} value={m.code}>
-                    {m.name}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label="Importe">
-          <Input
-            autoFocus
-            inputMode="decimal"
-            value={amount}
-            onChange={(event) => {
-              setAmount(event.target.value);
-              if (
-                type === "ADJUSTMENT" &&
-                !event.target.value.trim().startsWith("-")
-              )
-                setAuthorizerPin("");
-            }}
-            placeholder={
-              type === "ADJUSTMENT" ? "Positivo o negativo" : undefined
-            }
-          />
-        </Field>
-        <Field label="Motivo">
-          <Textarea
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            required
-          />
-        </Field>
-        {type === "WITHDRAWAL" ||
-        type === "EXPENSE" ||
-        (type === "ADJUSTMENT" && amount.trim().startsWith("-")) ? (
-          <Field label="PIN de autorización">
-            <Input
-              type="password"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={8}
-              value={authorizerPin}
-              onChange={(event) =>
-                setAuthorizerPin(event.target.value.replace(/\D/g, ""))
-              }
+        <OperationSection title="Datos del movimiento">
+          <OperationGrid>
+            <Field label="Tipo">
+              <Select
+                value={type}
+                onChange={(event) => {
+                  setType(event.target.value as CashMovementInput["type"]);
+                  setAuthorizerPin("");
+                }}
+              >
+                <option value="INCOME">Ingreso</option>
+                <option value="EXPENSE">Gasto</option>
+                <option value="WITHDRAWAL">Retiro</option>
+                <option value="ADJUSTMENT">Ajuste</option>
+              </Select>
+            </Field>
+            <Field label="Medio">
+              <Select
+                value={paymentMethodCode}
+                onChange={(event) => setPaymentMethodCode(event.target.value)}
+              >
+                {paymentMethods
+                  .filter((m) => m.active && m.code !== "ACCOUNT")
+                  .map((m) => (
+                    <option key={m.code} value={m.code}>
+                      {m.name}
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+          </OperationGrid>
+          <OperationGrid>
+            <Field label="Importe">
+              <Input
+                autoFocus
+                inputMode="decimal"
+                value={amount}
+                onChange={(event) => {
+                  setAmount(event.target.value);
+                  if (type === "ADJUSTMENT" && !event.target.value.trim().startsWith("-"))
+                    setAuthorizerPin("");
+                }}
+                placeholder={type === "ADJUSTMENT" ? "Positivo o negativo" : undefined}
+              />
+            </Field>
+          </OperationGrid>
+        </OperationSection>
+        <OperationSection title="Detalle del movimiento">
+          <Field label="Motivo">
+            <Textarea
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
               required
             />
           </Field>
+        </OperationSection>
+        <OperationNote>
+          {!method
+            ? "Elegí un medio para ver su efecto en el efectivo esperado."
+            : !method.affectsCash
+              ? "Este medio no modifica el efectivo esperado de caja."
+              : type === "ADJUSTMENT" && !amount.trim()
+                ? "El signo del ajuste indica si el efectivo aumenta o disminuye."
+                : requiresAuthorization
+                  ? "El movimiento descuenta efectivo de caja."
+                  : "El movimiento suma efectivo a la caja."}{" "}
+          No se cuenta como venta.
+        </OperationNote>
+        {type === "WITHDRAWAL" ||
+        type === "EXPENSE" ||
+        (type === "ADJUSTMENT" && amount.trim().startsWith("-")) ? (
+          <OperationSection title="Autorización">
+            <OperationGrid columns={1}>
+              <Field label="PIN de autorización">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={8}
+                  value={authorizerPin}
+                  onChange={(event) =>
+                    setAuthorizerPin(event.target.value.replace(/\D/g, ""))
+                  }
+                  required
+                />
+              </Field>
+            </OperationGrid>
+          </OperationSection>
         ) : null}
         {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={close} disabled={mutation.isPending}>
+        <OperationFooter>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={close}
+            disabled={mutation.isPending}
+          >
             Cancelar
           </Button>
           <Button
@@ -792,23 +731,26 @@ function MovementModal({
                 !/^\d{4,8}$/.test(authorizerPin))
             }
           >
-            {mutation.isPending
-              ? requiresAuthorization
-                ? "Verificando autorización…"
-                : "Registrando…"
-              : <>{type === "INCOME" ? <ArrowUp /> : <ArrowDown />} Registrar</>}
+            {mutation.isPending ? (
+              requiresAuthorization ? (
+                "Verificando autorización…"
+              ) : (
+                "Registrando…"
+              )
+            ) : (
+              <>{type === "INCOME" ? <ArrowUp /> : <ArrowDown />} Registrar</>
+            )}
           </Button>
-        </div>
+        </OperationFooter>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }
 
 function CloseCashModal({
   open,
   session,
-  paymentMethods,
-  allPaymentMethods,
+  methodItems,
   pendingOrderCount,
   pendingDeliveryCount,
   pendingDriverOwesMinor,
@@ -819,8 +761,7 @@ function CloseCashModal({
 }: {
   open: boolean;
   session: CashSessionDto;
-  paymentMethods: DashboardSummaryDto["byPaymentMethod"];
-  allPaymentMethods?: BootstrapDto["paymentMethods"];
+  methodItems: ReturnType<typeof cashMethodSummary>;
   pendingOrderCount: number;
   pendingDeliveryCount: number;
   pendingDriverOwesMinor: number;
@@ -907,52 +848,51 @@ function CloseCashModal({
     });
   };
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={onClose}
-      title={
-        reviewing ? "Confirmar cierre definitivo" : "Conciliar y cerrar caja"
-      }
-      description={
-        reviewing
-          ? "Revisá los importes: esta acción finaliza el día comercial"
-          : "El arqueo y el cambio para la próxima apertura se registran por separado"
-      }
+      closeDisabled={mutation.isPending}
+      title={reviewing ? "Confirmar cierre definitivo" : "Conciliar y cerrar caja"}
+      area="Caja"
+      crumb={reviewing ? "Turno · Confirmación" : "Turno · Arqueo"}
+      width={reviewing ? 740 : 820}
     >
       {reviewing ? (
-        <div className="grid gap-4">
-          <div className="flex gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
-            <WarningCircle
-              className="mt-0.5 shrink-0 text-brand-700"
-              size={22}
-            />
-            <p className="text-xs leading-5 text-slate-600">
-              La diferencia corresponde al arqueo. La variación de cambio solo
-              indica cuánto fondo se dejará respecto de la apertura.
-            </p>
-          </div>
-          <div className="grid gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-2">
-            <ReviewValue
-              label="Esperado sin cambio"
-              value={closingTotals.expectedAmountMinor}
-            />
-            <ReviewValue label="Contado sin cambio" value={closingTotals.countedAmountMinor ?? 0} />
-            <ReviewValue
-              label="Diferencia de arqueo"
-              value={differenceMinor ?? 0}
-              danger={differenceMinor !== 0}
-            />
-            <ReviewValue label="Cambio final" value={closingFloatMinor ?? 0} />
-            <ReviewValue
-              label="Variación del cambio"
-              value={floatDifferenceMinor ?? 0}
-            />
-            <ReviewValue
-              label="Efectivo a retirar"
-              value={cashRemovedMinor ?? 0}
-              emphasized
-            />
-          </div>
+        <div className="op-form grid gap-4">
+          <OperationNote tone="warning">
+            La diferencia corresponde al arqueo. La variación de cambio solo indica cuánto
+            fondo se dejará respecto de la apertura.
+          </OperationNote>
+          <OperationSection title="Resumen del cierre">
+            <OperationGrid columns={3}>
+              <OperationMetric
+                label="Esperado sin cambio"
+                value={formatMoney(closingTotals.expectedAmountMinor)}
+              />
+              <OperationMetric
+                label="Contado sin cambio"
+                value={formatMoney(closingTotals.countedAmountMinor ?? 0)}
+              />
+              <OperationMetric
+                label="Diferencia de arqueo"
+                value={formatMoney(differenceMinor ?? 0)}
+                tone={differenceMinor !== 0 ? "warning" : "neutral"}
+              />
+              <OperationMetric
+                label="Cambio final"
+                value={formatMoney(closingFloatMinor ?? 0)}
+              />
+              <OperationMetric
+                label="Variación del cambio"
+                value={formatMoney(floatDifferenceMinor ?? 0)}
+              />
+              <OperationMetric
+                label="Efectivo a retirar"
+                value={formatMoney(cashRemovedMinor ?? 0)}
+                tone="positive"
+              />
+            </OperationGrid>
+          </OperationSection>
           {reason.trim() ? (
             <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
               <strong>Observación: </strong>
@@ -960,12 +900,8 @@ function CloseCashModal({
             </p>
           ) : null}
           {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setReviewing(false)}
-            >
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={() => setReviewing(false)}>
               <ArrowLeft /> Volver a revisar
             </Button>
             <Button
@@ -976,7 +912,7 @@ function CloseCashModal({
             >
               <Lock /> Confirmar cierre definitivo
             </Button>
-          </div>
+          </OperationFooter>
         </div>
       ) : (
         <form
@@ -984,63 +920,70 @@ function CloseCashModal({
             event.preventDefault();
             if (valid) setReviewing(true);
           }}
-          className="grid gap-4"
+          className="op-form grid gap-4"
         >
-          <CashBreakdown session={session} closingFloatMinor={closingFloatMinor ?? session.openingAmountMinor} />
+          <OperationSection title="Composición del efectivo esperado">
+            <CashBreakdown
+              session={session}
+              closingFloatMinor={closingFloatMinor ?? session.openingAmountMinor}
+            />
+          </OperationSection>
           {pendingDeliveryCount ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <p className="font-bold">
                 {pendingDeliveryCount} rendición(es) de este turno siguen pendientes
               </p>
               <p className="mt-1 text-xs leading-5">
-                Repartidores deben {formatMoney(pendingDriverOwesMinor)} · el
-                negocio debe {formatMoney(pendingBusinessOwesMinor)}. El cierre
-                normal de este turno será rechazado hasta conciliarlas.
+                Repartidores deben {formatMoney(pendingDriverOwesMinor)} · el negocio debe{" "}
+                {formatMoney(pendingBusinessOwesMinor)}. El cierre normal de este turno
+                será rechazado hasta conciliarlas.
               </p>
             </div>
           ) : null}
-          <div className="grid gap-3 rounded-xl border border-slate-200 p-4 sm:grid-cols-2">
-            <Field label="Total contado en caja" hint="Incluí el cambio final en este total; se mostrará separado en el informe." hintMode="inline">
-              <Input
-                autoFocus
-                value={counted}
-                onChange={(event) => setCounted(event.target.value)}
-                inputMode="decimal"
-                placeholder="0,00"
-                required
-              />
-            </Field>
-            <Field label="Cambio final para la próxima caja">
-              <Input
-                value={closingFloat}
-                onChange={(event) => setClosingFloat(event.target.value)}
-                inputMode="decimal"
-                placeholder="0,00"
-                required
-              />
-            </Field>
-            {differenceMinor != null ? (
-              <Metric
-                label="Diferencia de arqueo"
-                value={differenceMinor}
-                danger={differenceMinor !== 0}
-              />
-            ) : null}
-            {cashRemovedMinor != null ? (
-              <Metric
-                label="Efectivo a retirar"
-                value={cashRemovedMinor}
-                dark
-              />
-            ) : null}
-            {floatDifferenceMinor != null ? (
-              <p className="text-xs text-slate-500 sm:col-span-2">
-                Cambio: {formatMoney(session.openingAmountMinor)} →{" "}
-                <strong>{formatMoney(closingFloatMinor ?? 0)}</strong>.
-                Variación: <strong>{formatMoney(floatDifferenceMinor)}</strong>.
-              </p>
-            ) : null}
-          </div>
+          <OperationSection title="Conteo y cambio para próxima apertura">
+            <OperationGrid>
+              <Field
+                label="Total contado en caja"
+                hint="Incluí el cambio final en este total; se mostrará separado en el informe."
+                hintMode="inline"
+              >
+                <Input
+                  autoFocus
+                  value={counted}
+                  onChange={(event) => setCounted(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  required
+                />
+              </Field>
+              <Field label="Cambio final para la próxima caja">
+                <Input
+                  value={closingFloat}
+                  onChange={(event) => setClosingFloat(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  required
+                />
+              </Field>
+              {differenceMinor != null ? (
+                <Metric
+                  label="Diferencia de arqueo"
+                  value={differenceMinor}
+                  danger={differenceMinor !== 0}
+                />
+              ) : null}
+              {cashRemovedMinor != null ? (
+                <Metric label="Efectivo a retirar" value={cashRemovedMinor} dark />
+              ) : null}
+              {floatDifferenceMinor != null ? (
+                <p className="text-xs text-slate-500 sm:col-span-2">
+                  Cambio: {formatMoney(session.openingAmountMinor)} →{" "}
+                  <strong>{formatMoney(closingFloatMinor ?? 0)}</strong>. Variación:{" "}
+                  <strong>{formatMoney(floatDifferenceMinor)}</strong>.
+                </p>
+              ) : null}
+            </OperationGrid>
+          </OperationSection>
           {invalidFloat ? (
             <ErrorMessage>
               El cambio final no puede superar el efectivo contado.
@@ -1050,9 +993,7 @@ function CloseCashModal({
             <div className="grid gap-3 sm:grid-cols-2">
               <Field
                 label={
-                  needsReason
-                    ? "Motivo de la diferencia"
-                    : "Motivo del cierre forzado"
+                  needsReason ? "Motivo de la diferencia" : "Motivo del cierre forzado"
                 }
               >
                 <Textarea
@@ -1069,9 +1010,7 @@ function CloseCashModal({
                     inputMode="numeric"
                     maxLength={8}
                     value={pin}
-                    onChange={(event) =>
-                      setPin(event.target.value.replace(/\D/g, ""))
-                    }
+                    onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
                     placeholder="••••"
                     required
                   />
@@ -1079,11 +1018,11 @@ function CloseCashModal({
               ) : null}
             </div>
           ) : null}
-          <PaymentMethodSummary
-            salesByPaymentMethod={session.salesByPaymentMethod ?? paymentMethods}
-            movements={session.movements}
-            allPaymentMethods={allPaymentMethods}
-          />
+          {methodItems.length ? (
+            <OperationSection title="Medios de cobro y movimiento" aside="Informativo">
+              <PaymentMethodSummary items={methodItems} />
+            </OperationSection>
+          ) : null}
           {hasPendingOperations ? (
             <label className="flex items-start gap-2 text-xs text-slate-600">
               <input
@@ -1095,13 +1034,13 @@ function CloseCashModal({
                 }}
                 className="mt-0.5 accent-brand-600"
               />
-              Forzar cierre con pedidos o rendiciones pendientes (requiere
-              motivo y autorización).
+              Forzar cierre con pedidos o rendiciones pendientes (requiere motivo y
+              autorización).
             </label>
           ) : (
             <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-              No hay pedidos ni rendiciones pendientes. El cierre será normal;
-              si hay diferencia de arqueo, su motivo no requiere cierre forzado.
+              No hay pedidos ni rendiciones pendientes. El cierre será normal; si hay
+              diferencia de arqueo, su motivo no requiere cierre forzado.
             </p>
           )}
           {!valid ? (
@@ -1129,43 +1068,40 @@ function CloseCashModal({
             </p>
           ) : null}
           {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-          <div className="flex justify-end gap-2">
+          <OperationFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              className="mr-auto"
+              onClick={onReport}
+            >
+              <Receipt /> Ver informe del turno antes de cerrar
+            </Button>
             <Button type="button" variant="secondary" onClick={onClose}>
               Cancelar
             </Button>
             <Button type="submit" variant="danger" disabled={!valid}>
               <Receipt /> Revisar cierre
             </Button>
-          </div>
-          <Button type="button" variant="secondary" onClick={onReport}>
-            <Receipt /> Ver informe del turno antes de cerrar
-          </Button>
+          </OperationFooter>
         </form>
       )}
-    </Modal>
+    </OperationDialog>
   );
 }
 
 function CashBreakdown({ session, closingFloatMinor = session.closingFloatAmountMinor ?? session.openingAmountMinor }: { session: CashSessionDto; closingFloatMinor?: number }) {
   const rows = [
-    ["Cambio inicial", session.openingAmountMinor],
-    ["Ventas en efectivo", session.cashSalesMinor ?? 0],
-    ["Ingresos manuales", session.cashIncomeMinor ?? 0],
-    ["Gastos", -(session.cashExpenseMinor ?? 0)],
-    ["Retiros", -(session.cashWithdrawalMinor ?? 0)],
-    ["Devoluciones", -(session.cashRefundMinor ?? 0)],
-    ["Cambio apartado del efectivo", -closingFloatMinor],
-  ] as const;
+    ...cashDrawerComposition(session),
+    { label: "Cambio apartado del efectivo", amountMinor: -closingFloatMinor },
+  ];
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200">
-      <p className="border-b border-slate-200 bg-slate-50 px-4 py-3 text-xs font-extrabold">
-        Composición del efectivo esperado
-      </p>
       <div className="divide-y divide-slate-100 px-4">
-        {rows.map(([label, value]) => (
+        {rows.map(({ label, amountMinor }) => (
           <div key={label} className="flex justify-between py-2 text-xs">
             <span className="text-slate-600">{label}</span>
-            <strong>{formatMoney(value)}</strong>
+            <strong>{formatMoney(amountMinor || 0)}</strong>
           </div>
         ))}
         <div className="flex items-center justify-between py-3">
@@ -1180,90 +1116,11 @@ function CashBreakdown({ session, closingFloatMinor = session.closingFloatAmount
   );
 }
 
-function PaymentMethodSummary({
-  salesByPaymentMethod,
-  movements = [],
-  allPaymentMethods = [],
-}: {
-  salesByPaymentMethod: Array<{ code: string; name: string; amountMinor: number }>;
-  movements?: CashMovementDto[];
-  allPaymentMethods?: BootstrapDto["paymentMethods"];
-}) {
-  const methodMap = new Map<
-    string,
-    {
-      code: string;
-      name: string;
-      salesMinor: number;
-      incomeMinor: number;
-      outMinor: number;
-      netMinor: number;
-    }
-  >();
-
-  for (const pm of allPaymentMethods) {
-    methodMap.set(pm.code, {
-      code: pm.code,
-      name: pm.name,
-      salesMinor: 0,
-      incomeMinor: 0,
-      outMinor: 0,
-      netMinor: 0,
-    });
-  }
-
-  for (const s of salesByPaymentMethod) {
-    const item = methodMap.get(s.code) ?? {
-      code: s.code,
-      name: s.name,
-      salesMinor: 0,
-      incomeMinor: 0,
-      outMinor: 0,
-      netMinor: 0,
-    };
-    item.salesMinor += s.amountMinor;
-    item.name = s.name || item.name;
-    methodMap.set(s.code, item);
-  }
-
-  for (const m of movements) {
-    if (m.type === "SALE" || m.type === "OPENING" || m.type === "CLOSING") continue;
-    if (m.reversedById) continue;
-    const code = m.paymentMethodCode || "CASH";
-    const item = methodMap.get(code) ?? {
-      code,
-      name: m.paymentMethodName || code,
-      salesMinor: 0,
-      incomeMinor: 0,
-      outMinor: 0,
-      netMinor: 0,
-    };
-    if (m.type === "INCOME") {
-      item.incomeMinor += m.amountMinor;
-    } else if (m.type === "EXPENSE" || m.type === "WITHDRAWAL") {
-      item.outMinor += m.amountMinor;
-    } else if (m.type === "ADJUSTMENT") {
-      if (m.amountMinor >= 0) {
-        item.incomeMinor += m.amountMinor;
-      } else {
-        item.outMinor += Math.abs(m.amountMinor);
-      }
-    }
-    methodMap.set(code, item);
-  }
-
-  const items = Array.from(methodMap.values())
-    .map((item) => ({
-      ...item,
-      netMinor: item.salesMinor + item.incomeMinor - item.outMinor,
-    }))
-    .filter((item) => item.salesMinor !== 0 || item.incomeMinor !== 0 || item.outMinor !== 0);
-
+function PaymentMethodSummary({ items }: { items: ReturnType<typeof cashMethodSummary> }) {
   if (!items.length) return null;
 
   return (
     <div className="rounded-xl bg-slate-50 p-3">
-      <SmallLabel>Medios de cobro y movimiento · informativo</SmallLabel>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         {items.map((item) => {
           const hasManual = item.incomeMinor !== 0 || item.outMinor !== 0;
@@ -1375,15 +1232,20 @@ function ReverseMovementModal({
   );
 
   if (!movement) return null;
+  const cashEffect = reversalCashEffect(movement);
 
   return (
-    <Modal
+    <OperationDialog
+      area="Caja"
+      crumb="Movimiento original"
       open={Boolean(movement)}
       onClose={onClose}
       title="Anular movimiento de caja"
+      headingBadge="Reversión"
+      width={760}
       description={`Se generará un contra-movimiento para revertir el importe de ${formatMoney(movement.amountMinor)}.`}
     >
-      <form
+        <form
         onSubmit={(event) => {
           event.preventDefault();
           if (!reason.trim()) return setError("Ingresá el motivo de anulación.");
@@ -1394,23 +1256,14 @@ function ReverseMovementModal({
             authorizerPin: pin,
           });
         }}
-        className="grid gap-4"
-      >
-        <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-          <p>
-            <strong>Movimiento:</strong> {movementTypeLabel(movement.type)} de{" "}
-            {formatMoney(movement.amountMinor)}
-          </p>
-          <p>
-            <strong>Medio:</strong>{" "}
-            {movement.paymentMethodName ||
-              movement.paymentMethodCode ||
-              "Efectivo"}
-          </p>
-          <p>
-            <strong>Motivo original:</strong> {movement.reason}
-          </p>
-        </div>
+          className="grid gap-4"
+        >
+          <OperationReview id="caja-anular"
+            facts={[
+              { label: "Movimiento", value: movementTypeLabel(movement.type) },
+              { label: "Cambio en el efectivo esperado", value: cashEffect == null ? "No cambia" : formatMoney(cashEffect) },
+            ]}
+            authorization={<>
         <Field label="Motivo de anulación">
           <Textarea
             value={reason}
@@ -1431,21 +1284,39 @@ function ReverseMovementModal({
             required
           />
         </Field>
-        {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button
-            type="submit"
-            variant="danger"
-            disabled={!reason.trim() || pin.length < 4 || mutation.isPending}
+            </>}
           >
-            Confirmar anulación
-          </Button>
+        <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+          <p>
+            <strong>Movimiento:</strong> {movementTypeLabel(movement.type)} de{" "}
+            {formatMoney(movement.amountMinor)}
+          </p>
+          <p>
+            <strong>Medio:</strong>{" "}
+            {movement.paymentMethodName ||
+              movement.paymentMethodCode ||
+              "Efectivo"}
+          </p>
+          <p>
+            <strong>Motivo original:</strong> {movement.reason}
+          </p>
         </div>
-      </form>
-    </Modal>
+          </OperationReview>
+        {error ? <ErrorMessage>{error}</ErrorMessage> : null}
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={onClose}>
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              disabled={!reason.trim() || pin.length < 4 || mutation.isPending}
+            >
+              Confirmar anulación
+            </Button>
+          </OperationFooter>
+        </form>
+    </OperationDialog>
   );
 }
 
@@ -1473,31 +1344,6 @@ function Metric({
         className={`mt-1 text-lg font-extrabold ${danger ? "text-rose-600" : ""}`}
       >
         {value < 0 && dark ? "—" : formatMoney(value)}
-      </p>
-    </div>
-  );
-}
-
-function ReviewValue({
-  label,
-  value,
-  danger,
-  emphasized,
-}: {
-  label: string;
-  value: number;
-  danger?: boolean;
-  emphasized?: boolean;
-}) {
-  return (
-    <div
-      className={emphasized ? "bg-slate-950 p-4 text-white" : "bg-white p-4"}
-    >
-      <SmallLabel dark={emphasized}>{label}</SmallLabel>
-      <p
-        className={`mt-1 text-lg font-extrabold ${danger ? "text-rose-600" : ""}`}
-      >
-        {formatMoney(value)}
       </p>
     </div>
   );

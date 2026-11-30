@@ -21,7 +21,7 @@ test.beforeEach(async () => {
   });
   page = await app.firstWindow();
   await expect(page.getByText("Delta Nube", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: /Abrir caja/ }).click();
   await page.getByLabel("Cambio / fondo inicial").fill("0");
   await page
@@ -38,8 +38,8 @@ test.afterEach(async () => {
   await rm(userData, { recursive: true, force: true });
 });
 
-test("agrega, persiste y quita observación de comanda por producto", async () => {
-  await page.getByRole("link", { name: "Salón" }).click();
+async function openTableOne() {
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByRole("button", { name: "Abrir mesa 1", exact: true }).click();
   await page
     .getByRole("dialog", { name: "Abrir mesa 1" })
@@ -48,7 +48,41 @@ test("agrega, persiste y quita observación de comanda por producto", async () =
 
   const editor = page.getByRole("dialog", { name: /Pedido #\d+ · Salón/ });
   await expect(editor).toBeVisible();
-  await editor.locator('[id^="order-editor-product-"]').filter({ hasText: "Muzzarella grande" }).click();
+  return editor;
+}
+
+test("F6 agrega las dos mitades como una sola línea del pedido", async () => {
+  const editor = await openTableOne();
+  await editor.getByRole("textbox", { name: /Buscar productos/ }).press("F6");
+  const picker = page.getByRole("dialog", { name: "Armar mitad y mitad" });
+  await picker.getByRole("combobox", { name: "Primera mitad" }).fill("Muzzarella grande");
+  await picker.getByRole("option", { name: /Muzzarella grande/i }).click();
+  await picker.getByRole("combobox", { name: "Segunda mitad" }).fill("Napolitana grande");
+  await picker.getByRole("option", { name: /Napolitana grande/i }).click();
+  await expect(picker).toBeHidden();
+  await expect(editor.getByRole("article")).toHaveCount(1);
+  const items = await page.evaluate(async () => (await window.gastronomy.bootstrap())
+    .orders.find(order => order.tableNumber === 1)?.items);
+  expect(items).toHaveLength(1);
+  expect(items![0]!.quantity).toBe(1);
+  expect(items![0]!.halves).toEqual([
+    expect.objectContaining({ position: "FIRST", nameSnapshot: "Muzzarella grande" }),
+    expect.objectContaining({ position: "SECOND", nameSnapshot: "Napolitana grande" }),
+  ]);
+});
+
+test("agrega, persiste y quita observación de comanda por producto", async () => {
+  const editor = await openTableOne();
+  const catalog = editor.getByRole("region", { name: "Catálogo del pedido" });
+  const search = catalog.getByRole("textbox", { name: /Buscar productos/ });
+  await search.fill("sin-coincidencias-qa");
+  await expect(catalog.getByRole("status")).toContainText("No hay productos");
+  await catalog.getByRole("button", { name: "Mostrar todos los productos" }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await search.fill("MUZG");
+  await expect(catalog.locator("#order-editor-product-0")).toContainText("Muzzarella grande");
+  await search.press("Enter");
   await expect(page.getByRole("dialog", { name: "Agregar · Muzzarella grande" })).toHaveCount(0);
   await expect(
     editor.getByRole("article").getByText("Muzzarella grande", { exact: true }),

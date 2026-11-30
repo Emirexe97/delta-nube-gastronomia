@@ -1,3 +1,4 @@
+import "./components/operations-chrome.css";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -24,9 +25,8 @@ import {
   ShieldCheck,
   SquaresFour,
   UsersThree,
-  WifiSlash,
 } from "@phosphor-icons/react";
-import { Badge, cn, PreservedWorkspace } from "@gastronomy/ui";
+import { Badge, cn, confirmPosAction, isPosConfirmationPending, PreservedWorkspace } from "@gastronomy/ui";
 import brandSymbol from "./assets/brand/simbolo.png";
 import brandWordmark from "./assets/brand/marca.png";
 import { useBootstrap } from "./api";
@@ -52,6 +52,7 @@ import { useAppUpdateStatus } from "./hooks/use-app-update-status";
 import { HeaderClock } from "./components/header-clock";
 import { PosAssistantMenu } from "./components/pos-assistant-menu";
 import { RouteErrorBoundary } from "./components/route-error-boundary";
+import { AppState } from "./components/app-state";
 import { resetDemoAndReload } from "./demo/startup";
 import { TutorialProvider } from "./components/user-tutorial";
 
@@ -159,7 +160,9 @@ export function App() {
   useEffect(() => {
     const dirtyForms = dirtyFormsRef.current;
     let historyGuardArmed = false;
-    let bypassNextPop = false;
+    let navigationConfirmationPending = false;
+    let replayPopHandler: ((event: PopStateEvent) => void) | null = null;
+    let replayExpiry: number | undefined;
     let armTimer: number | null = null;
     const isPreservedWorkspaceElement = (element: Element) =>
       element.closest('[data-preserved-workspace="true"]') !== null;
@@ -201,6 +204,14 @@ export function App() {
         setNavigationNotice(null);
       }, 6_000);
     };
+    const cancelBackReplay = () => {
+      window.clearTimeout(replayExpiry);
+      replayExpiry = undefined;
+      if (replayPopHandler) {
+        window.removeEventListener("popstate", replayPopHandler, true);
+        replayPopHandler = null;
+      }
+    };
     const armHistoryGuard = () => {
       if (historyGuardArmed || !hasPendingFormChanges()) return;
       window.history.pushState(
@@ -237,6 +248,7 @@ export function App() {
                   ? "/catalogo?buscar=1"
                   : null;
       if (!destination) return;
+      cancelBackReplay();
       event.preventDefault();
       if (event.repeat) return;
       if (hasOpenModal()) {
@@ -259,6 +271,7 @@ export function App() {
       historyGuardArmed = false;
     };
     const handleNavigationClick = (event: MouseEvent) => {
+      cancelBackReplay();
       if (
         event.defaultPrevented ||
         event.button !== 0 ||
@@ -273,6 +286,11 @@ export function App() {
       const anchor = target.closest<HTMLAnchorElement>("a[href]");
       if (!anchor || anchor.target === "_blank") return;
       const destination = new URL(anchor.href, window.location.href);
+      if (isPosConfirmationPending()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (hasCriticalOperation()) {
         event.preventDefault();
         event.stopPropagation();
@@ -297,11 +315,26 @@ export function App() {
         return;
       event.preventDefault();
       event.stopPropagation();
-      if (
-        window.confirm(
-          "Hay cambios sin guardar. ¿Querés descartarlos y cambiar de sección?",
-        )
-      ) {
+      if (navigationConfirmationPending) return;
+      navigationConfirmationPending = true;
+      const ownerPath = currentLocationRef.current.pathname;
+      void confirmPosAction({
+        title: "Descartar cambios sin guardar",
+        description: "Hay cambios sin guardar. Si continuás, se perderán al cambiar de sección.",
+        confirmLabel: "Descartar cambios",
+        cancelLabel: "Seguir editando",
+        destructive: true,
+        context: "Navegación",
+      }).then((confirmed) => {
+        if (!confirmed) {
+          showBlockedNotice("La navegación se canceló para conservar tus cambios.");
+          return;
+        }
+        if (currentLocationRef.current.pathname !== ownerPath) return;
+        if (hasCriticalOperation()) {
+          showBlockedNotice("Esperá a que termine la operación en curso.");
+          return;
+        }
         const replaceGuard = historyGuardArmed;
         historyGuardArmed = false;
         navigate(
@@ -310,46 +343,94 @@ export function App() {
             : `${destination.pathname}${destination.search}${destination.hash}`,
           { replace: replaceGuard },
         );
-      } else {
-        showBlockedNotice(
-          "La navegación se canceló para conservar tus cambios.",
-        );
-      }
+      }).finally(() => { navigationConfirmationPending = false; });
     };
-    const handleHistoryPop = () => {
-      if (bypassNextPop) {
-        bypassNextPop = false;
-        return;
-      }
+    const continueBackPastCurrentRoute = (ownerPath: string) => {
+      cancelBackReplay();
+      let traversed = 0;
+      const maxTraversals = Math.max(1, window.history.length);
+      const handleReplayPop = (event: PopStateEvent) => {
+        const poppedRoute = window.location.hash.startsWith("#/")
+          ? window.location.hash.slice(1).split(/[?#]/)[0]
+          : window.location.pathname;
+        if (poppedRoute === ownerPath) {
+          event.stopImmediatePropagation();
+          // Tabs and the dirty guard can leave multiple entries for this route.
+          // Continue until Back reaches another section; this preserves Forward.
+          traversed++;
+          if (window.history.state?.idx === 0 || traversed >= maxTraversals) {
+            cancelBackReplay();
+            showBlockedNotice("No se encontró otra sección en el historial.");
+            return;
+          }
+          window.history.back();
+          return;
+        }
+        cancelBackReplay();
+      };
+      replayPopHandler = handleReplayPop;
+      window.addEventListener("popstate", handleReplayPop, true);
+      // Browsers emit no popstate when already at the start of the history.
+      replayExpiry = window.setTimeout(cancelBackReplay, 3000);
+      window.history.back();
+    };
+    const handleHistoryPop = (event: PopStateEvent) => {
       if (!historyGuardArmed) return;
+      // Run in capture phase, before HashRouter's popstate listener.
+      event.stopImmediatePropagation();
+      // HashRouter also listens to popstate. Restore the current entry synchronously
+      // before awaiting the dialog so cancellation never switches routes or drafts.
+      const destination = window.location.hash.startsWith("#/")
+        ? window.location.hash.slice(1)
+        : `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      const current = currentLocationRef.current;
+      const currentUrl = `${window.location.pathname}${window.location.search}#${current.pathname}${current.search}${current.hash}`;
+      window.history.pushState(
+        { ...window.history.state, gastronomyDirtyGuard: true },
+        "",
+        currentUrl,
+      );
       if (hasCriticalOperation()) {
-        window.history.pushState(
-          { ...window.history.state, gastronomyDirtyGuard: true },
-          "",
-          window.location.href,
-        );
         showBlockedNotice("Esperá a que termine la operación en curso.");
         return;
       }
-      if (
-        hasPendingFormChanges() &&
-        !window.confirm(
-          "Hay cambios sin guardar. ¿Querés descartarlos y volver atrás?",
-        )
-      ) {
-        window.history.pushState(
-          { ...window.history.state, gastronomyDirtyGuard: true },
-          "",
-          window.location.href,
-        );
-        showBlockedNotice(
-          "La navegación se canceló para conservar tus cambios.",
-        );
+      if (navigationConfirmationPending || isPosConfirmationPending()) return;
+      if (!hasPendingFormChanges()) {
+        historyGuardArmed = false;
+        continueBackPastCurrentRoute(current.pathname);
         return;
       }
-      historyGuardArmed = false;
-      bypassNextPop = true;
-      window.history.back();
+      navigationConfirmationPending = true;
+      const ownerPath = current.pathname;
+      void confirmPosAction({
+        title: "Descartar cambios sin guardar",
+        description: "Hay cambios sin guardar. Si volvés atrás, se perderán.",
+        confirmLabel: "Descartar cambios",
+        cancelLabel: "Seguir editando",
+        destructive: true,
+        context: "Navegación",
+      }).then((confirmed) => {
+        if (!confirmed) {
+          showBlockedNotice("La navegación se canceló para conservar tus cambios.");
+          return;
+        }
+        if (currentLocationRef.current.pathname !== ownerPath) return;
+        if (hasCriticalOperation()) {
+          showBlockedNotice("Esperá a que termine la operación en curso.");
+          return;
+        }
+        historyGuardArmed = false;
+        const destinationPath = destination.startsWith("/#/")
+          ? destination.slice(2).split(/[?#]/)[0]
+          : destination.split(/[?#]/)[0];
+        if (destinationPath === ownerPath) {
+          continueBackPastCurrentRoute(ownerPath);
+        } else {
+          // We restored the current entry synchronously; one more browser Back
+          // reaches this actual destination without rebuilding the history stack.
+          window.history.back();
+        }
+      }).finally(() => { navigationConfirmationPending = false; });
     };
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!hasPendingFormChanges(true) && !hasCriticalOperation()) return;
@@ -361,7 +442,7 @@ export function App() {
     window.addEventListener("submit", markFormSubmitted, true);
     window.addEventListener("keydown", handler);
     document.addEventListener("click", handleNavigationClick, true);
-    window.addEventListener("popstate", handleHistoryPop);
+    window.addEventListener("popstate", handleHistoryPop, true);
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       window.removeEventListener("input", markFormDirty, true);
@@ -369,7 +450,8 @@ export function App() {
       window.removeEventListener("submit", markFormSubmitted, true);
       window.removeEventListener("keydown", handler);
       document.removeEventListener("click", handleNavigationClick, true);
-      window.removeEventListener("popstate", handleHistoryPop);
+      window.removeEventListener("popstate", handleHistoryPop, true);
+      cancelBackReplay();
       window.removeEventListener("beforeunload", handleBeforeUnload);
       if (armTimer != null) window.clearTimeout(armTimer);
     };
@@ -410,35 +492,10 @@ export function App() {
       : null;
 
   if (bootstrap.isLoading) {
-    return (
-      <div className="grid h-full place-items-center bg-slate-50">
-        <div className="text-center">
-          <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-brand-100 border-t-brand-600" />
-          <p className="mt-3 text-sm font-semibold text-slate-600">
-            Cargando el programa…
-          </p>
-        </div>
-      </div>
-    );
+    return <AppState kind="loading" eyebrow="Inicio seguro" title="Preparando el punto de venta" message="Cargando los datos del turno…" />;
   }
   if (bootstrap.isError || !bootstrap.data) {
-    return (
-      <div className="grid h-full place-items-center bg-slate-50 p-6">
-        <div className="max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-soft">
-          <WifiSlash className="mx-auto h-10 w-10 text-rose-500" />
-          <h1 className="mt-3 text-lg font-bold">No se pudo iniciar</h1>
-          <p className="mt-2 text-sm text-slate-600">
-            {bootstrap.error?.message}
-          </p>
-          <button
-            className="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white"
-            onClick={() => bootstrap.refetch()}
-          >
-            Reintentar
-          </button>
-        </div>
-      </div>
-    );
+    return <AppState kind="error" eyebrow="Inicio seguro" title="No se pudo iniciar" message="No pudimos cargar la información del negocio. Revisá la conexión e intentá nuevamente." detail={bootstrap.error instanceof Error ? bootstrap.error.message : undefined} onRetry={() => bootstrap.refetch()} />;
   }
 
   return (
@@ -448,6 +505,19 @@ export function App() {
       ready={!license.isLoading}
     >
     <div
+      data-dispatch-chrome={location.pathname === "/pedidos" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-summary-chrome={location.pathname === "/resumen" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-cash-chrome={location.pathname === "/caja" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-finance-chrome={location.pathname === "/finanzas" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-reports-chrome={location.pathname === "/informes" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-audit-chrome={location.pathname === "/auditoria" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-purchases-chrome={location.pathname === "/compras" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-customers-chrome={location.pathname === "/clientes" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-users-chrome={location.pathname === "/usuarios" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-drivers-chrome={location.pathname === "/repartidores" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-catalog-chrome={location.pathname === "/catalogo" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-settings-chrome={location.pathname === "/configuracion" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-salon-chrome={location.pathname.startsWith("/salon") ? (collapsed ? "compact" : "expanded") : undefined}
       className={cn(
         "dn-app flex h-full min-h-0 text-slate-950 max-sm:[--app-navigation-width:56px]",
         collapsed
@@ -576,7 +646,7 @@ export function App() {
               </button>
             ) : null}
             {demoResetError ? <span role="alert" className="text-xs font-semibold text-rose-700">{demoResetError}</span> : null}
-            <div className="hidden items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 xl:flex">
+            <div className="dn-header-clock hidden items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 xl:flex">
               <Clock size={15} />
               <HeaderClock />
             </div>
@@ -585,7 +655,7 @@ export function App() {
               data={bootstrap.data}
             />
             {bootstrap.data.cashSession ? (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5">
+              <div className="dn-header-cash rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5">
                 <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">
                   Caja #{bootstrap.data.cashSession.number} abierta
                 </p>
@@ -596,7 +666,7 @@ export function App() {
             ) : (
               <Badge tone="amber">Caja cerrada</Badge>
             )}
-            <div className="border-l border-slate-200 pl-3 text-right max-sm:hidden">
+            <div className="dn-header-user border-l border-slate-200 pl-3 text-right max-sm:hidden">
               <p className="text-xs font-bold">
                 {bootstrap.data.currentUser.fullName}
               </p>
@@ -661,7 +731,7 @@ export function App() {
           className="min-h-0 flex-1 overflow-auto p-4 lg:p-5"
         >
           <RouteErrorBoundary key={location.pathname}>
-          <Suspense fallback={<div role="status" className="p-4 text-sm text-slate-500">Cargando sección…</div>}>
+          <Suspense fallback={<AppState kind="loading" placement="inline" headingLevel="h2" eyebrow="Sección" title="Cargando sección" message="Estamos preparando esta sección…" />}>
           <Routes>
             <Route path="/" element={<Navigate to="/resumen" replace />} />
             <Route
@@ -714,7 +784,7 @@ export function App() {
             <Route
               path="/informes"
               element={visibleNavigation.some((item) => item.to === "/informes")
-                ? <ReportsPage data={bootstrap.data} />
+                ? <ReportsPage />
                 : <Navigate to="/resumen" replace />}
             />
             <Route path="/auditoria" element={<AuditPage />} />
@@ -729,7 +799,7 @@ export function App() {
           {visitedSalon ? (
             <PreservedWorkspace active={location.pathname.startsWith("/salon")}>
               <RouteErrorBoundary>
-              <Suspense fallback={<div role="status" className="p-4 text-sm text-slate-500">Cargando salón…</div>}>
+              <Suspense fallback={<AppState kind="loading" placement="inline" headingLevel="h2" eyebrow="Salón" title="Cargando sección" message="Estamos preparando las mesas…" />}>
               <TablesPage data={bootstrap.data} />
               </Suspense>
               </RouteErrorBoundary>
@@ -740,7 +810,7 @@ export function App() {
               active={location.pathname.startsWith("/pedidos")}
             >
               <RouteErrorBoundary>
-              <Suspense fallback={<div role="status" className="p-4 text-sm text-slate-500">Cargando pedidos…</div>}>
+              <Suspense fallback={<AppState kind="loading" placement="inline" headingLevel="h2" eyebrow="Pedidos" title="Cargando sección" message="Estamos preparando los pedidos…" />}>
               <OrdersPage data={bootstrap.data} />
               </Suspense>
               </RouteErrorBoundary>

@@ -182,22 +182,14 @@ test("Pedidos: filtros y filas conservan legibilidad, límites y datos inalterad
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   const root = page.locator("main .panel-enter");
   await expect(
-    root.getByRole("heading", { name: "Para retirar y envíos" }),
+    root.getByRole("heading", { name: "Retiros y envíos" }),
   ).toBeVisible();
   const heading = root.getByRole("heading", {
-    name: "Para retirar y envíos",
+    name: "Retiros y envíos",
     exact: true,
   });
-  const filters = ["Todos", "Pendientes", "Pagados"];
-  await expect(root.locator("button.h-9")).toHaveText([
-    "Todos",
-    "Para retirar",
-    "Envío",
-    "Pendientes",
-    "Atrasados",
-    "Listos / reparto",
-    "Pagados",
-  ]);
+  const filters = ["Todos", "Atrasados", "Listos"];
+  await expect(root.getByRole("group", { name: "Filtros de despacho" }).getByRole("button")).toHaveCount(filters.length);
   await settle();
   const observations: Array<{ font: number; ratio: number; label: string }> = [
     await contrast(heading, "orders heading"),
@@ -222,18 +214,23 @@ test("Pedidos: filtros y filas conservan legibilidad, límites y datos inalterad
       .filter({ hasText: `#${item.number}` });
     await expect(row).toHaveCount(1);
     const cells = row.locator("td");
-    const creation = cells.nth(0).locator("p");
-    const destination = cells.nth(2).locator("p").nth(1);
+    const customer = cells.nth(0).locator("p");
     observations.push(
-      await contrast(creation, `creation time #${item.number}`),
+      await contrast(customer, `customer #${item.number}`),
     );
-    observations.push(
-      await contrast(destination, `destination #${item.number}`),
-    );
+    await row.focus();
     await row.hover();
     await settle();
+    await expect(row).toBeFocused();
+    const focusPanel = root.getByRole("region", { name: "Pedido en foco" });
+    await expect(focusPanel).toBeVisible();
+    await expect(focusPanel).toContainText(item.customer);
+    observations.push(await contrast(focusPanel.getByText("Ingresó", {exact:true}).locator("..").locator("dd"), `creation time #${item.number}`));
+    if (item.type === "DELIVERY") await expect(focusPanel).toContainText("Av. Siempre Viva 742");
+    await expect(focusPanel).toContainText("1155000707");
+    await expect(focusPanel).toContainText(item.paid ? "Pagado" : "Impago");
     observations.push(
-      await contrast(creation, `muted row hover #${item.number}`),
+      await contrast(customer, `focused row #${item.number}`),
     );
     expect(
       (await row.innerText()).includes(formatMoney(52_500_000)),
@@ -289,6 +286,7 @@ test("Pedidos: filtros y filas conservan legibilidad, límites y datos inalterad
       fullPage: true,
     });
   }
+  await root.getByRole("button", { name: "Más filtros", exact: true }).click();
   await root.getByRole("button", { name: "Pendientes", exact: true }).click();
   await expect(table.locator("tbody tr")).toHaveCount(2);
   await root.getByRole("button", { name: "Pagados", exact: true }).click();
@@ -416,24 +414,18 @@ test("Pedidos: zoom nativo y Escape de búsqueda no mutan estado", async () => {
   const zoomText = [
     await contrast(
       root.getByRole("heading", {
-        name: "Para retirar y envíos",
+        name: "Retiros y envíos",
         exact: true,
       }),
       "zoom orders heading",
     ),
     await contrast(
-      table.locator("tbody tr").first().locator("td").first().locator("p"),
-      "zoom creation time",
+      table.locator("tbody tr").first().locator("td").first(),
+      "zoom customer",
     ),
     await contrast(
-      table
-        .locator("tbody tr")
-        .first()
-        .locator("td")
-        .nth(2)
-        .locator("p")
-        .nth(1),
-      "zoom destination",
+      table.locator("tbody tr").first().locator("td").nth(1),
+      "zoom order type",
     ),
   ];
   for (const item of zoomText) {

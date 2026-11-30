@@ -1,3 +1,13 @@
+export const today = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
+export const thisMonth = () => today().slice(0, 7);
+export const monthEnd = (month: string) => {
+  const [year, value] = month.split("-").map(Number);
+  return `${month}-${new Date(year!, value!, 0).getDate()}`;
+};
+
 export function fullMonthForRange(from: string, to: string): string {
   const match = /^(\d{4})-(\d{2})-01$/.exec(from);
   if (!match) return "";

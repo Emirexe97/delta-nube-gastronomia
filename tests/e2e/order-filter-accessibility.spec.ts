@@ -13,15 +13,9 @@ const evidence = join(
   process.cwd(),
   "docs/qa/evidence/release-readiness-20261115/order-filter-rerun",
 );
-const labels = [
-  "Todos",
-  "Para retirar",
-  "Envío",
-  "Pendientes",
-  "Atrasados",
-  "Listos / reparto",
-  "Pagados",
-] as const;
+const primaryLabels = ["Todos", "Atrasados", "Listos"] as const;
+const secondaryLabels = ["Para retirar", "Envío", "Pendientes", "Pagados"] as const;
+const labels = [...primaryLabels, ...secondaryLabels] as const;
 let app: ElectronApplication;
 let page: Page;
 let profile = "";
@@ -162,18 +156,28 @@ async function openOrders() {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   const root = page.locator("main .panel-enter");
   await expect(
-    root.getByRole("heading", { name: "Para retirar y envíos" }),
+    root.getByRole("heading", { name: "Retiros y envíos" }),
   ).toBeVisible();
   return root;
+}
+
+async function moreFilters(root: ReturnType<typeof page.locator>) {
+  const toggle = root.getByRole("button", { name: "Más filtros", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+}
+
+async function filterButton(root: ReturnType<typeof page.locator>, label: string) {
+  if ((secondaryLabels as readonly string[]).includes(label)) await moreFilters(root);
+  return root.getByRole("button", { name: label, exact: true });
 }
 
 async function pressed(root: ReturnType<typeof page.locator>) {
   return Promise.all(
     labels.map(async (label) => ({
       label,
-      pressed: await root
-        .getByRole("button", { name: label, exact: true })
-        .getAttribute("aria-pressed"),
+      pressed: await ((secondaryLabels as readonly string[]).includes(label)
+        ? root.locator("#orders-extra-filters button").filter({hasText: new RegExp("^"+label+"$")})
+        : root.getByRole("button", {name:label,exact:true})).getAttribute("aria-pressed"),
     })),
   );
 }
@@ -184,10 +188,7 @@ async function rowNumbers(root: ReturnType<typeof page.locator>) {
     .locator("tbody tr")
     .evaluateAll((rows) =>
       rows.map((row) =>
-        Number(
-          row.querySelector("td > span")?.textContent?.match(/^#(\d+)$/)?.[1] ??
-            0,
-        ),
+        Number(row.cells[0]?.textContent?.match(/#(\d+)/)?.[1] ?? 0),
       ),
     );
 }
@@ -217,24 +218,28 @@ test("los siete filtros exponen selección exclusiva, aplican sus filas y se com
       data.expected[3]!.number,
     ],
     Atrasados: [data.expected[1]!.number],
-    "Listos / reparto": [data.expected[2]!.number],
+    Listos: [data.expected[2]!.number],
     Pagados: [data.expected[3]!.number],
   };
   const observed: unknown[] = [];
   for (const label of labels) {
-    await root.getByRole("button", { name: label, exact: true }).click();
+    await (await filterButton(root, label)).click();
     const state = await pressed(root);
     expect(
       state.filter((o) => o.pressed === "true").map((o) => o.label),
     ).toEqual([label]);
     expect(state.filter((o) => o.pressed === "false")).toHaveLength(6);
+    if ((secondaryLabels as readonly string[]).includes(label))
+      await expect(
+        root.getByRole("button", { name: "Más filtros", exact: true }),
+      ).toHaveAttribute("aria-expanded", "true");
     await expect.poll(() => rowNumbers(root)).toEqual(expected[label]);
     observed.push({ label, state, numbers: await rowNumbers(root) });
     await expect(
       root.getByRole("button", { name: label, exact: true, pressed: true }),
     ).toBeVisible();
   }
-  await root.getByRole("button", { name: "Pagados", exact: true }).click();
+  await (await filterButton(root, "Pagados")).click();
   const search = root.getByPlaceholder("Pedido, cliente, teléfono o dirección");
   await search.fill("Av. US14 DELIVERY-PAID");
   await expect.poll(() => rowNumbers(root)).toEqual([data.expected[3]!.number]);
@@ -275,10 +280,10 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
   expect(initial).toEqual(
     labels.map((label, i) => ({ label, pressed: i === 0 ? "true" : "false" })),
   );
-  await root.getByRole("button", { name: "Todos", exact: true }).focus();
+  await (await filterButton(root, "Todos")).focus();
   const reached: string[] = [];
   for (const [index, label] of labels.entries()) {
-    const button = root.getByRole("button", { name: label, exact: true });
+    const button = await filterButton(root, label);
     await expect(button).toBeFocused();
     reached.push(label);
     const layout = await button.evaluate((el) => ({
@@ -286,7 +291,8 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
       clipped: el.scrollWidth > el.clientWidth,
       visible: el.getBoundingClientRect().height > 0,
     }));
-    expect(layout).toEqual({ text: label, clipped: false, visible: true });
+    const countLabel = ({Todos: 4, Atrasados: 1, Listos: 1} as Record<string, number>)[label];
+    expect(layout).toEqual({ text: countLabel === undefined ? label : `${label} · ${countLabel}`, clipped: false, visible: true });
     await page.keyboard.press(index % 2 === 0 ? "Enter" : "Space");
     await expect(button).toBeFocused();
     expect(
@@ -294,14 +300,21 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
         .filter((o) => o.pressed === "true")
         .map((o) => o.label),
     ).toEqual([label]);
-    if (index < labels.length - 1) await page.keyboard.press("Tab");
+    if (index < labels.length - 1) {
+      // Secondary filters live behind a persistent disclosure; open it at the
+      // keyboard boundary before tabbing through its native buttons.
+      if (label === "Listos") {
+        const more = root.getByRole("button", { name: "Más filtros", exact: true });
+        await page.keyboard.press("Tab");
+        await expect(more).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(more).toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Tab");
+      } else await page.keyboard.press("Tab");
+    }
   }
   expect(reached).toEqual(labels);
-  const filterStrip = root
-    .getByRole("button", { name: "Todos", exact: true })
-    .locator("..");
-  expect(await filterStrip.getByRole("tablist").count()).toBe(0);
-  await root.getByRole("button", { name: "Pagados", exact: true }).focus();
+  await (await filterButton(root, "Pagados")).focus();
   await root
     .getByPlaceholder("Pedido, cliente, teléfono o dirección")
     .fill("no hay US14 keyboard");
@@ -319,7 +332,7 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
       width,
     );
     for (const label of labels) {
-      const button = root.getByRole("button", { name: label, exact: true });
+      const button = await filterButton(root, label);
       await button.scrollIntoViewIfNeeded();
       await expect(button).toBeInViewport();
       layouts.push(
@@ -354,7 +367,7 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
     w.webContents.setZoomFactor(2);
   });
   for (const label of labels) {
-    const button = root.getByRole("button", { name: label, exact: true });
+    const button = await filterButton(root, label);
     await button.scrollIntoViewIfNeeded();
     await expect(button).toBeInViewport();
     const layout = await button.evaluate((el) => {
@@ -377,7 +390,7 @@ test("Tab, Enter y Space alcanzan y activan botones nativos; estados y texto sob
     layouts: layouts.slice(-7),
   });
   await expect(
-    root.getByRole("button", { name: "Pagados", exact: true }),
+    await filterButton(root, "Pagados"),
   ).toHaveAttribute("aria-pressed", "true");
   expect(
     await page.evaluate(async () => {

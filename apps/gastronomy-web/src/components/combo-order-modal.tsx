@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BootstrapDto, ProductDto } from "@gastronomy/contracts";
 import { calculateComboPrice } from "@gastronomy/domain";
-import { Button, Modal } from "@gastronomy/ui";
+import { Button } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import { formatMoney } from "../lib";
 
 type ComboSelection = {
@@ -156,12 +157,16 @@ export function ComboOrderModal({
   };
 
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={handleClose}
       closeDisabled={pending}
+      area="Pedidos"
+      crumb="Combo"
       title={`Armar ${product.name}`}
+      headingBadge={orderType === "DINE_IN" ? "Salón" : orderType === "TAKEAWAY" ? "Retiro" : "Delivery"}
       description={`Base ${base == null ? "Sin precio" : formatMoney(base)} · los componentes no suman su precio de venta`}
+      width={760}
     >
       <div className="max-h-[60vh] space-y-3 overflow-y-auto">
         {slots.map((slot) => {
@@ -282,6 +287,6 @@ export function ComboOrderModal({
           {pending ? "Agregando…" : "Agregar combo"}
         </Button>
       </div>
-    </Modal>
+    </OperationDialog>
   );
 }

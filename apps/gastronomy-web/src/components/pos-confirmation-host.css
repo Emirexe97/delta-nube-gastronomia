@@ -1,0 +1,15 @@
+.pos-confirm.op-dialog > header p[id] {
+  margin-top: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.pos-confirm .op-content { padding-top: 0; }
+.pos-confirm .op-foot { position: static; }
+.pos-confirm .op-crumb, .pos-confirm .op-heading h2 { overflow-wrap: anywhere; }
+.pos-confirm .op-foot button:focus-visible {
+  outline: 2px solid #914722;
+  outline-offset: 2px;
+}
+@media (max-width: 480px), (max-height: 440px) {
+  .pos-confirm.op-dialog[role="dialog"] { display: block; overflow-y: auto; }
+}

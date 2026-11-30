@@ -353,7 +353,7 @@ for (const w of [1100, 1366]) {
       fullPage: true,
     });
   });
-  test(`Clientes: estados Badge reales y tarjetas sin recorte a ${w}px`, async () => {
+  test(`Clientes: estados de cuenta y filas legibles a ${w}px`, async () => {
     await width(w);
     const customer = await customerFixture();
     await page.reload();
@@ -361,17 +361,32 @@ for (const w of [1100, 1366]) {
     await page.getByRole("link", { name: "Clientes", exact: true }).click();
     const root = page.locator("main .panel-enter");
     await expect(root.getByText(customer.name, { exact: true })).toBeVisible();
-    const badges = root.locator("span.dn-badge");
+    const directory = root.getByRole("table", {
+      name: "Contactos, entregas y cuenta corriente",
+    });
+    await expect(directory).toBeVisible();
+    const rows = directory.locator("tbody > tr.cl-row");
     expect(
-      await badges.count(),
-      "real customer status badges from paid customer fixture",
+      await rows.count(),
+      "customer directory has real data rows",
     ).toBeGreaterThan(0);
-    await measure(badges, "real Customers status badges");
-    const cards = root.locator(
-      "section[aria-label='Directorio de clientes'] > div",
-    );
+    const customerRow = rows.filter({ hasText: customer.name });
+    await expect(customerRow).toHaveCount(1);
+    const pendingStatus = customerRow
+      .locator("td")
+      .nth(2)
+      .locator("small")
+      .first();
+    const accountStatus = customerRow
+      .locator("td")
+      .nth(4)
+      .locator(".cl-clear, .cl-debt");
+    await expect(pendingStatus).toContainText(/pendiente/i);
+    await expect(accountStatus).toHaveCount(1);
+    await measure(pendingStatus, "customer pending-status text");
+    await measure(accountStatus, "customer account-status text");
     const viewport = await page.evaluate(() => window.innerWidth);
-    const bounds = await cards.evaluateAll((nodes) =>
+    const bounds = await rows.evaluateAll((nodes) =>
       nodes
         .map((n) => {
           const b = n.getBoundingClientRect();
@@ -391,13 +406,14 @@ for (const w of [1100, 1366]) {
         .filter((x) => x.width > 0),
     );
     expect(
-      bounds.every(
-        (x) =>
-          x.left >= -1 &&
-          x.right <= viewport + 1 &&
-          x.scrollWidth <= x.width + 1,
-      ),
-      "customer card bounds preserve existing name truncation",
+      bounds.length > 0 &&
+        bounds.every(
+          (x) =>
+            x.left >= -1 &&
+            x.right <= viewport + 1 &&
+            x.scrollWidth <= x.width + 1,
+        ),
+      "customer directory rows stay within the viewport",
     ).toBeTruthy();
     expect(await snapshot()).toEqual(before);
     await page.screenshot({

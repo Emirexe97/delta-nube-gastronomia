@@ -27,8 +27,9 @@ test("crear lista, aislar modificadores, fijar precios desde la lista y volver a
     const tab = (name: string) => page.getByRole("tab", { name, exact: true });
     const bookName = "Delivery E2E UI";
     const productName = "Producto override E2E UI";
-    const bookRow = overview.getByRole("listitem").filter({ hasText: bookName });
-    const productRow = editor.getByRole("group", { name: productName, exact: true });
+    // The overview renders one semantic table row per price list.
+    const bookRow = overview.getByRole("row").filter({ hasText: bookName });
+    const productRow = editor.getByRole("row", { name: productName, exact: true });
     const search = () => editor.getByLabel("Buscar producto en lista de precios").fill(productName);
     const readProduct = () => page.evaluate(async (name) =>
       (await window.gastronomy.bootstrap()).products.find((p) => p.name === name)!, productName);
@@ -61,7 +62,7 @@ test("crear lista, aislar modificadores, fijar precios desde la lista y volver a
     await expect(create).not.toBeVisible();
 
     await tab("Listas de precios").click();
-    await overview.getByRole("button", { name: "Nueva lista" }).click();
+    await page.getByRole("button", { name: "Nueva lista", exact: true }).click();
     await editor.getByLabel("Nombre", { exact: true }).fill(bookName);
     await editor.getByLabel("Porcentaje sobre Principal", { exact: true }).fill("15");
     const rounding = editor.getByLabel("Redondeo de precios calculados", { exact: true });

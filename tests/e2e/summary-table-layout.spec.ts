@@ -65,7 +65,7 @@ test.afterEach(async () => {
   }
 });
 
-test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom", async () => {
+test("Resumen mantiene la lista priorizada de retiros y envíos legible en tamaños y zoom", async () => {
   const fixture = await page.evaluate(async () => {
     const api = window.gastronomy;
     await api.openCashSession({ openingAmountMinor: 0 });
@@ -77,6 +77,9 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
       number: number;
       totalMinor: number;
       status: string;
+      promisedAt: string | null;
+      client: string | null;
+      type: "TAKEAWAY" | "DELIVERY";
     }> = [];
 
     async function makeOrder(
@@ -92,6 +95,7 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
           type === "DELIVERY"
             ? "Av. Siempre Viva 742, piso 12, departamento A, localidad de prueba"
             : undefined,
+        promisedAt: "2030-02-03T18:45:00-03:00",
       });
       await api.addOrderItem({
         orderId: draft.id,
@@ -106,6 +110,9 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
           number: stored.number,
           totalMinor: stored.totalMinor,
           status: "Borrador",
+          promisedAt: stored.promisedAt,
+          client: stored.customerNameSnapshot,
+          type,
         });
         return;
       }
@@ -115,7 +122,12 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
       expected.push({
         number: confirmed.number,
         totalMinor: confirmed.totalMinor,
-        status: status === "READY" ? "Listo" : "En preparación",
+        status: status === "READY"
+          ? type === "DELIVERY" ? "Listo para enviar" : "Listo para retirar"
+          : "En preparación",
+        promisedAt: confirmed.promisedAt,
+        client: confirmed.customerNameSnapshot,
+        type,
       });
     }
 
@@ -135,25 +147,11 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
 
   await page.reload();
   await page.getByRole("link", { name: "Resumen", exact: true }).click();
-  const heading = page.getByRole("heading", {
-    name: "Retiros y envíos en curso",
-    exact: true,
-  });
-  const panel = heading.locator("..").locator("..").locator("..");
-  await expect(panel.getByRole("link", { name: "Ver todos" })).toHaveAttribute(
-    "href",
-    /#\/pedidos$/,
-  );
-  const table = panel.getByRole("table");
-  await expect(table.locator("thead th")).toHaveText([
-    "Pedido",
-    "Tipo",
-    "Cliente / Mesa",
-    "Hora de entrega",
-    "Estado",
-    "Total",
-  ]);
-  await expect(table.locator("tbody tr")).toHaveCount(fixture.expected.length);
+  const region = page.getByRole("region", { name: "Qué atender ahora" });
+  await expect(region.locator(".tag")).toHaveText("3 en curso");
+  await expect(region.getByRole("link", { name: "Ver retiros y envíos" })).toHaveAttribute("href", /#\/pedidos$/);
+  const list = region.locator("ul.work-list");
+  await expect(list.locator("li.row")).toHaveCount(fixture.expected.length);
 
   for (const viewport of [
     { width: 1100, zoom: 1 },
@@ -180,38 +178,28 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
     ).toEqual([viewport.width, 820]);
     await settleRenderer();
 
-    const layout = await table.evaluate((element) => {
+    const layout = await list.evaluate((element) => {
       const wrapper = element.parentElement!;
       const wrapperBox = wrapper.getBoundingClientRect();
-      const headerLabels = [...element.querySelectorAll("thead th")].map(
-        (cell) => cell.textContent?.trim(),
-      );
-      const badges = [...element.querySelectorAll("tbody td span")].map(
-        (badge) => ({
-          text: badge.textContent?.trim(),
-          fontSize: Number.parseFloat(getComputedStyle(badge).fontSize),
-        }),
-      );
-      const rows = [...element.querySelectorAll("tbody tr")].map((row) => {
-        const cells = [...row.querySelectorAll("td")];
-        const amount = cells[5]!;
+      const rows = [...element.querySelectorAll("li.row")].map((row) => {
+        const title = row.querySelector("b")!;
+        const detail = row.querySelector(".sub")!;
+        const amount = row.querySelector(".amount")!;
+        const badge = row.querySelector(".badge")!;
         const range = document.createRange();
         range.selectNodeContents(amount);
         const ink = range.getBoundingClientRect();
-        const cellBox = amount.getBoundingClientRect();
+        const box = amount.getBoundingClientRect();
         return {
-          number: cells[0]?.textContent?.trim(),
-          client: cells[2]?.textContent?.trim(),
-          status: cells[4]?.textContent?.trim(),
+          title: title.textContent?.trim(),
+          status: badge.textContent?.trim(),
+          detail: detail.textContent?.trim(),
           amount: amount.textContent?.trim(),
           amountFontSize: Number.parseFloat(getComputedStyle(amount).fontSize),
-          amountNoWrap: getComputedStyle(amount).whiteSpace === "nowrap",
+          badgeFontSize: Number.parseFloat(getComputedStyle(badge).fontSize),
           amountDoesNotWrap: range.getClientRects().length === 1,
-          totalVisibleAtScrollEnd:
-            ink.right <= wrapperBox.right + 1 &&
-            ink.left >= wrapperBox.left - 1,
-          cellFits:
-            ink.right <= cellBox.right + 1 && ink.left >= cellBox.left - 1,
+          amountVisibleAtScrollEnd: ink.right <= wrapperBox.right + 1 && ink.left >= wrapperBox.left - 1,
+          amountFits: ink.right <= box.right + 1 && ink.left >= box.left - 1,
         };
       });
       return {
@@ -221,8 +209,6 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
         wrapperClientWidth: wrapper.clientWidth,
         wrapperScrollWidth: wrapper.scrollWidth,
         wrapperScrollLeft: wrapper.scrollLeft,
-        headerLabels,
-        badges,
         rows,
       };
     });
@@ -231,68 +217,51 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
       layout.documentScrollWidth,
       "el documento no presenta overflow horizontal a nivel de página",
     ).toBeLessThanOrEqual(layout.documentClientWidth + 1);
-    expect(layout.headerLabels).toHaveLength(6);
     expect(layout.rows).toHaveLength(3);
-    for (const badge of layout.badges)
-      expect(
-        badge.fontSize,
-        `badge ${badge.text} conserva 12px`,
-      ).toBeGreaterThanOrEqual(12);
     for (const row of layout.rows) {
-      expect(row.client).toContain(
-        "Cliente con nombre deliberadamente extenso",
-      );
+      expect(row.badgeFontSize, `badge ${row.status} conserva 12px`).toBeGreaterThanOrEqual(12);
+      expect(row.title).toContain("Cliente con nombre deliberadamente extenso");
       expect(row.status).toBeTruthy();
-      expect(row.amountNoWrap).toBe(true);
+      expect(row.amountFontSize, "el importe conserva 12px").toBeGreaterThanOrEqual(12);
       expect(row.amountDoesNotWrap).toBe(true);
-      expect(row.amountFontSize).toBeGreaterThanOrEqual(12);
-      expect(row.cellFits).toBe(true);
+      expect(row.amountFits).toBe(true);
     }
     for (const item of fixture.expected) {
-      const row = layout.rows.find(
-        (candidate) => candidate.number === `#${item.number}`,
-      );
+      const kind = item.type === "DELIVERY" ? "Envío" : "Retiro";
+      const row = layout.rows.find((candidate) => candidate.title?.includes(`${kind} #${item.number} · ${item.client}`));
       expect(row, `fila del pedido ${item.number}`).toBeTruthy();
-      expect(row!.amount).toBe(formatMoney(item.totalMinor));
+      expect(row!.amount).toContain(formatMoney(item.totalMinor));
       expect(row!.status).toBe(item.status);
+      if (item.promisedAt) {
+        const shortDate = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "2-digit" }).format(new Date(item.promisedAt));
+        expect(row!.detail, "el resumen conserva fecha corta y hora de promesa fuera del día actual").toContain(shortDate);
+        const renderedRow = list.locator("li.row").filter({ hasText: `${kind} #${item.number} · ${item.client}` });
+        await expect(renderedRow.locator("time")).toHaveAttribute("datetime", item.promisedAt);
+      }
       if (isTargetDesktop)
-        expect(
-          row!.totalVisibleAtScrollEnd,
-          `total completo del pedido ${item.number} visible sin scroll a 1366`,
-        ).toBe(true);
+        expect(row!.amountVisibleAtScrollEnd, `importe completo del pedido ${item.number} visible sin scroll a 1366`).toBe(true);
     }
     if (isTargetDesktop)
-      expect(
-        layout.wrapperScrollWidth,
-        "la tabla cabe sin desplazamiento horizontal innecesario a 1366px",
-      ).toBeLessThanOrEqual(layout.wrapperClientWidth + 1);
+      expect(layout.wrapperScrollWidth, "la lista cabe sin desplazamiento horizontal innecesario a 1366px").toBeLessThanOrEqual(layout.wrapperClientWidth + 1);
     else {
-      await table.evaluate((element) => {
-        element.parentElement!.scrollLeft = element.parentElement!.scrollWidth;
-      });
+      await list.evaluate((element) => { element.parentElement!.scrollLeft = element.parentElement!.scrollWidth; });
       await settleRenderer();
-      const totalsVisible = await table.evaluate((element) => {
-        const wrapper = element.parentElement!;
-        const bounds = wrapper.getBoundingClientRect();
-        return [...element.querySelectorAll("tbody tr td:last-child")].map(
-          (cell) => {
-            const range = document.createRange();
-            range.selectNodeContents(cell);
-            const ink = range.getBoundingClientRect();
-            return ink.left >= bounds.left - 1 && ink.right <= bounds.right + 1;
-          },
-        );
+      const detailsVisible = await list.evaluate((element) => {
+        const bounds = element.parentElement!.getBoundingClientRect();
+        return [...element.querySelectorAll("li.row .amount")].map((detail) => {
+          const range = document.createRange();
+          range.selectNodeContents(detail);
+          const ink = range.getBoundingClientRect();
+          return ink.left >= bounds.left - 1 && ink.right <= bounds.right + 1;
+        });
       });
-      expect(
-        totalsVisible.every(Boolean),
-        "los totales se alcanzan al desplazar la tabla",
-      ).toBe(true);
+      expect(detailsVisible.every(Boolean), "los detalles se alcanzan al desplazar la lista").toBe(true);
     }
 
     if (viewport.zoom === 2) {
       // Electron zoom can crop Playwright's fullPage capture; use native pixels.
-      await table.scrollIntoViewIfNeeded();
-      await table.evaluate((element) => {
+      await list.scrollIntoViewIfNeeded();
+      await list.evaluate((element) => {
         element.parentElement!.scrollLeft = element.parentElement!.scrollWidth;
       });
       await settleRenderer();
@@ -311,7 +280,7 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
         fullPage: true,
       });
     }
-    const finalScrollLeft = await table.evaluate(
+    const finalScrollLeft = await list.evaluate(
       (element) => element.parentElement!.scrollLeft,
     );
     await writeFile(
@@ -333,9 +302,9 @@ test("Resumen mantiene la tabla de retiros y envíos legible en tamaños y zoom"
     );
   }
 
-  await page.getByRole("link", { name: "Ver todos", exact: true }).click();
+  await page.getByRole("link", { name: "Ver retiros y envíos" }).click();
   const ordersHeading = page.getByRole("heading", {
-    name: "Pedidos",
+    name: "Retiros y envíos",
     exact: true,
   });
   await expect(ordersHeading).toBeVisible();

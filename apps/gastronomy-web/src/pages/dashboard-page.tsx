@@ -1,312 +1,408 @@
-import type { BootstrapDto } from "@gastronomy/contracts";
-import { useMemo } from "react";
+import type { BootstrapDto, OrderDto } from "@gastronomy/contracts";
 import {
   ArrowRight,
-  ClockCountdown,
-  ForkKnife,
-  Receipt,
-  TrendUp,
+  Clock,
+  Keyboard,
+  Motorcycle,
+  ShoppingBag,
+  SquaresFour,
 } from "@phosphor-icons/react";
-import { Badge, Card, HelpTip } from "@gastronomy/ui";
+import { HelpTip } from "@gastronomy/ui";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   formatMoney,
-  formatTime,
   paidOrdersForSession,
   paymentText,
   statusLabels,
   typeLabels,
 } from "../lib";
+import { buildShiftSummary, type ShiftSummary } from "./shift-summary";
+import "./shift-summary.css";
+
+const clock = new Intl.DateTimeFormat("es-AR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const day = new Intl.DateTimeFormat("es-AR", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+});
+const shortDay = new Intl.DateTimeFormat("es-AR", {
+  day: "2-digit",
+  month: "2-digit",
+});
+const channels = [
+  ["DINE_IN", "#547789"],
+  ["TAKEAWAY", "#b8562c"],
+  ["DELIVERY", "#799683"],
+] as const;
+const shortcuts = [
+  ["F2", "Salón"],
+  ["F3", "Retiro"],
+  ["F4", "Envío"],
+  ["F6", "Buscar"],
+] as const;
+
+function tableName(order: OrderDto) {
+  return order.tableNumber == null
+    ? "Mesa sin número"
+    : `Mesa ${String(order.tableNumber).padStart(2, "0")}`;
+}
+
+function DispatchRow({
+  entry,
+  now,
+}: {
+  entry: ShiftSummary["dispatch"][number];
+  now: number;
+}) {
+  const { order, lateMinutes, ready } = entry;
+  const delivery = order.type === "DELIVERY";
+  const Icon = delivery ? Motorcycle : ShoppingBag;
+  const status =
+    order.lifecycleStatus === "DRAFT"
+      ? "Borrador"
+      : ready
+        ? delivery
+          ? "Listo para enviar"
+          : "Listo para retirar"
+        : statusLabels[order.operationalStatus];
+  const promised = order.promisedAt ? new Date(order.promisedAt) : null;
+  const showPromise = promised && Number.isFinite(promised.getTime());
+  return (
+    <li
+      data-order-id={order.id}
+      className={lateMinutes !== null ? "row late" : "row"}
+    >
+      <span className="ri">
+        <Icon size={21} aria-hidden="true" />
+      </span>
+      <div className="grow">
+        <b>
+          {delivery ? "Envío" : "Retiro"} #{order.number} ·{" "}
+          {order.customerNameSnapshot || "Sin cliente"}
+        </b>
+        <p className="sub">
+          {showPromise ? (
+            <>
+              Hora prometida{" "}
+              <time dateTime={order.promisedAt!}>
+                {promised.toDateString() !== new Date(now).toDateString()
+                  ? shortDay.format(promised) + " "
+                  : ""}
+                {clock.format(promised)}
+              </time>
+            </>
+          ) : (
+            "Sin hora prometida"
+          )}
+          {lateMinutes !== null && <> · {status}</>} ·{" "}
+          <span className="amount">{formatMoney(order.totalMinor)}</span>
+        </p>
+      </div>
+      <span
+        className={`badge ${lateMinutes !== null ? "danger" : ready ? "good" : "neutral"}`}
+      >
+        {lateMinutes !== null ? `Atrasado ${lateMinutes} min` : status}
+      </span>
+    </li>
+  );
+}
+
+function CashRail({ data }: { data: BootstrapDto }) {
+  const { cashSession: session, dashboard } = data;
+  return (
+    <section className="rail card" aria-label="Control de caja">
+      <div className="railhead titles">
+        <div>
+          <div className="ey">Control de caja</div>
+          <h3>{session ? `Caja #${session.number}` : "Caja cerrada"}</h3>
+        </div>
+        <span className={`status${session ? "" : " closed"}`}>
+          {session ? "Abierta" : "Cerrada"}
+        </span>
+      </div>
+      <div className="metric" role="group" aria-label="Pagos registrados">
+        <p>
+          Pagos registrados{" "}
+          <HelpTip label="Pagos registrados">
+            Incluye pagos parciales y ventas a cuenta corriente.
+          </HelpTip>
+        </p>
+        <strong>{formatMoney(dashboard.salesTotalMinor)}</strong>
+        <div className="sub">
+          Día comercial · {dashboard.orderCount}{" "}
+          {dashboard.orderCount === 1 ? "pedido" : "pedidos"} con pago
+        </div>
+      </div>
+      <div className="metric sml" role="group" aria-label="Efectivo esperado">
+        <p>Efectivo esperado</p>
+        <strong>
+          {session ? formatMoney(session.expectedAmountMinor) : "—"}
+        </strong>
+        <div className="sub">
+          {session
+            ? `Incluye ${formatMoney(session.openingAmountMinor)} de cambio inicial`
+            : "Abrí una caja para ver el efectivo esperado."}
+        </div>
+      </div>
+      <div className="channels">
+        <h4 className="mini">Pagos por canal · día comercial</h4>
+        <div className="dist" aria-hidden="true">
+          {channels.map(([type, color]) => (
+            <i
+              key={type}
+              style={{
+                width: `${dashboard.salesTotalMinor > 0 ? (100 * dashboard.byType[type]) / dashboard.salesTotalMinor : 0}%`,
+                background: color,
+              }}
+            />
+          ))}
+        </div>
+        {channels.map(([type, color]) => (
+          <div className="chan" key={type}>
+            <span>
+              <i className="bullet" style={{ background: color }} />
+              {typeLabels[type]}
+            </span>
+            <b>{formatMoney(dashboard.byType[type])}</b>
+          </div>
+        ))}
+        <p className="explain">Incluye pagos parciales y cuenta corriente.</p>
+      </div>
+      <Link
+        className="cashfoot"
+        to={session ? "/caja?vista=movimientos" : "/caja"}
+      >
+        {session ? "Ver movimientos de caja" : "Ir a abrir caja"}
+        <ArrowRight size={15} aria-hidden="true" />
+      </Link>
+    </section>
+  );
+}
+
+function PaymentLedger({
+  orders,
+  hasSession,
+}: {
+  orders: OrderDto[];
+  hasSession: boolean;
+}) {
+  return (
+    <section className="card ledger" aria-label="Últimos pedidos con pago">
+      <div className="pad titles">
+        <div>
+          <div className="ey">Movimientos del turno</div>
+          <h3>Últimos pedidos con pago</h3>
+        </div>
+        <span className="gray">
+          {hasSession ? "Caja actual" : "Sin caja abierta"}
+        </span>
+      </div>
+      {orders.length ? (
+        <div className="table-list">
+          <table className="paytable" aria-label="Últimos pedidos con pago">
+            <thead>
+              <tr>
+                {[
+                  "Pedido",
+                  "Canal",
+                  "Mesa / cliente",
+                  "Medio de pago",
+                  "Estado",
+                  "Pago registrado",
+                ].map((label, index) => (
+                  <th
+                    key={label}
+                    scope="col"
+                    className={index === 5 ? "right" : undefined}
+                  >
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {orders.slice(0, 12).map((order) => (
+                <tr key={order.id} data-order-id={order.id}>
+                  <td>
+                    <b>#{order.number}</b>
+                  </td>
+                  <td>{typeLabels[order.type]}</td>
+                  <td>
+                    {order.type === "DINE_IN"
+                      ? tableName(order)
+                      : order.customerNameSnapshot || "Sin cliente"}
+                  </td>
+                  <td>{paymentText(order)}</td>
+                  <td>
+                    {order.type === "DINE_IN" &&
+                    order.operationalStatus === "DELIVERED"
+                      ? "Mesa cerrada"
+                      : statusLabels[order.operationalStatus]}
+                  </td>
+                  <td className="right amount">
+                    <b>{formatMoney(order.paidMinor)}</b>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty">
+          {hasSession
+            ? "Todavía no hay pagos registrados en esta caja."
+            : "No hay una caja abierta para consultar los pagos del turno."}
+        </p>
+      )}
+    </section>
+  );
+}
 
 export function DashboardPage({ data }: { data: BootstrapDto }) {
-  const activeOrders = useMemo(() => data.orders.filter(
-    (order) =>
-      order.type !== "DINE_IN" &&
-      !["DELIVERED", "CANCELLED"].includes(order.operationalStatus),
-  ), [data.orders]);
-  const pendingTableOrders = useMemo(() => data.orders.filter(
-    (order) =>
-      order.type === "DINE_IN" &&
-      order.paymentStatus !== "PAID" &&
-      !["DELIVERED", "CANCELLED"].includes(order.operationalStatus),
-  ), [data.orders]);
-  const pendingTableTotal = pendingTableOrders.reduce(
-    (total, order) => total + order.totalMinor - order.paidMinor,
-    0,
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 15_000);
+    window.addEventListener("focus", tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", tick);
+    };
+  }, []);
+  const { dispatch, tables } = useMemo(
+    () => buildShiftSummary(data.orders, now),
+    [data.orders, now],
   );
-  const summary = data.dashboard;
-  const recentSales = useMemo(() => paidOrdersForSession(data.orders, data.cashSession), [data.orders, data.cashSession]);
-  const stats = [
-    {
-      label: "Pagos registrados",
-      value: formatMoney(summary.salesTotalMinor),
-      detail: `${summary.orderCount} pedido${summary.orderCount === 1 ? "" : "s"} con pago · día comercial`,
-      icon: TrendUp,
-      tone: "text-emerald-600 bg-emerald-50",
-    },
-    {
-      label: "Retiros y envíos abiertos",
-      value: String(activeOrders.length),
-      detail: activeOrders.length
-        ? "requieren seguimiento"
-        : "sin pendientes de entrega",
-      icon: Receipt,
-      tone: "text-brand-600 bg-brand-50",
-    },
-    {
-      label: "Mesas por cobrar",
-      value: formatMoney(pendingTableTotal),
-      detail: `${pendingTableOrders.length} mesa${pendingTableOrders.length === 1 ? "" : "s"} abierta${pendingTableOrders.length === 1 ? "" : "s"}`,
-      icon: ForkKnife,
-      tone: "text-sky-600 bg-sky-50",
-    },
-    {
-      label: "Efectivo esperado",
-      value: data.cashSession
-        ? formatMoney(data.cashSession.expectedAmountMinor)
-        : "—",
-      detail: data.cashSession
-        ? `día ${data.cashSession.businessDate}`
-        : "abrí caja para operar",
-      note: data.cashSession ? "Incluye el cambio inicial" : undefined,
-      icon: ClockCountdown,
-      tone: "text-amber-600 bg-amber-50",
-    },
-  ];
+  const session = data.cashSession;
+  const payments = useMemo(
+    () => (session ? paidOrdersForSession(data.orders, session) : []),
+    [data.orders, session],
+  );
+  const date = day.format(
+    session ? new Date(session.businessDate + "T12:00:00") : now,
+  );
   return (
-    <div className="panel-enter mx-auto max-w-[1500px] space-y-4">
-      <section aria-label="Estado de la operación" className="dn-summary-metrics grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        {stats.map(({ label, value, detail, note, icon: Icon, tone }) => (
-          <Card key={label} className="min-w-0 p-4 lg:p-5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="flex min-w-0 items-center text-xs font-semibold text-slate-600">
-                {label}
-                {label === "Pagos registrados" ? <HelpTip label="Pagos registrados">Incluye pagos parciales y ventas a cuenta corriente.</HelpTip> : null}
-              </p>
-              <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${tone}`}>
-                <Icon size={18} weight="regular" aria-hidden="true" />
-              </span>
-            </div>
-            <div className="mt-3 min-w-0">
-              <p className="dn-metric-value font-semibold tracking-tight text-slate-950">
-                {value}
-              </p>
-              <p className="mt-1 text-xs leading-5 text-slate-500">{detail}</p>
-              {note ? (
-                <p className="mt-1 text-xs leading-4 text-slate-600">
-                  {note}
-                </p>
-              ) : null}
-            </div>
-          </Card>
-        ))}
-      </section>
-      <section className="grid gap-4 xl:grid-cols-[2fr_1fr]">
-        <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-            <div>
-              <h2 className="text-sm font-bold">Retiros y envíos en curso</h2>
-              <p className="text-xs text-slate-600">
-                Prioridad por hora de entrega y antigüedad
-              </p>
-            </div>
-            <Link
-              to="/pedidos"
-              className="flex items-center gap-1 text-xs font-bold text-brand-700 hover:text-brand-800"
-            >
-              Ver todos <ArrowRight size={14} />
-            </Link>
+    <div className="shift-summary panel-enter">
+      <div className="ey">Operación &nbsp;/&nbsp; Vista general</div>
+      <div className="head">
+        <div>
+          <h2>Resumen del turno</h2>
+          <p>
+            {date.charAt(0).toUpperCase() + date.slice(1)} ·{" "}
+            {session ? `Caja #${session.number}` : "Sin caja abierta"}
+          </p>
+        </div>
+        {session && (
+          <div className="headaside">
+            <Clock size={15} aria-hidden="true" /> Apertura de caja{" "}
+            <strong>
+              <time dateTime={session.openedAt}>
+                {clock.format(new Date(session.openedAt))}
+              </time>
+            </strong>
           </div>
-          <div className="max-h-[420px] overflow-auto">
-            {activeOrders.length ? (
-              <table className="dn-table [&>thead>tr>th]:px-2 [&>tbody>tr>td]:px-2">
-                <thead>
-                  <tr>
-                    <th>Pedido</th>
-                    <th>Tipo</th>
-                    <th>Cliente / Mesa</th>
-                    <th>Hora de entrega</th>
-                    <th>Estado</th>
-                    <th className="text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {activeOrders.slice(0, 12).map((order) => (
-                    <tr key={order.id}>
-                      <td className="font-bold text-slate-900">
-                        #{order.number}
-                      </td>
-                      <td>
-                        <Badge
-                          tone={
-                            order.type === "DELIVERY"
-                              ? "blue"
-                              : order.type === "TAKEAWAY"
-                                ? "orange"
-                                : "green"
-                          }
-                        >
-                          {typeLabels[order.type]}
-                        </Badge>
-                      </td>
-                      <td>
-                        {order.tableNumber
-                          ? `Mesa ${order.tableNumber}`
-                          : order.customerNameSnapshot || "Sin cliente"}
-                      </td>
-                      <td className="font-semibold">
-                        {formatTime(order.promisedAt)}
-                      </td>
-                      <td>
-                        <Badge
-                          tone={
-                            order.operationalStatus === "READY"
-                              ? "green"
-                              : "amber"
-                          }
-                        >
-                          {order.lifecycleStatus === "DRAFT"
-                            ? "Borrador"
-                            : statusLabels[order.operationalStatus]}
-                        </Badge>
-                      </td>
-                      <td className="whitespace-nowrap text-right font-bold">
-                        {formatMoney(order.totalMinor)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        )}
+      </div>
+      <div className="dashgrid">
+        <div className="leftstack">
+          <section className="card" aria-label="Qué atender ahora">
+            <div className="pad titles">
+              <div>
+                <div className="ey">Retiros y envíos</div>
+                <h3>Qué atender ahora</h3>
+              </div>
+              <span className="tag">{dispatch.length} en curso</span>
+            </div>
+            {dispatch.length ? (
+              <ul className="work-list">
+                {dispatch.slice(0, 12).map((entry) => (
+                  <DispatchRow key={entry.order.id} entry={entry} now={now} />
+                ))}
+              </ul>
             ) : (
-              <div className="grid h-52 place-items-center text-center">
-                <div>
-                  <ForkKnife className="mx-auto text-slate-300" size={28} />
-                  <p className="mt-2 text-sm font-semibold text-slate-500">
-                    No hay retiros ni envíos abiertos
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    F3 crea un pedido para retirar · F4 crea un envío
-                  </p>
-                </div>
+              <div className="empty">
+                <b>No hay retiros ni envíos abiertos</b>
+                <p>F3 crea un pedido para retirar · F4 crea un envío</p>
               </div>
             )}
-          </div>
-        </Card>
-        <Card className="p-4">
-          <h2 className="text-sm font-bold">Pagos registrados por canal</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Día comercial · incluye cuenta corriente
-          </p>
-          <div className="mt-4 space-y-4">
-            {Object.entries(summary.byType).map(([type, amount]) => {
-              const percent = summary.salesTotalMinor
-                ? Math.round((amount / summary.salesTotalMinor) * 100)
-                : 0;
-              return (
-                <div key={type}>
-                  <div className="mb-1.5 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-600">
-                      {typeLabels[type as keyof typeof typeLabels]}
-                    </span>
-                    <span className="font-bold">{formatMoney(amount)}</span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className="h-full rounded-full bg-dn-primary"
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
-                  <p className="mt-1 text-right text-xs text-slate-600">
-                    {percent}%
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-          <div className="mt-6 border-t border-slate-100 pt-4">
-            <h3 className="text-xs font-semibold text-slate-600">
-              Atajos rápidos
-            </h3>
-            <div className="mt-2 grid grid-cols-2 gap-2 text-xs font-semibold text-slate-500">
-              <span className="rounded-lg bg-slate-50 p-2">
-                <b className="text-slate-900">F2</b> Salón
+            <div className="footlink">
+              <span>
+                {dispatch.length > 12
+                  ? `Mostrando 12 de ${dispatch.length}. `
+                  : ""}
+                Primero los atrasados; después, los que están listos.
               </span>
-              <span className="rounded-lg bg-slate-50 p-2">
-                <b className="text-slate-900">F3</b> Para retirar
-              </span>
-              <span className="rounded-lg bg-slate-50 p-2">
-                <b className="text-slate-900">F4</b> Envío
-              </span>
-              <span className="rounded-lg bg-slate-50 p-2">
-                <b className="text-slate-900">F6</b> Buscar
-              </span>
+              <Link className="link" to="/pedidos">
+                Ver retiros y envíos <ArrowRight size={14} aria-hidden="true" />
+              </Link>
             </div>
-          </div>
-        </Card>
-      </section>
-      <Card className="overflow-hidden">
-        <div className="border-b border-slate-100 px-4 py-3">
-          <h2 className="text-sm font-bold">Pedidos con pagos registrados <HelpTip label="Pagos registrados">Incluye pagos parciales y cuenta corriente.</HelpTip></h2>
-          {data.cashSession ? <p className="text-xs text-slate-600">Caja actual</p> : null}
-        </div>
-        {recentSales.length ? (
-          <div className="overflow-auto">
-            <table className="dn-table">
-              <thead>
-                <tr>
-                  <th>Pedido</th>
-                  <th>Canal</th>
-                  <th>Mesa / cliente</th>
-                  <th>Medios</th>
-                  <th>Estado</th>
-                  <th className="text-right">Pago registrado</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentSales.slice(0, 12).map((order) => (
-                  <tr key={order.id}>
-                    <td className="font-bold">#{order.number}</td>
-                    <td>
-                      <Badge
-                        tone={
-                          order.type === "DELIVERY"
-                            ? "blue"
-                            : order.type === "TAKEAWAY"
-                              ? "orange"
-                              : "green"
-                        }
-                      >
-                        {typeLabels[order.type]}
-                      </Badge>
-                    </td>
-                    <td>
-                      {order.tableNumber
-                        ? `Mesa ${order.tableNumber}`
-                        : order.customerNameSnapshot || "Sin cliente"}
-                    </td>
-                    <td>{paymentText(order)}</td>
-                    <td>
-                      <Badge tone="green">
-                        {order.type === "DINE_IN" &&
-                        order.operationalStatus === "DELIVERED"
-                          ? "Mesa cerrada"
-                          : statusLabels[order.operationalStatus]}
-                      </Badge>
-                    </td>
-                    <td className="text-right font-bold">
-                      {formatMoney(order.paidMinor)}
-                    </td>
-                  </tr>
+          </section>
+          <section className="card" aria-label="Mesas con saldo">
+            <div className="pad titles">
+              <div>
+                <div className="ey">Salón</div>
+                <h3>Mesas con saldo</h3>
+              </div>
+              <Link className="link" to="/salon">
+                Ver Salón <ArrowRight size={14} aria-hidden="true" />
+              </Link>
+            </div>
+            {tables.length ? (
+              <ul className="work-list">
+                {tables.map(({ order, balanceMinor }) => (
+                  <li className="row" key={order.id} data-order-id={order.id}>
+                    <span className="ri">
+                      <SquaresFour size={21} aria-hidden="true" />
+                    </span>
+                    <div className="grow">
+                      <b>{tableName(order)}</b>
+                      <p className="sub">
+                        Pedido #{order.number}
+                        {order.waiterName ? ` · ${order.waiterName}` : ""}
+                      </p>
+                    </div>
+                    <div className="right">
+                      <div className="balance">{formatMoney(balanceMinor)}</div>
+                      <div className="sub">Pendiente de cobro</div>
+                    </div>
+                  </li>
                 ))}
-              </tbody>
-            </table>
+              </ul>
+            ) : (
+              <p className="empty">No hay mesas con saldo pendiente.</p>
+            )}
+            {tables.length > 1 && (
+              <div className="footlink">
+                <span>{tables.length} mesas con saldo</span>
+                <b>
+                  Total pendiente:{" "}
+                  {formatMoney(
+                    tables.reduce((sum, table) => sum + table.balanceMinor, 0),
+                  )}
+                </b>
+              </div>
+            )}
+          </section>
+          <div className="keybar">
+            <strong>
+              <Keyboard size={17} aria-hidden="true" /> Atajos rápidos
+            </strong>
+            {shortcuts.map(([key, name]) => (
+              <span key={key} className="key">
+                <kbd>{key}</kbd>
+                {name}
+              </span>
+            ))}
           </div>
-        ) : (
-          <p className="p-8 text-center text-sm text-slate-500">
-            Todavía no hay pagos registrados en esta caja.
-          </p>
-        )}
-      </Card>
+        </div>
+        <CashRail data={data} />
+      </div>
+      <PaymentLedger orders={payments} hasSession={!!session} />
     </div>
   );
 }

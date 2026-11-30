@@ -1,4 +1,26 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  CustomerProfileHeading,
+  CustomerProfileHistory,
+  CustomerProfileSummary,
+} from "./customer-profile-overview";
+import { CustomerProfileDetails } from "./customer-profile-details";
+import { MergeCustomerModal } from "./customer-merge-dialog";
+import { CustomerStatusModal } from "./customer-status-dialog";
+import { CustomerEditNotice } from "./customer-edit-notice";
+import { diffCustomerEdits, type CustomerEditSnapshot } from "./customer-edit-diff";
+import "./customer-profile-workspace.css";
+import "./customer-form-workspace.css";
+import { CustomerFormAddresses, CustomerFormHeading } from "./customer-form-panels";
+import {
+  formatCustomerDeliveryFee,
+  parseCustomerDeliveryFee,
+  readAddressFields,
+  type AddressField,
+  type AddressRowIssue,
+  type EditableAddress,
+} from "./customer-form-model";
+import { CustomerDirectoryBoard } from "./customer-directory-board";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import type {
   AdjustCustomerAccountInput,
@@ -8,23 +30,14 @@ import type {
   CustomerProfileDto,
 } from "@gastronomy/contracts";
 import {
-  AddressBook,
   Archive,
-  ArrowUp,
   ArrowsMerge,
   CaretLeft,
   CaretRight,
-  ChartLineUp,
-  Eye,
-  MagnifyingGlass,
-  MapPin,
   PencilSimple,
   Phone,
   Plus,
-  Receipt,
-  ShoppingCart,
-  Tag,
-  Trash,
+  Wallet,
   WarningCircle,
 } from "@phosphor-icons/react";
 import {
@@ -179,11 +192,6 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
     }
     return grouped;
   }, [data.orders]);
-  const visibleOrders = visibleResults.reduce(
-    (total, customer) =>
-      total + (customer.orderCount ?? orderStats.get(customer.id)?.count ?? 0),
-    0,
-  );
   const saveResult = (customer: CustomerDto) => {
     setCreateOpen(false);
     setEditing(null);
@@ -206,301 +214,59 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
   const pagination = { page, pageCount, busy: waiting || searching, onPageChange: setPage };
 
   return (
-    <div className="panel-enter mx-auto max-w-[1200px] space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-extrabold">Clientes</h2>
-          <p className="text-xs text-slate-600">
-            Datos de contacto, direcciones e historial de cada cliente
-          </p>
-        </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus size={17} /> Nuevo cliente
-        </Button>
-      </div>
-      <Card className="p-3" aria-busy={waiting || searching}>
-        <div className="relative" role="search">
-          <MagnifyingGlass className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Nombre, teléfono o dirección"
-            aria-label="Buscar clientes"
-            className="pl-9"
-            autoFocus
-          />
-        </div>
-        <div className="mt-2 flex gap-2" aria-label="Estado de clientes">
-          <Button
-            type="button"
-            variant={statusFilter === "ACTIVE" ? "primary" : "secondary"}
-            className="h-8"
-            onClick={() => {
-              setStatusFilter("ACTIVE");
-              setPage(1);
-            }}
-          >
-            Activos
-          </Button>
-          <Button
-            type="button"
-            variant={statusFilter === "ARCHIVED" ? "primary" : "secondary"}
-            className="h-8"
-            onClick={() => {
-              setStatusFilter("ARCHIVED");
-              setPage(1);
-            }}
-          >
-            <Archive size={14} /> Archivados
-          </Button>
-        </div>
-        {waiting || searching ? (
-          <p
-            role="status"
-            aria-live="polite"
-            className="mt-2 text-xs font-semibold text-brand-700"
-          >
-            {waiting
-              ? "Esperando para buscar…"
-              : query.trim()
-                ? "Buscando clientes…"
-                : "Cargando clientes…"}
-          </p>
-        ) : null}
-      </Card>
-      {error ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
-        >
-          <span>No se pudieron cargar los clientes: {error}</span>
-          <Button
-            type="button"
-            variant="secondary"
-            className="h-8"
-            onClick={() => setReload((current) => current + 1)}
-          >
-            Reintentar
-          </Button>
-        </div>
-      ) : null}
-      <section
-        aria-label="Resumen de clientes"
-        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
-      >
-        <Card className="border-brand-100 bg-brand-50/45 p-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-brand-700">
-            {query.trim()
-              ? "Coincidencias"
-              : statusFilter === "ACTIVE"
-                ? "Clientes activos"
-                : "Clientes archivados"}
-          </p>
-          <p className="mt-1 text-xl font-extrabold text-slate-900">
-            {waiting || searching ? "—" : total}
-          </p>
-        </Card>
-        <Card className="p-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
-            Con dirección · página
-          </p>
-          <p className="mt-1 text-xl font-extrabold text-slate-900">
-            {
-              visibleResults.filter((customer) => customer.addresses.length)
-                .length
-            }
-          </p>
-        </Card>
-        <Card className="p-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
-            Pedidos · página
-          </p>
-          <p className="mt-1 text-xl font-extrabold text-slate-900">
-            {visibleOrders}
-          </p>
-        </Card>
-      </section>
-      <div className="flex items-center justify-between gap-3 px-1">
-        <p className="text-xs font-bold text-slate-600">
-          {waiting || searching
-            ? `Buscando “${query.trim()}”…`
-            : query.trim()
-              ? `Resultados para “${query.trim()}”`
-              : "Directorio completo"}
-        </p>
-        {!waiting && !searching ? (
-          <span className="text-xs text-slate-600">
-            {total ? `${range.from}–${range.to} de ${total}` : "0 clientes"}
-          </span>
-        ) : null}
-      </div>
-      <CustomerPagination {...pagination} label="Paginación de clientes" />
-      <section
-        aria-label="Directorio de clientes"
-        aria-busy={waiting || searching}
-        className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
-      >
-        {visibleResults.map((customer) => {
+    <div
+      className="panel-enter"
+      data-customer-directory-active={
+        !createdDraft && !editingRepeatedOrder && !repeatSource ? "" : undefined
+      }
+    >
+      <CustomerDirectoryBoard
+        rows={visibleResults.map((customer) => {
           const stats = orderStats.get(customer.id);
-          const hasDebt = customerHasAccountDebt(customer);
-          const pendingCount =
-            customer.pendingCount ?? stats?.pendingCount ?? 0;
-          const orderCount = customer.orderCount ?? stats?.count ?? 0;
-          const lastOrderAt =
-            customer.lastOrderAt ?? stats?.lastOrderAt ?? null;
-          const totalPaidMinor =
-            customer.totalPaidMinor ?? stats?.paidMinor ?? 0;
-          return (
-            <Card key={customer.id} className="overflow-hidden p-0">
-              <div className="p-4">
-                <div className="flex items-start gap-3">
-                  <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">
-                    <AddressBook size={20} weight="duotone" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold">
-                          {customer.name}
-                        </p>
-                        <p className="flex items-center gap-1 text-xs font-semibold text-brand-700">
-                          <Phone size={12} weight="bold" /> {customer.phone}
-                        </p>
-                      </div>
-                      <div className="flex flex-col items-end gap-1 shrink-0">
-                        <Badge tone={pendingCount ? "amber" : "slate"}>
-                          {!customer.active
-                            ? customer.mergedIntoCustomerId
-                              ? "Fusionado"
-                              : "Archivado"
-                            : pendingCount
-                              ? `${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}`
-                              : "Sin pendientes"}
-                        </Badge>
-                        {hasDebt ? (
-                          <Badge tone="rose">
-                            Debe {formatMoney(customer.outstandingMinor!)}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </div>
-                    {customer.addresses.length ? (
-                      <div className="mt-2 space-y-1.5">
-                        {customer.addresses.map((address, index) => (
-                          <p
-                            key={address.id}
-                            className="flex items-start gap-1 text-xs text-slate-600"
-                          >
-                            <MapPin className="mt-0.5 shrink-0" />
-                            <span>
-                              <b className="text-slate-600">
-                                {addressDisplayLabel(address.label, index)}:
-                              </b>{" "}
-                              {address.address}
-                              <span className="mt-0.5 block font-semibold text-brand-700">
-                                Envío: {formatMoney(address.deliveryFeeMinor)}
-                              </span>
-                            </span>
-                          </p>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="mt-2 text-xs text-slate-600">
-                        Sin dirección guardada
-                      </p>
-                    )}
-                    {customer.notes ? (
-                      <p className="mt-2 rounded-lg bg-slate-50 px-2 py-1.5 text-xs leading-relaxed text-slate-600">
-                        {customer.notes}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2 text-xs">
-                <div className="flex items-start gap-1.5 text-slate-600">
-                  <Receipt size={13} className="mt-0.5 text-brand-600" />
-                  <span>
-                    <span className="block">
-                      <b className="text-slate-700">{orderCount}</b>{" "}
-                      {orderCount === 1 ? "pedido" : "pedidos"}
-                    </span>
-                    <span className="block text-xs text-slate-600">
-                      {lastOrderAt
-                        ? `Último: ${new Date(lastOrderAt).toLocaleDateString("es-AR")}`
-                        : "Sin compras registradas"}
-                    </span>
-                  </span>
-                </div>
-                <div className="text-right text-slate-600">
-                  <div>
-                    Cobrado:{" "}
-                    <b className="text-slate-700">
-                      {formatMoney(totalPaidMinor)}
-                    </b>
-                  </div>
-                  {hasDebt ? (
-                    <div className="mt-0.5 font-bold text-rose-700">
-                      Debe en CC: {formatMoney(customer.outstandingMinor!)}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  aria-label={`Ver ficha de ${customer.name}`}
-                  onClick={() => setViewing(customer)}
-                >
-                  <Eye size={15} /> Ver ficha
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  aria-label={`Editar ${customer.name}`}
-                  onClick={() => setEditing(customer)}
-                >
-                  <PencilSimple size={15} /> Editar
-                </Button>
-              </div>
-            </Card>
-          );
+          return {
+            customer,
+            hasDebt: customerHasAccountDebt(customer),
+            orders: customer.orderCount ?? stats?.count ?? 0,
+            pending: customer.pendingCount ?? stats?.pendingCount ?? 0,
+            paidMinor: customer.totalPaidMinor ?? stats?.paidMinor ?? 0,
+            last: customer.lastOrderAt ?? stats?.lastOrderAt ?? null,
+          };
         })}
-      </section>
-      <CustomerPagination {...pagination} label="Paginación de clientes al pie" />
-      {!waiting && !searching && loadedOnce && !error && !results.length ? (
-        <div className="grid h-52 place-items-center text-center">
-          <div>
-            <AddressBook className="mx-auto text-slate-300" size={36} />
-            <p className="mt-2 text-sm font-semibold text-slate-600">
-              {debouncedQuery.trim()
-                ? "No encontramos ese cliente"
-                : "Todavía no hay clientes cargados"}
-            </p>
-            <Button
-              variant="secondary"
-              className="mt-3"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus />{" "}
-              {debouncedQuery.trim() ? "Crearlo ahora" : "Nuevo cliente"}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-      <CustomerModal
-        open={createOpen || Boolean(editing)}
-        customer={editing}
-        initialQuery={query}
-        knownCustomers={directory}
-        paymentMethods={data.paymentMethods}
-        onClose={() => {
-          setCreateOpen(false);
-          setEditing(null);
+        total={total}
+        status={statusFilter}
+        chooseStatus={(value) => {
+          setStatusFilter(value);
+          setPage(1);
         }}
-        onSaved={saveResult}
+        query={query}
+        changeQuery={setQuery}
+        waiting={waiting}
+        searching={searching}
+        loaded={loadedOnce}
+        error={error}
+        retry={() => setReload((value) => value + 1)}
+        range={range}
+        pagesTop={<CustomerPagination {...pagination} label="Paginación de clientes" />}
+        pagesBottom={<CustomerPagination {...pagination} label="Paginación de clientes al pie" />}
+        add={() => setCreateOpen(true)}
+        view={setViewing}
+        edit={setEditing}
+        addressLabel={addressDisplayLabel}
       />
+      {(createOpen || editing) && (
+        <CustomerModal
+          key={editing?.id ?? "new"}
+          customer={editing}
+          initialQuery={query}
+          knownCustomers={directory}
+          paymentMethods={data.paymentMethods}
+          onClose={() => {
+            setCreateOpen(false);
+            setEditing(null);
+          }}
+          onSaved={saveResult}
+        />
+      )}
       <CustomerProfileModal
         customer={viewing}
         paymentMethods={data.paymentMethods}
@@ -562,16 +328,6 @@ function CustomerPagination({
     </nav>
   );
 }
-
-type EditableAddress = Omit<CustomerAddressInput, "deliveryFeeMinor"> & {
-  key: string;
-  deliveryFee: string;
-};
-
-type AddressRowIssue = {
-  key: string;
-  message: string;
-};
 
 export type PotentialCustomerDuplicate = {
   customerId: string;
@@ -678,7 +434,7 @@ export function validateAddressRows(addresses: EditableAddress[]) {
   addresses.forEach((row, index) => {
     const address = row.address.trim();
     const notes = row.notes?.trim() ?? "";
-    const fee = parseMoneyInput(row.deliveryFee);
+    const fee = parseCustomerDeliveryFee(row.deliveryFee);
     const generatedLabel =
       !row.label.trim() || normalizeText(row.label) === "principal"
         ? index === 0
@@ -724,32 +480,6 @@ export function validateAddressRows(addresses: EditableAddress[]) {
   return { issues, valid };
 }
 
-function customerFingerprint(
-  name: string,
-  phone: string,
-  notes: string,
-  addresses: EditableAddress[],
-  preferences = "",
-  tags = "",
-  preferredPaymentMethodCode = "",
-) {
-  return JSON.stringify({
-    name,
-    phone,
-    notes,
-    preferences,
-    tags,
-    preferredPaymentMethodCode,
-    addresses: addresses.map(({ key: _key, ...address }) => address),
-  });
-}
-
-const editableMoney = (amountMinor: number) =>
-  (amountMinor / 100).toLocaleString("es-AR", {
-    useGrouping: false,
-    maximumFractionDigits: 2,
-  });
-
 function emptyAddress(index: number): EditableAddress {
   return {
     key: `${Date.now()}-${index}-${Math.random()}`,
@@ -760,8 +490,61 @@ function emptyAddress(index: number): EditableAddress {
   };
 }
 
+function editSnapshot(
+  customer: CustomerDto | null,
+  initialQuery = "",
+): CustomerEditSnapshot {
+  if (customer) {
+    return {
+      name: customer.name,
+      phone: customer.phone,
+      notes: customer.notes ?? "",
+      preferences: customer.preferences ?? "",
+      tags: customer.tags.join(", "),
+      preferredPaymentMethodCode: customer.preferredPaymentMethodCode ?? "",
+      addresses: customer.addresses.length
+        ? customer.addresses.map(
+            ({ id, label, address, notes, deliveryFeeMinor }, index) => ({
+              id,
+              key: id,
+              address,
+              notes,
+              label:
+                !label.trim() || normalizeText(label) === "principal"
+                  ? index === 0
+                    ? "Casa"
+                    : `Alternativa ${index}`
+                  : label,
+              deliveryFee: formatCustomerDeliveryFee(deliveryFeeMinor),
+            }),
+          )
+        : [emptyAddress(0)],
+    };
+  }
+  const looksLikePhone =
+    /^[+\d\s()-]+$/.test(initialQuery.trim()) &&
+    normalizePhone(initialQuery).length >= 6;
+  const looksLikeAddress =
+    /\p{L}/u.test(initialQuery) &&
+    /\d/.test(initialQuery) &&
+    /\s/.test(initialQuery.trim());
+  return {
+    name: looksLikeAddress || looksLikePhone ? "" : initialQuery,
+    phone: looksLikePhone ? initialQuery : "",
+    notes: "",
+    preferences: "",
+    tags: "",
+    preferredPaymentMethodCode: "",
+    addresses: [
+      {
+        ...emptyAddress(0),
+        address: looksLikeAddress ? initialQuery.trim() : "",
+      },
+    ],
+  };
+}
+
 function CustomerModal({
-  open,
   customer,
   initialQuery,
   knownCustomers,
@@ -769,7 +552,6 @@ function CustomerModal({
   onClose,
   onSaved,
 }: {
-  open: boolean;
   customer: CustomerDto | null;
   initialQuery: string;
   knownCustomers: CustomerDto[];
@@ -777,20 +559,30 @@ function CustomerModal({
   onClose(): void;
   onSaved(value: CustomerDto): void;
 }) {
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [notes, setNotes] = useState("");
-  const [preferences, setPreferences] = useState("");
-  const [tagsText, setTagsText] = useState("");
-  const [preferredPaymentMethodCode, setPreferredPaymentMethodCode] =
-    useState("");
-  const [baseUpdatedAt, setBaseUpdatedAt] = useState("");
-  const [conflict, setConflict] = useState<CustomerDto | null>(null);
-  const [addresses, setAddresses] = useState<EditableAddress[]>([]);
-  const latestAddressesRef = useRef<EditableAddress[]>([]);
+  const [baseline, setBaseline] = useState(() =>
+    editSnapshot(customer, initialQuery),
+  );
+  const [name, setName] = useState(baseline.name);
+  const [phone, setPhone] = useState(baseline.phone);
+  const [notes, setNotes] = useState(baseline.notes);
+  const [preferences, setPreferences] = useState(baseline.preferences);
+  const [tagsText, setTagsText] = useState(baseline.tags);
+  const [preferredPaymentMethodCode, setPreferredPaymentMethodCode] = useState(
+    baseline.preferredPaymentMethodCode,
+  );
+  const [addresses, setAddresses] = useState(baseline.addresses);
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState(customer?.updatedAt ?? "");
+  const [conflict, setConflict] = useState<{
+    saved: CustomerEditSnapshot;
+    updatedAt: string;
+  } | null>(null);
+  const [unsavedChanges, setUnsavedChanges] = useState<ReturnType<
+    typeof diffCustomerEdits
+  > | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [initialFingerprint, setInitialFingerprint] = useState("");
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const submitting = useRef(false);
+
   const mutation = useApiMutation(
     async (input: {
       name: string;
@@ -809,132 +601,63 @@ function CustomerModal({
           })
         : window.gastronomy.createCustomer(input),
     {
+      retry: false,
       onSuccess: onSaved,
-      onError: (value) => {
+      onError: async (value) => {
         const message = humanError(value);
         setError(message);
-        if (customer && /otra ventana|Recargá la ficha/i.test(message))
-          void window.gastronomy
-            .getCustomerProfile({
-              customerId: customer.id,
-              page: 1,
-              pageSize: 1,
-            })
-            .then((profile) => setConflict(profile.customer));
+        if (customer && /otra ventana|Recargá la ficha/i.test(message)) {
+          try {
+            const { customer: remote } =
+              await window.gastronomy.getCustomerProfile({
+                customerId: customer.id,
+                page: 1,
+                pageSize: 1,
+              });
+            setConflict({
+              saved: editSnapshot(remote),
+              updatedAt: remote.updatedAt,
+            });
+          } catch (readError) {
+            setError(
+              `No se pudo cargar la versión guardada. Tu borrador sigue en el formulario. ${humanError(readError)}`,
+            );
+          }
+        }
+      },
+      onSettled: () => {
+        submitting.current = false;
       },
     },
   );
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const looksLikePhone =
-      /^[+\d\s()-]+$/.test(initialQuery.trim()) &&
-      normalizePhone(initialQuery).length >= 6;
-    const looksLikeAddress =
-      /\p{L}/u.test(initialQuery) &&
-      /\d/.test(initialQuery) &&
-      /\s/.test(initialQuery.trim());
-    const nextName =
-      customer?.name ??
-      (looksLikePhone || looksLikeAddress ? "" : initialQuery);
-    const nextPhone = customer?.phone ?? (looksLikePhone ? initialQuery : "");
-    const nextNotes = customer?.notes ?? "";
-    const nextPreferences = customer?.preferences ?? "";
-    const nextTagsText = customer?.tags.join(", ") ?? "";
-    const nextPreferredPayment = customer?.preferredPaymentMethodCode ?? "";
-    const nextAddresses = customer?.addresses.length
-      ? customer.addresses.map((address, index) => ({
-          ...address,
-          key: address.id,
-          label:
-            !address.label.trim() ||
-            normalizeText(address.label) === "principal"
-              ? index === 0
-                ? "Casa"
-                : `Alternativa ${index}`
-              : address.label,
-          deliveryFee: editableMoney(address.deliveryFeeMinor),
-        }))
-      : [
-          {
-            ...emptyAddress(0),
-            address: looksLikeAddress ? initialQuery.trim() : "",
-          },
-        ];
-    setName(nextName);
-    setPhone(nextPhone);
-    setNotes(nextNotes);
-    setPreferences(nextPreferences);
-    setTagsText(nextTagsText);
-    setPreferredPaymentMethodCode(nextPreferredPayment);
-    setBaseUpdatedAt(customer?.updatedAt ?? "");
-    setConflict(null);
-    setAddresses(nextAddresses);
-    latestAddressesRef.current = nextAddresses;
-    setInitialFingerprint(
-      customerFingerprint(
-        nextName,
-        nextPhone,
-        nextNotes,
-        nextAddresses,
-        nextPreferences,
-        nextTagsText,
-        nextPreferredPayment,
-      ),
-    );
-    setConfirmClose(false);
-    setError(null);
-  }, [customer, initialQuery, open]);
-
-  const applyRemoteCustomer = (remote: CustomerDto) => {
-    const nextAddresses = remote.addresses.length
-      ? remote.addresses.map((address, index) => ({
-          ...address,
-          key: address.id,
-          label:
-            !address.label.trim() ||
-            normalizeText(address.label) === "principal"
-              ? index === 0
-                ? "Casa"
-                : `Alternativa ${index}`
-              : address.label,
-          deliveryFee: editableMoney(address.deliveryFeeMinor),
-        }))
-      : [emptyAddress(0)];
-    setName(remote.name);
-    setPhone(remote.phone);
-    setNotes(remote.notes ?? "");
-    setPreferences(remote.preferences ?? "");
-    setTagsText(remote.tags.join(", "));
-    setPreferredPaymentMethodCode(remote.preferredPaymentMethodCode ?? "");
-    setAddresses(nextAddresses);
-    latestAddressesRef.current = nextAddresses;
-    setBaseUpdatedAt(remote.updatedAt);
-    setInitialFingerprint(
-      customerFingerprint(
-        remote.name,
-        remote.phone,
-        remote.notes ?? "",
-        nextAddresses,
-        remote.preferences ?? "",
-        remote.tags.join(", "),
-        remote.preferredPaymentMethodCode ?? "",
-      ),
-    );
+  // Acknowledge only the version the operator actually compared. Neither choice
+  // sends a write; a later Guardar still checks expectedUpdatedAt on the service.
+  function resolveConflict(keepDraft: boolean) {
+    if (!conflict) return;
+    const { saved, updatedAt } = conflict;
+    if (!keepDraft) {
+      setName(saved.name);
+      setPhone(saved.phone);
+      setNotes(saved.notes);
+      setPreferences(saved.preferences);
+      setTagsText(saved.tags);
+      setPreferredPaymentMethodCode(saved.preferredPaymentMethodCode);
+      setAddresses(saved.addresses);
+    }
+    setBaseline(saved);
+    setBaseUpdatedAt(updatedAt);
     setConflict(null);
     setError(null);
-  };
-
-  const updateAddress = (
-    key: string,
-    field: "label" | "address" | "notes" | "deliveryFee",
-    value: string,
-  ) => {
-    setConfirmClose(false);
-    setError(null);
-    latestAddressesRef.current = latestAddressesRef.current.map((address) =>
-      address.key === key ? { ...address, [field]: value } : address,
+    setFeedback(
+      keepDraft
+        ? "Borrador conservado. Revisalo y volvé a guardar para aplicar tus cambios."
+        : "",
     );
+  }
+
+  const updateAddress = (key: string, field: AddressField, value: string) => {
+    setError(null);
     setAddresses((current) =>
       current.map((address) =>
         address.key === key ? { ...address, [field]: value } : address,
@@ -943,18 +666,27 @@ function CustomerModal({
   };
 
   const addressValidation = validateAddressRows(addresses);
-  const currentFingerprint = customerFingerprint(
+  const draft: CustomerEditSnapshot = {
     name,
     phone,
     notes,
-    addresses,
     preferences,
-    tagsText,
+    tags: tagsText,
     preferredPaymentMethodCode,
-  );
-  const dirty = Boolean(
-    initialFingerprint && currentFingerprint !== initialFingerprint,
-  );
+    addresses,
+  };
+  const reference = conflict?.saved ?? baseline;
+  const identity = {
+    name: (customer ? reference.name : name).trim() || "Nuevo cliente",
+    detail: [
+      (customer ? reference.phone : phone).trim(),
+      conflict && reference.addresses[0]?.address === addresses[0]?.address
+        ? reference.addresses[0]?.address
+        : "",
+    ]
+      .filter(Boolean)
+      .join("  ·  "),
+  };
   const nameValid = name.trim().length >= 2;
   const phoneValid = normalizePhone(phone).length >= 6;
   const duplicates = findPotentialCustomerDuplicates(knownCustomers, {
@@ -964,44 +696,31 @@ function CustomerModal({
     addresses: addressValidation.valid,
   });
   const requestClose = () => {
-    if (mutation.isPending) return;
-    if (dirty) {
-      setConfirmClose(true);
-      return;
-    }
-    onClose();
+    if (submitting.current || mutation.isPending) return;
+    const changes = diffCustomerEdits(draft, baseline, paymentMethods);
+    if (changes.length) setUnsavedChanges(changes);
+    else onClose();
   };
 
   return (
     <Modal
-      open={open}
+      open
       onClose={requestClose}
-      width="max-w-3xl"
+      width="cfe-dialog"
       title={customer ? `Editar · ${customer.name}` : "Nuevo cliente"}
-      description="La primera dirección es la principal y se selecciona por defecto en delivery."
+      renderHeading={(titleId) => (
+        <CustomerFormHeading titleId={titleId} customerName={customer?.name} />
+      )}
     >
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          if (submitting.current || conflict || unsavedChanges) return;
           const formData = new FormData(event.currentTarget);
           const submittedName = String(formData.get("customerName") ?? "");
           const submittedPhone = String(formData.get("customerPhone") ?? "");
           const submittedNotes = String(formData.get("customerNotes") ?? "");
-          const submittedAddressRows = latestAddressesRef.current.map(
-            (row, index) => ({
-              ...row,
-              label: String(formData.get(`addressLabel-${index}`) ?? row.label),
-              address: String(
-                formData.get(`addressValue-${index}`) ?? row.address,
-              ),
-              notes: String(
-                formData.get(`addressNotes-${index}`) ?? row.notes ?? "",
-              ),
-              deliveryFee: String(
-                formData.get(`addressFee-${index}`) ?? row.deliveryFee,
-              ),
-            }),
-          );
+          const submittedAddressRows = readAddressFields(addresses, formData);
           const submittedAddressValidation =
             validateAddressRows(submittedAddressRows);
           if (
@@ -1015,6 +734,9 @@ function CustomerModal({
             );
             return;
           }
+          submitting.current = true;
+          setFeedback("");
+          setError(null);
           mutation.mutate({
             name: submittedName.trim(),
             phone: submittedPhone.trim(),
@@ -1035,425 +757,230 @@ function CustomerModal({
             addresses: submittedAddressValidation.valid,
           });
         }}
-        className="grid gap-4"
+        className="cfe-form"
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field
-            label="Teléfono"
-            hintMode={phone && !phoneValid ? "inline" : "help"}
-            hint={
-              phone && !phoneValid
-                ? "Ingresá al menos 6 dígitos."
-                : "Puede compartirse entre integrantes de una familia."
-            }
-          >
-            <Input
-              autoFocus
-              name="customerPhone"
-              value={phone}
-              onChange={(event) => {
-                setPhone(event.target.value);
-                setConfirmClose(false);
-              }}
-              inputMode="tel"
-              maxLength={40}
-              aria-invalid={Boolean(phone && !phoneValid)}
-              required
-            />
-          </Field>
-          <Field
-            label="Nombre"
-            hintMode={name && !nameValid ? "inline" : "help"}
-            hint={
-              name && !nameValid
-                ? "Ingresá un nombre más descriptivo."
-                : undefined
-            }
-          >
-            <Input
-              name="customerName"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-                setConfirmClose(false);
-              }}
-              aria-invalid={Boolean(name && !nameValid)}
-              maxLength={120}
-              required
-            />
-          </Field>
-        </div>
-        <Field label="Notas del cliente">
-          <Textarea
-            name="customerNotes"
-            value={notes}
-            onChange={(event) => {
-              setNotes(event.target.value);
-              setConfirmClose(false);
-            }}
-            placeholder="Preferencias, indicaciones generales o datos útiles"
-            maxLength={1000}
-            className="min-h-20"
-          />
-        </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field
-            label="Etiquetas"
-            hint="Separadas por coma: frecuente, empresa, no llamar…"
-          >
-            <Input
-              name="customerTags"
-              value={tagsText}
-              onChange={(event) => setTagsText(event.target.value)}
-              placeholder="Frecuente, Empresa"
-              maxLength={380}
-            />
-          </Field>
-          <Field label="Medio de pago preferido">
-            <Select
-              name="preferredPaymentMethodCode"
-              value={preferredPaymentMethodCode}
-              onChange={(event) =>
-                setPreferredPaymentMethodCode(event.target.value)
-              }
-            >
-              <option value="">Sin preferencia</option>
-              {paymentMethods
-                .filter((method) => method.active)
-                .map((method) => (
-                  <option key={method.id} value={method.code}>
-                    {method.name}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label="Preferencias">
-          <Textarea
-            name="customerPreferences"
-            value={preferences}
-            onChange={(event) => setPreferences(event.target.value)}
-            placeholder="Productos habituales, horarios, contacto, indicaciones…"
-            maxLength={1000}
-            className="min-h-16"
-          />
-        </Field>
-        {duplicates.length ? (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
-          >
-            <p className="flex items-center gap-1.5 font-bold">
-              <WarningCircle size={16} weight="fill" /> Posibles coincidencias
-            </p>
-            <ul className="mt-1 list-disc space-y-0.5 pl-5">
-              {duplicates.map((duplicate) => (
-                <li key={duplicate.customerId}>
-                  {duplicate.customerName}: {duplicate.reasons.join(", ")}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-xs">
-              Es sólo una advertencia: podés guardar igualmente, incluso si el
-              teléfono es compartido.
-            </p>
-          </div>
-        ) : null}
-        <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-xs font-extrabold text-slate-700">
-                Direcciones
-              </h3>
-              <p className="text-xs text-slate-600">
-                La primera se considera principal.
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setConfirmClose(false);
-                setAddresses((current) => {
-                  const next = [...current, emptyAddress(current.length)];
-                  latestAddressesRef.current = next;
-                  return next;
-                });
-              }}
-            >
-              <Plus size={14} /> Agregar dirección
-            </Button>
-          </div>
-          {addresses.map((address, index) => (
-            <div
-              key={address.key}
-              className="grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-[130px_1fr_auto]"
-            >
-              <Field label="Etiqueta">
-                <Input
-                  name={`addressLabel-${index}`}
-                  value={address.label}
-                  onChange={(event) =>
-                    updateAddress(address.key, "label", event.target.value)
+        <div className="cfe-work">
+          <div className="cfe-col">
+            <section className="cfe-panel" aria-labelledby="cfe-contact-title">
+              <header className="cfe-band">
+                <h3 id="cfe-contact-title">Datos de contacto</h3>
+              </header>
+              <div className="cfe-gridfields">
+                <Field
+                  label="Teléfono"
+                  hintMode={phone && !phoneValid ? "inline" : "help"}
+                  hint={
+                    phone && !phoneValid
+                      ? "Ingresá al menos 6 dígitos."
+                      : "Puede compartirse entre integrantes de una familia."
                   }
-                  placeholder={index === 0 ? "Casa" : "Trabajo, Familiar…"}
-                  maxLength={60}
-                />
-                {index === 0 ? (
-                  <span className="inline-flex w-fit rounded-md bg-brand-50 px-2 py-1 text-xs font-extrabold uppercase tracking-wide text-brand-700">
-                    Dirección principal
-                  </span>
-                ) : null}
-              </Field>
-              <div className="grid gap-2">
-                <Field label="Dirección">
+                >
                   <Input
-                    name={`addressValue-${index}`}
-                    value={address.address}
-                    onChange={(event) =>
-                      updateAddress(address.key, "address", event.target.value)
-                    }
-                    placeholder="Calle, número y referencia"
-                    maxLength={240}
-                    aria-invalid={addressValidation.issues.some(
-                      (issue) => issue.key === address.key,
-                    )}
+                    aria-label="Teléfono"
+                    autoFocus
+                    name="customerPhone"
+                    value={phone}
+                    onChange={(event) => {
+                      setPhone(event.target.value);
+                    }}
+                    inputMode="tel"
+                    maxLength={40}
+                    aria-invalid={Boolean(phone && !phoneValid)}
+                    required
                   />
                 </Field>
-                <div className="grid gap-2 sm:grid-cols-[1fr_150px]">
-                  <Field label="Referencia">
-                    <Input
-                      name={`addressNotes-${index}`}
-                      value={address.notes ?? ""}
-                      onChange={(event) =>
-                        updateAddress(address.key, "notes", event.target.value)
-                      }
-                      placeholder="Timbre, piso, color del portón…"
-                      maxLength={500}
-                    />
-                  </Field>
-                  <Field
-                    label="Valor del envío"
-                    hint="Se completa al elegir esta dirección."
+                <Field
+                  label="Nombre"
+                  hintMode={name && !nameValid ? "inline" : "help"}
+                  hint={
+                    name && !nameValid
+                      ? "Ingresá un nombre más descriptivo."
+                      : undefined
+                  }
+                >
+                  <Input
+                    aria-label="Nombre"
+                    name="customerName"
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                    }}
+                    aria-invalid={Boolean(name && !nameValid)}
+                    maxLength={120}
+                    required
+                  />
+                </Field>
+                <Field
+                  label="Etiquetas"
+                  hint="Separadas por coma: frecuente, empresa, no llamar…"
+                >
+                  <Input
+                    name="customerTags"
+                    value={tagsText}
+                    onChange={(event) => setTagsText(event.target.value)}
+                    placeholder="Frecuente, Empresa"
+                    maxLength={380}
+                  />
+                </Field>
+                <Field label="Medio de pago preferido">
+                  <Select
+                    name="preferredPaymentMethodCode"
+                    value={preferredPaymentMethodCode}
+                    onChange={(event) =>
+                      setPreferredPaymentMethodCode(event.target.value)
+                    }
                   >
-                    <Input
-                      name={`addressFee-${index}`}
-                      value={address.deliveryFee}
-                      onChange={(event) =>
-                        updateAddress(
-                          address.key,
-                          "deliveryFee",
-                          event.target.value,
-                        )
-                      }
-                      inputMode="decimal"
-                      className={
-                        parseMoneyInput(address.deliveryFee) == null
-                          ? "border-rose-300"
-                          : ""
-                      }
-                      aria-invalid={
-                        parseMoneyInput(address.deliveryFee) == null
-                      }
-                    />
-                  </Field>
-                </div>
-                {addressValidation.issues
-                  .filter((issue) => issue.key === address.key)
-                  .map((issue) => (
-                    <p
-                      key={issue.message}
-                      role="alert"
-                      className="text-xs font-semibold text-rose-700"
-                    >
-                      {issue.message}
+                    <option value="">Sin preferencia</option>
+                    {paymentMethods
+                      .filter((method) => method.active)
+                      .map((method) => (
+                        <option key={method.id} value={method.code}>
+                          {method.name}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+              </div>
+            </section>
+            {(duplicates.length > 0 || error) && (
+              <div className="cfe-alerts">
+                {duplicates.length ? (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+                  >
+                    <p className="flex items-center gap-1.5 font-bold">
+                      <WarningCircle size={16} weight="fill" /> Posibles
+                      coincidencias
                     </p>
-                  ))}
-              </div>
-              <div className="flex items-start gap-1 pt-6">
-                {index > 0 ? (
-                  <button
-                    type="button"
-                    title="Hacer principal"
-                    aria-label={`Hacer principal ${address.label}`}
-                    onClick={() => {
-                      setConfirmClose(false);
-                      setAddresses((current) => [
-                        current[index]!,
-                        ...current.filter((_, position) => position !== index),
-                      ]);
-                    }}
-                    className="focus-ring grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:text-brand-700"
-                  >
-                    <ArrowUp size={14} />
-                  </button>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                      {duplicates.map((duplicate) => (
+                        <li key={duplicate.customerId}>
+                          {duplicate.customerName}:{" "}
+                          {duplicate.reasons.join(", ")}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-1 text-xs">
+                      Es sólo una advertencia: podés guardar igualmente, incluso
+                      si el teléfono es compartido.
+                    </p>
+                  </div>
                 ) : null}
-                {addresses.length > 1 ? (
-                  <button
-                    type="button"
-                    title="Eliminar dirección"
-                    aria-label={`Eliminar dirección ${index + 1}`}
-                    onClick={() => {
-                      setConfirmClose(false);
-                      setAddresses((current) => {
-                        const next = current.filter(
-                          (item) => item.key !== address.key,
-                        );
-                        latestAddressesRef.current = next;
-                        return next;
-                      });
-                    }}
-                    className="focus-ring grid h-8 w-8 place-items-center rounded-lg border border-rose-200 text-rose-500 hover:bg-rose-50"
+                {feedback && !error && (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
                   >
-                    <Trash size={14} />
-                  </button>
-                ) : null}
+                    {feedback}
+                  </p>
+                )}
+                {error && (
+                  <p
+                    role="alert"
+                    className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
+                  >
+                    {error}
+                  </p>
+                )}
               </div>
-            </div>
-          ))}
-        </section>
-        {error ? (
-          <p className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={requestClose}>
-            Cancelar
-          </Button>
-          <Button
-            type="submit"
-            disabled={
-              !name.trim() ||
-              !phone.trim() ||
-              !nameValid ||
-              !phoneValid ||
-              addressValidation.issues.length > 0 ||
-              mutation.isPending
-            }
-          >
-            {customer ? "Guardar cambios" : "Guardar cliente"}
-          </Button>
-        </div>
-      </form>
-      <Modal
-        open={Boolean(conflict)}
-        onClose={() => setConflict(null)}
-        title="La ficha cambió en otra ventana"
-        description="Compará los datos antes de decidir. Nada se sobrescribe automáticamente."
-      >
-        {conflict ? (
-          <div className="space-y-3">
-            <div className="grid gap-2 sm:grid-cols-2">
-              <ConflictColumn
-                title="Tu borrador"
-                name={name}
-                phone={phone}
-                notes={notes}
-                addresses={addresses.map((address) => address.address)}
-              />
-              <ConflictColumn
-                title="Versión guardada"
-                name={conflict.name}
-                phone={conflict.phone}
-                notes={conflict.notes ?? ""}
-                addresses={conflict.addresses.map((address) => address.address)}
-              />
-            </div>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setConflict(null)}
-              >
-                Seguir comparando
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => applyRemoteCustomer(conflict)}
-              >
-                Recargar versión guardada
-              </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  setBaseUpdatedAt(conflict.updatedAt);
-                  setConflict(null);
-                  setError(
-                    "Borrador conservado. Revisalo y volvé a guardar para aplicar tus cambios.",
-                  );
-                }}
-              >
-                Conservar mi borrador
-              </Button>
-            </div>
+            )}
+            <section className="cfe-panel" aria-labelledby="cfe-notes-title">
+              <header className="cfe-band">
+                <h3 id="cfe-notes-title">Notas y preferencias</h3>
+              </header>
+              <div className="cfe-notefields">
+                <Field label="Notas del cliente">
+                  <Textarea
+                    name="customerNotes"
+                    value={notes}
+                    onChange={(event) => {
+                      setNotes(event.target.value);
+                    }}
+                    placeholder="Preferencias, indicaciones generales o datos útiles"
+                    maxLength={1000}
+                  />
+                </Field>
+                <Field label="Preferencias">
+                  <Textarea
+                    name="customerPreferences"
+                    value={preferences}
+                    onChange={(event) => setPreferences(event.target.value)}
+                    placeholder="Productos habituales, horarios, contacto, indicaciones…"
+                    maxLength={1000}
+                  />
+                </Field>
+              </div>
+            </section>
           </div>
-        ) : null}
-      </Modal>
-      <Modal
-        open={confirmClose}
-        onClose={() => setConfirmClose(false)}
-        title="Cambios sin guardar"
-        description="La ficha todavía tiene modificaciones pendientes."
-      >
-        <div className="grid gap-4">
-          <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-            Si salís ahora se perderán los cambios de este formulario.
-          </p>
-          <div className="flex justify-end gap-2">
+          <CustomerFormAddresses
+            addresses={addresses}
+            issues={addressValidation.issues}
+            update={updateAddress}
+            add={() => {
+              setAddresses((current) => [
+                ...current,
+                emptyAddress(current.length),
+              ]);
+            }}
+            remove={(key) => {
+              setAddresses((current) =>
+                current.filter((row) => row.key !== key),
+              );
+            }}
+            makePrimary={(key) => {
+              setAddresses((current) => {
+                const row = current.find((item) => item.key === key);
+                return row
+                  ? [row, ...current.filter((item) => item.key !== key)]
+                  : current;
+              });
+            }}
+          />
+        </div>
+        <footer className="cfe-foot">
+          <p className="cfe-footnote">* Campos obligatorios</p>
+          <div>
+            <Button type="button" variant="secondary" onClick={requestClose}>
+              Cancelar
+            </Button>
             <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setConfirmClose(false)}
+              type="submit"
+              className="cfe-save"
+              disabled={
+                !name.trim() ||
+                !phone.trim() ||
+                !nameValid ||
+                !phoneValid ||
+                addressValidation.issues.length > 0 ||
+                mutation.isPending
+              }
             >
-              Seguir editando
-            </Button>
-            <Button type="button" variant="danger" onClick={onClose}>
-              Descartar cambios
+              {customer ? "Guardar cambios" : "Guardar cliente"}
             </Button>
           </div>
-        </div>
-      </Modal>
+        </footer>
+      </form>
+      {(conflict || unsavedChanges) && (
+        <CustomerEditNotice
+          mode={conflict ? "conflict" : "dirty"}
+          identity={identity}
+          changes={
+            conflict
+              ? diffCustomerEdits(draft, conflict.saved, paymentMethods)
+              : (unsavedChanges ?? [])
+          }
+          isNew={!customer}
+          onReturn={() => {
+            setConflict(null);
+            setUnsavedChanges(null);
+          }}
+          onDiscard={onClose}
+          onReload={() => resolveConflict(false)}
+          onKeep={() => resolveConflict(true)}
+        />
+      )}
     </Modal>
-  );
-}
-
-function ConflictColumn({
-  title,
-  name,
-  phone,
-  notes,
-  addresses,
-}: {
-  title: string;
-  name: string;
-  phone: string;
-  notes: string;
-  addresses: string[];
-}) {
-  return (
-    <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-      <h3 className="font-extrabold text-slate-800">{title}</h3>
-      <dl className="mt-2 space-y-1 text-slate-600">
-        <div>
-          <dt className="inline font-bold">Nombre: </dt>
-          <dd className="inline">{name || "—"}</dd>
-        </div>
-        <div>
-          <dt className="inline font-bold">Teléfono: </dt>
-          <dd className="inline">{phone || "—"}</dd>
-        </div>
-        <div>
-          <dt className="inline font-bold">Notas: </dt>
-          <dd className="inline">{notes || "—"}</dd>
-        </div>
-        <div>
-          <dt className="font-bold">Direcciones:</dt>
-          <dd>{addresses.filter(Boolean).join(" · ") || "—"}</dd>
-        </div>
-      </dl>
-    </section>
   );
 }
 
@@ -1480,12 +1007,12 @@ function CustomerProfileModal({
   onNewOrder(customer: CustomerDto): void;
   onRepeatOrder(order: import("@gastronomy/contracts").OrderDto): void;
 }) {
-  const [profile, setProfile] = useState<CustomerProfileDto | null>(null);
+  const [profileResult, setProfile] = useState<CustomerProfileDto | null>(null);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
+  const [statusTarget, setStatusTarget] = useState<Pick<CustomerDto, "id" | "active"> | null>(null);
   const [settleOpen, setSettleOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [settleAmount, setSettleAmount] = useState("");
@@ -1499,10 +1026,12 @@ function CustomerProfileModal({
   useEffect(() => {
     if (!customer) {
       setProfile(null);
+      setError(null);
       return;
     }
     let current = true;
     setLoading(true);
+    setError(null);
     window.gastronomy
       .getCustomerProfile({ customerId: customer.id, page, pageSize: 10 })
       .then((result) => {
@@ -1511,7 +1040,11 @@ function CustomerProfileModal({
         setPage(result.history.page);
         setError(null);
       })
-      .catch((value) => current && setError(humanError(value)))
+      .catch((value) => {
+        if (!current) return;
+        setProfile(null);
+        setError(humanError(value));
+      })
       .finally(() => current && setLoading(false));
     return () => {
       current = false;
@@ -1520,11 +1053,15 @@ function CustomerProfileModal({
 
   useEffect(() => {
     setPage(1);
+    setStatusTarget(null);
     setSettleOpen(false);
     setAdjustOpen(false);
     setSelectedOrders([]);
   }, [customer?.id]);
 
+  // A late response must never show another customer's balance or orders.
+  const profile =
+    profileResult?.customer.id === customer?.id ? profileResult : null;
   const currentCustomer = profile?.customer ?? customer;
   const preferredPayment = paymentMethods.find(
     (method) => method.code === currentCustomer?.preferredPaymentMethodCode,
@@ -1541,359 +1078,144 @@ function CustomerProfileModal({
     <Modal
       open={Boolean(customer)}
       onClose={onClose}
-      width="max-w-5xl"
+      width="cpf-dialog"
       title={
         currentCustomer ? `Ficha · ${currentCustomer.name}` : "Ficha de cliente"
       }
-      description="Historial de compras, direcciones y preferencias."
+      renderHeading={
+        currentCustomer
+          ? (titleId) => (
+              <CustomerProfileHeading titleId={titleId} customer={currentCustomer} />
+            )
+          : undefined
+      }
     >
       {currentCustomer ? (
-        <div className="space-y-4" aria-busy={loading}>
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
+        <>
+          <div className="cpf-surface" aria-busy={loading}>
+            {error ? (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
+              >
+                {error}
+              </p>
+            ) : null}
+            <CustomerProfileSummary metrics={metrics} />
+            <CustomerProfileDetails
+              customer={currentCustomer}
+              profile={profile}
+              preferredPaymentName={preferredPayment?.name}
+              addressLabel={addressDisplayLabel}
+            />
+            <section
+              className="cpf-box cpf-account"
+              aria-labelledby="customer-account-title"
+              data-owing={Boolean(metrics && metrics.outstandingMinor > 0)}
             >
-              {error}
-            </p>
-          ) : null}
-          <section className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
-            <Card className="p-3 sm:col-span-2">
-              <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                Contacto
-              </p>
-              <p className="mt-1 text-sm font-extrabold text-slate-900">
-                {currentCustomer.name}
-              </p>
-              <a
-                className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline"
-                href={`tel:${currentCustomer.phone}`}
-              >
-                <Phone size={13} /> {currentCustomer.phone}
-              </a>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {currentCustomer.tags.map((tag) => (
-                  <Badge key={tag} tone="amber">
-                    <Tag size={10} /> {tag}
-                  </Badge>
-                ))}
-                {!currentCustomer.active ? (
-                  <Badge tone="slate">
-                    {currentCustomer.mergedIntoCustomerId
-                      ? "Ficha fusionada"
-                      : "Archivado"}
-                  </Badge>
-                ) : null}
-              </div>
-            </Card>
-            <MetricCard
-              label="Pedidos"
-              value={String(metrics?.orderCount ?? 0)}
-            />
-            <MetricCard
-              label="Ticket promedio"
-              value={formatMoney(metrics?.averageTicketMinor ?? 0)}
-            />
-            <MetricCard
-              label="Frecuencia"
-              value={
-                metrics?.frequencyDays == null
-                  ? "Sin patrón"
-                  : `Cada ${metrics.frequencyDays} días`
-              }
-            />
-            <MetricCard
-              label="Total histórico"
-              value={formatMoney(metrics?.totalSpentMinor ?? 0)}
-            />
-          </section>
-
-          <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-extrabold text-indigo-950">Cuenta corriente</h3>
-                <p className="text-xs text-indigo-700">Deuda pendiente: <strong>{formatMoney(metrics?.outstandingMinor ?? 0)}</strong></p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="secondary"
-                  disabled={!currentCustomer.active || !editableCharges.length || adjustOpen || settling || loading}
-                  onClick={() => { setSettleOpen(false); setAdjustOpen(true); }}>
-                  Ajustar deuda
-                </Button>
-                <Button type="button" disabled={!cashOpen || !metrics?.outstandingMinor || settling || adjustOpen}
-                  onClick={() => {setSettleOpen(true); setSettleAmount(moneyInputValue(metrics?.outstandingMinor ?? 0)); setSelectedOrders([]); setSettleError(null);}}>
-                  Registrar pago
-                </Button>
-              </div>
-            </div>
-            {!cashOpen ? <p className="text-xs text-amber-700">Abrí una caja para registrar cobros.</p> : null}
-            {adjustOpen ? (
-              <CustomerDebtAdjustmentForm
-                key={currentCustomer.id}
-                customerId={currentCustomer.id}
-                charges={editableCharges}
-                onCancel={() => setAdjustOpen(false)}
-                onUpdated={onDebtAdjusted}
-                onSaved={(result) => {
-                  setProfile(result);
-                  setPage(result.history.page);
-                  setAdjustOpen(false);
-                }}
-              />
-            ) : null}
-            {openCharges.length ? <div className="space-y-1 text-xs">
-              {openCharges.map((charge) => <div key={charge.orderId} className="flex justify-between gap-2 rounded bg-white p-2"><span>Pedido #{charge.orderNumber} · {new Date(charge.createdAt).toLocaleDateString("es-AR")}</span><b>{formatMoney(charge.outstandingMinor)}</b></div>)}
-            </div> : <p className="text-xs text-slate-600">Sin deuda pendiente.</p>}
-            {profile?.accountReceipts.length ? <div className="border-t border-indigo-200 pt-2">
-              <h4 className="text-xs font-bold text-slate-700">Recibos registrados</h4>
-              {profile.accountReceipts.map((receipt) => <div key={receipt.id} className="mt-1 rounded bg-white p-2 text-xs">
-                <b>{formatMoney(receipt.amountMinor)}</b> · {receipt.methodName} · {new Date(receipt.createdAt).toLocaleString("es-AR")}
-                <span className="block text-slate-600">Recibo {receipt.id.slice(0, 8)} · Pedidos {receipt.allocations.map((allocation) => `#${allocation.orderNumber} (${formatMoney(allocation.amountMinor)})`).join(", ")}{receipt.reference ? ` · ${receipt.reference}` : ""}</span>
-              </div>)}
-            </div> : null}
-          </section>
-
-          {settleOpen ? <section className="rounded-xl border border-slate-200 p-4 space-y-3">
-            <h3 className="text-sm font-bold">Registrar cobro de deuda</h3>
-            <p className="text-xs text-slate-600">Sin selección se imputará a los pedidos más antiguos. Podés elegir pedidos concretos.</p>
-            <div className="space-y-1">{openCharges.map((charge) => <label key={charge.orderId} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={selectedOrders.includes(charge.orderId)} onChange={(event) => setSelectedOrders((current) => event.target.checked ? [...current, charge.orderId] : current.filter((id) => id !== charge.orderId))} /> Pedido #{charge.orderNumber} · {formatMoney(charge.outstandingMinor)}</label>)}</div>
-            <p className="text-xs">Disponible para imputar: <b>{formatMoney(selectedBalance)}</b></p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <Field label="Importe"><Input inputMode="decimal" value={settleAmount} onChange={(event) => setSettleAmount(event.target.value)} /></Field>
-              <Field label="Medio de cobro"><Select value={settleMethod} onChange={(event) => setSettleMethod(event.target.value)}>{paymentMethods.filter((method) => method.active && method.code !== "ACCOUNT").map((method) => <option key={method.code} value={method.code}>{method.name}</option>)}</Select></Field>
-            </div>
-            <Field label="Referencia / comprobante (opcional)"><Input value={settleReference} onChange={(event) => setSettleReference(event.target.value)} /></Field>
-            {settleError ? <p role="alert" className="text-xs text-rose-700">{settleError}</p> : null}
-            <div className="flex gap-2"><Button type="button" disabled={settling || !parseMoneyInput(settleAmount) || (parseMoneyInput(settleAmount) ?? 0) > selectedBalance} onClick={async () => {
-              if (!customer || settleLockRef.current) return;
-              const amountMinor = parseMoneyInput(settleAmount);
-              if (!amountMinor) return;
-              settleLockRef.current = true;
-              setSettling(true);
-              try {
-                const result = await window.gastronomy.settleCustomerAccount({customerId: customer.id, amountMinor, methodCode: settleMethod, reference: settleReference.trim() || null, orderIds: selectedOrders.length ? selectedOrders : undefined, idempotencyKey: crypto.randomUUID()});
-                setProfile(result); onUpdated(result.customer); setSettleOpen(false); setSelectedOrders([]); setSettleReference(""); setSettleError(null);
-              } catch (value) { setSettleError(humanError(value)); }
-              finally { settleLockRef.current = false; setSettling(false); }
-            }}>{settling ? "Registrando…" : "Confirmar cobro"}</Button><Button type="button" variant="secondary" disabled={settling} onClick={() => setSettleOpen(false)}>Cancelar</Button></div>
-          </section> : null}
-
-          <section className="grid gap-3 lg:grid-cols-2">
-            <Card className="p-3">
-              <h3 className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
-                <ChartLineUp size={15} className="text-brand-600" /> Hábitos y
-                preferencias
-              </h3>
-              <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
-                <div className="rounded-lg bg-slate-50 p-2">
-                  <dt className="font-bold text-slate-600">Pago habitual</dt>
-                  <dd className="mt-0.5 text-slate-800">
-                    {metrics?.usualPaymentMethodName ?? "Sin datos"}
-                  </dd>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-2">
-                  <dt className="font-bold text-slate-600">Pago preferido</dt>
-                  <dd className="mt-0.5 text-slate-800">
-                    {preferredPayment?.name ?? "Sin preferencia"}
-                  </dd>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-2 sm:col-span-2">
-                  <dt className="font-bold text-slate-600">
-                    Preferencias operativas
-                  </dt>
-                  <dd className="mt-0.5 whitespace-pre-wrap text-slate-800">
-                    {currentCustomer.preferences ||
-                      "Sin preferencias registradas"}
-                  </dd>
-                </div>
-              </dl>
-            </Card>
-            <Card className="p-3">
-              <h3 className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
-                <ShoppingCart size={15} className="text-brand-600" /> Productos
-                habituales
-              </h3>
-              {profile?.topProducts.length ? (
-                <div className="mt-2 space-y-1.5">
-                  {profile.topProducts.slice(0, 5).map((product) => (
-                    <div
-                      key={`${product.productId}-${product.name}`}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-xs"
-                    >
-                      <span className="font-semibold text-slate-700">
-                        {product.name}
-                      </span>
-                      <span className="text-slate-600">
-                        {product.quantity} u. ·{" "}
-                        {formatMoney(product.totalMinor)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs text-slate-600">
-                  Todavía no hay productos habituales.
-                </p>
-              )}
-            </Card>
-          </section>
-
-          <section className="rounded-xl border border-slate-200 p-3">
-            <h3 className="text-xs font-extrabold text-slate-700">
-              Direcciones y uso real
-            </h3>
-            {currentCustomer.addresses.length ? (
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                {currentCustomer.addresses.map((address, index) => {
-                  const usage = profile?.topAddresses.find(
-                    (item) =>
-                      item.addressId === address.id ||
-                      normalizeText(item.address) ===
-                        normalizeText(address.address),
-                  );
-                  return (
-                    <article
-                      key={address.id}
-                      className="rounded-lg bg-slate-50 p-3 text-xs"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="font-extrabold text-slate-700">
-                          {addressDisplayLabel(address.label, index)}
-                        </p>
-                        <Badge tone={usage ? "amber" : "slate"}>
-                          {usage
-                            ? `${usage.orderCount} uso${usage.orderCount === 1 ? "" : "s"}`
-                            : "Sin uso"}
-                        </Badge>
-                      </div>
-                      <p className="mt-1 text-slate-600">{address.address}</p>
-                      <p className="mt-2 font-bold text-brand-700">
-                        Envío: {formatMoney(address.deliveryFeeMinor)}
-                      </p>
-                    </article>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="mt-2 text-xs text-slate-600">
-                No tiene direcciones guardadas.
-              </p>
-            )}
-            {profile?.topAddresses.some((address) => !address.addressId) ? (
-              <div className="mt-3 border-t border-slate-100 pt-2">
-                <p className="text-xs font-bold uppercase text-slate-600">
-                  Direcciones históricas no guardadas
-                </p>
-                {profile.topAddresses
-                  .filter((address) => !address.addressId)
-                  .map((address) => (
-                    <p
-                      key={address.address}
-                      className="mt-1 text-xs text-slate-600"
-                    >
-                      {address.address} · {address.orderCount} pedidos
-                    </p>
-                  ))}
-              </div>
-            ) : null}
-          </section>
-
-          {currentCustomer.notes ? (
-            <section className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <h3 className="text-xs font-extrabold text-slate-700">Notas</h3>
-              <p className="mt-1 whitespace-pre-wrap text-xs text-slate-600">
-                {currentCustomer.notes}
-              </p>
-            </section>
-          ) : null}
-
-          <section aria-labelledby="customer-full-history-title">
-            <div className="flex items-center justify-between gap-2">
-              <h3
-                id="customer-full-history-title"
-                className="text-xs font-extrabold text-slate-700"
-              >
-                Historial completo
-              </h3>
-              <span className="text-xs text-slate-600">
-                {profile?.history.total ?? 0} registros
-              </span>
-            </div>
-            {profile?.history.items.length ? (
-              <div className="mt-2 overflow-auto rounded-xl border border-slate-200">
-                <table className="dn-table min-w-[640px]">
-                  <thead>
-                    <tr>
-                      <th>Pedido</th>
-                      <th>Canal</th>
-                      <th>Estado</th>
-                      <th>Pago</th>
-                      <th className="text-right">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {profile.history.items.map((order) => (
-                      <tr key={order.id}>
-                        <td>
-                          <b>#{order.number}</b>
-                          <span className="block text-xs text-slate-600">
-                            {new Date(order.createdAt).toLocaleDateString(
-                              "es-AR",
-                            )}{" "}
-                            · {formatTime(order.createdAt)}
-                          </span>
-                        </td>
-                        <td>{typeLabels[order.type]}</td>
-                        <td>
-                          {order.lifecycleStatus === "DRAFT"
-                            ? "Borrador"
-                            : statusLabels[order.operationalStatus]}
-                        </td>
-                        <td>{paymentStatusLabels[order.paymentStatus]}</td>
-                        <td className="text-right font-bold">
-                          {formatMoney(order.totalMinor)}
-                          {canCreateOrders && isRepeatOrderEligible(order, currentCustomer.active) ? <Button type="button" variant="secondary" className="ml-2 h-7 px-2 text-xs" onClick={() => onRepeatOrder(order)}>Repetir</Button> : null}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="mt-2 rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-600">
-                Todavía no hay pedidos vinculados a esta ficha.
-              </div>
-            )}
-            {(profile?.history.pageCount ?? 0) > 1 ? (
-              <div className="mt-2 flex items-center justify-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="h-8"
-                  disabled={page <= 1 || loading}
-                  onClick={() => setPage((value) => Math.max(1, value - 1))}
-                >
-                  <CaretLeft /> Anterior
-                </Button>
-                <span className="text-xs font-bold text-slate-600">
-                  Página {profile?.history.page} de {profile?.history.pageCount}
+              <header className="cpf-account-head">
+                <span className="cpf-indicator" aria-hidden="true">
+                  <Wallet size={16} />
                 </span>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="h-8"
-                  disabled={
-                    page >= (profile?.history.pageCount ?? 1) || loading
-                  }
-                  onClick={() => setPage((value) => value + 1)}
-                >
-                  Siguiente <CaretRight />
-                </Button>
-              </div>
-            ) : null}
-          </section>
+                <div>
+                  <h3 id="customer-account-title">Cuenta corriente</h3>
+                  <p className="cpf-state">
+                    Deuda pendiente: <strong>{metrics ? formatMoney(metrics.outstandingMinor) : "—"}</strong>
+                  </p>
+                </div>
+                <div className="cpf-actions">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={!currentCustomer.active || !editableCharges.length || adjustOpen || settling || loading}
+                    onClick={() => {
+                      setSettleOpen(false);
+                      setAdjustOpen(true);
+                    }}
+                  >
+                    Ajustar deuda
+                  </Button>
+                  <Button
+                    type="button"
+                    className="cpf-primary"
+                    disabled={!cashOpen || !metrics?.outstandingMinor || settling || adjustOpen}
+                    onClick={() => {
+                      setSettleOpen(true);
+                      setSettleAmount(moneyInputValue(metrics?.outstandingMinor ?? 0));
+                      setSelectedOrders([]);
+                      setSettleError(null);
+                    }}
+                  >
+                    Registrar pago
+                  </Button>
+                </div>
+              </header>
+              {!cashOpen ? <p className="text-xs text-amber-700">Abrí una caja para registrar cobros.</p> : null}
+              {adjustOpen ? (
+                <CustomerDebtAdjustmentForm
+                  key={currentCustomer.id}
+                  customerId={currentCustomer.id}
+                  charges={editableCharges}
+                  onCancel={() => setAdjustOpen(false)}
+                  onUpdated={onDebtAdjusted}
+                  onSaved={(result) => {
+                    setProfile(result);
+                    setPage(result.history.page);
+                    setAdjustOpen(false);
+                  }}
+                />
+              ) : null}
+              {openCharges.length ? <div className="space-y-1 text-xs">
+                {openCharges.map((charge) => <div key={charge.orderId} className="flex justify-between gap-2 rounded bg-white p-2"><span>Pedido #{charge.orderNumber} · {new Date(charge.createdAt).toLocaleDateString("es-AR")}</span><b>{formatMoney(charge.outstandingMinor)}</b></div>)}
+              </div> : null}
+              {profile?.accountReceipts.length ? <div className="border-t border-slate-200 pt-2">
+                <h4 className="text-xs font-bold text-slate-700">Recibos registrados</h4>
+                {profile.accountReceipts.map((receipt) => <div key={receipt.id} className="mt-1 rounded bg-white p-2 text-xs">
+                  <b>{formatMoney(receipt.amountMinor)}</b> · {receipt.methodName} · {new Date(receipt.createdAt).toLocaleString("es-AR")}
+                  <span className="block text-slate-600">Recibo {receipt.id.slice(0, 8)} · Pedidos {receipt.allocations.map((allocation) => `#${allocation.orderNumber} (${formatMoney(allocation.amountMinor)})`).join(", ")}{receipt.reference ? ` · ${receipt.reference}` : ""}</span>
+                </div>)}
+              </div> : null}
+            </section>
 
-          <div className="flex flex-wrap justify-end gap-2">
+            {settleOpen ? <section className="rounded-xl border border-slate-200 p-4 space-y-3">
+              <h3 className="text-sm font-bold">Registrar cobro de deuda</h3>
+              <p className="text-xs text-slate-600">Sin selección se imputará a los pedidos más antiguos. Podés elegir pedidos concretos.</p>
+              <div className="space-y-1">{openCharges.map((charge) => <label key={charge.orderId} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={selectedOrders.includes(charge.orderId)} onChange={(event) => setSelectedOrders((current) => event.target.checked ? [...current, charge.orderId] : current.filter((id) => id !== charge.orderId))} /> Pedido #{charge.orderNumber} · {formatMoney(charge.outstandingMinor)}</label>)}</div>
+              <p className="text-xs">Disponible para imputar: <b>{formatMoney(selectedBalance)}</b></p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="Importe"><Input inputMode="decimal" value={settleAmount} onChange={(event) => setSettleAmount(event.target.value)} /></Field>
+                <Field label="Medio de cobro"><Select value={settleMethod} onChange={(event) => setSettleMethod(event.target.value)}>{paymentMethods.filter((method) => method.active && method.code !== "ACCOUNT").map((method) => <option key={method.code} value={method.code}>{method.name}</option>)}</Select></Field>
+              </div>
+              <Field label="Referencia / comprobante (opcional)"><Input value={settleReference} onChange={(event) => setSettleReference(event.target.value)} /></Field>
+              {settleError ? <p role="alert" className="text-xs text-rose-700">{settleError}</p> : null}
+              <div className="flex gap-2"><Button type="button" disabled={settling || !parseMoneyInput(settleAmount) || (parseMoneyInput(settleAmount) ?? 0) > selectedBalance} onClick={async () => {
+                if (!customer || settleLockRef.current) return;
+                const amountMinor = parseMoneyInput(settleAmount);
+                if (!amountMinor) return;
+                settleLockRef.current = true;
+                setSettling(true);
+                try {
+                  const result = await window.gastronomy.settleCustomerAccount({customerId: customer.id, amountMinor, methodCode: settleMethod, reference: settleReference.trim() || null, orderIds: selectedOrders.length ? selectedOrders : undefined, idempotencyKey: crypto.randomUUID()});
+                  setProfile(result); onUpdated(result.customer); setSettleOpen(false); setSelectedOrders([]); setSettleReference(""); setSettleError(null);
+                } catch (value) { setSettleError(humanError(value)); }
+                finally { settleLockRef.current = false; setSettling(false); }
+              }}>{settling ? "Registrando…" : "Confirmar cobro"}</Button><Button type="button" variant="secondary" disabled={settling} onClick={() => setSettleOpen(false)}>Cancelar</Button></div>
+            </section> : null}
+
+            <CustomerProfileHistory
+              history={profile?.history}
+              page={page}
+              loading={loading}
+              unavailable={Boolean(error)}
+              onPageChange={setPage}
+              canRepeat={(order) =>
+                canCreateOrders && isRepeatOrderEligible(order, currentCustomer.active)
+              }
+              onRepeat={onRepeatOrder}
+            />
+          </div>
+
+          <footer className="cpf-foot">
             <Button type="button" variant="secondary" onClick={onClose}>
               Cerrar
             </Button>
@@ -1910,7 +1232,7 @@ function CustomerProfileModal({
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => setStatusOpen(true)}
+                onClick={() => setStatusTarget({ id: currentCustomer.id, active: currentCustomer.active })}
               >
                 <Archive size={15} />{" "}
                 {currentCustomer.active ? "Archivar" : "Reactivar"}
@@ -1923,35 +1245,44 @@ function CustomerProfileModal({
                 </Button>
                 <Button
                   type="button"
+                  className="cpf-primary"
                   onClick={() => onNewOrder(currentCustomer)}
                 >
                   <Plus size={15} /> Nuevo pedido
                 </Button>
               </>
             ) : null}
-          </div>
+          </footer>
 
-          <CustomerStatusModal
-            customer={statusOpen ? currentCustomer : null}
-            onClose={() => setStatusOpen(false)}
-            onSaved={(updated) => {
-              setStatusOpen(false);
-              setProfile((current) =>
-                current ? { ...current, customer: updated } : current,
-              );
-              onUpdated(updated);
-            }}
-          />
-          <MergeCustomerModal
-            source={mergeOpen ? currentCustomer : null}
-            onClose={() => setMergeOpen(false)}
-            onMerged={(updated) => {
-              setMergeOpen(false);
-              setProfile(null);
-              onUpdated(updated);
-            }}
-          />
-        </div>
+          {statusTarget?.id === currentCustomer.id &&
+            statusTarget.active === currentCustomer.active &&
+            !currentCustomer.mergedIntoCustomerId && (
+              <CustomerStatusModal
+                key={currentCustomer.id}
+                customer={currentCustomer}
+                onClose={() => setStatusTarget(null)}
+                onSaved={(updated) => {
+                  setStatusTarget(null);
+                  setProfile((current) =>
+                    current ? { ...current, customer: updated } : current,
+                  );
+                  onUpdated(updated);
+                }}
+              />
+            )}
+          {mergeOpen && (
+            <MergeCustomerModal
+              key={currentCustomer.id}
+              source={currentCustomer}
+              onClose={() => setMergeOpen(false)}
+              onMerged={(updated) => {
+                setMergeOpen(false);
+                setProfile(null);
+                onUpdated(updated);
+              }}
+            />
+          )}
+        </>
       ) : null}
     </Modal>
   );
@@ -2050,248 +1381,6 @@ function CustomerDebtAdjustmentForm({
         <Button type="submit" disabled={!canSave}>{adjustment.isPending ? "Guardando…" : "Guardar ajuste"}</Button>
       </div>
     </form>
-  );
-}
-
-function MetricCard({ label, value }: { label: string; value: string }) {
-  return (
-    <Card className="p-3">
-      <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-        {label}
-      </p>
-      <p className="mt-1 text-sm font-extrabold text-slate-900">{value}</p>
-    </Card>
-  );
-}
-
-function CustomerStatusModal({
-  customer,
-  onClose,
-  onSaved,
-}: {
-  customer: CustomerDto | null;
-  onClose(): void;
-  onSaved(customer: CustomerDto): void;
-}) {
-  const [reason, setReason] = useState("");
-  const [pin, setPin] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!customer) return;
-    setReason("");
-    setPin("");
-    setError(null);
-  }, [customer]);
-  const mutation = useApiMutation(
-    () =>
-      window.gastronomy.setCustomerActive({
-        customerId: customer!.id,
-        active: !customer!.active,
-        reason,
-        authorizerPin: pin,
-      }),
-    { onSuccess: onSaved, onError: (value) => setError(humanError(value)) },
-  );
-  return (
-    <Modal
-      open={Boolean(customer)}
-      onClose={onClose}
-      title={customer?.active ? "Archivar cliente" : "Reactivar cliente"}
-      description="La ficha y todo su historial se conservan."
-    >
-      <form
-        className="space-y-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          mutation.mutate();
-        }}
-      >
-        <Field label="Motivo">
-          <Input
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            required
-          />
-        </Field>
-        <Field label="PIN de autorización">
-          <Input
-            value={pin}
-            onChange={(event) => setPin(event.target.value)}
-            type="password"
-            inputMode="numeric"
-            required
-          />
-        </Field>
-        {error ? (
-          <p role="alert" className="text-xs text-rose-600">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button
-            type="submit"
-            disabled={
-              reason.trim().length < 4 || pin.length < 4 || mutation.isPending
-            }
-          >
-            Confirmar
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function MergeCustomerModal({
-  source,
-  onClose,
-  onMerged,
-}: {
-  source: CustomerDto | null;
-  onClose(): void;
-  onMerged(customer: CustomerDto): void;
-}) {
-  const [query, setQuery] = useState("");
-  const debouncedQuery = useDebouncedValue(query);
-  const [results, setResults] = useState<CustomerDto[]>([]);
-  const [target, setTarget] = useState<CustomerDto | null>(null);
-  const [reason, setReason] = useState("");
-  const [pin, setPin] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!source) return;
-    setQuery("");
-    setResults([]);
-    setTarget(null);
-    setReason("");
-    setPin("");
-    setError(null);
-  }, [source]);
-  useEffect(() => {
-    const value = debouncedQuery.trim();
-    if (!source || value.length < 2 || target) return;
-    let current = true;
-    void window.gastronomy
-      .searchCustomersPage({
-        query: value,
-        page: 1,
-        pageSize: 8,
-        status: "ACTIVE",
-      })
-      .then((page) => {
-        if (current)
-          setResults(page.items.filter((item) => item.id !== source.id));
-      })
-      .catch((value) => current && setError(humanError(value)));
-    return () => {
-      current = false;
-    };
-  }, [debouncedQuery, source, target]);
-  const mutation = useApiMutation(
-    () =>
-      window.gastronomy.mergeCustomers({
-        sourceCustomerId: source!.id,
-        targetCustomerId: target!.id,
-        reason,
-        authorizerPin: pin,
-      }),
-    { onSuccess: onMerged, onError: (value) => setError(humanError(value)) },
-  );
-  return (
-    <Modal
-      open={Boolean(source)}
-      onClose={onClose}
-      title="Fusionar ficha duplicada"
-      description="Los pedidos, direcciones, etiquetas y preferencias pasan a la ficha receptora. La ficha de origen queda archivada y auditable."
-    >
-      <form
-        className="space-y-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          mutation.mutate();
-        }}
-      >
-        <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-          Origen: <b>{source?.name}</b> · esta ficha quedará archivada.
-        </div>
-        <Field
-          label="Buscar ficha receptora"
-        >
-          <Input
-            value={target ? target.name : query}
-            onChange={(event) => {
-              setTarget(null);
-              setQuery(event.target.value);
-            }}
-            placeholder="Nombre o teléfono"
-          />
-        </Field>
-        {!target && results.length ? (
-          <div className="max-h-40 overflow-auto rounded-lg border border-slate-200 p-1">
-            {results.map((customer) => (
-              <button
-                key={customer.id}
-                type="button"
-                className="focus-ring flex w-full items-center justify-between rounded-md px-2 py-2 text-left text-xs hover:bg-brand-50"
-                onClick={() => {
-                  setTarget(customer);
-                  setResults([]);
-                }}
-              >
-                <b>{customer.name}</b>
-                <span>{customer.phone}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-        {target ? (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-            Receptora: <b>{target.name}</b> · {target.phone} ·{" "}
-            {target.addresses.length} direcciones
-          </div>
-        ) : null}
-        <Field label="Motivo de la fusión">
-          <Input
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            required
-          />
-        </Field>
-        <Field label="PIN de autorización">
-          <Input
-            value={pin}
-            onChange={(event) => setPin(event.target.value)}
-            type="password"
-            inputMode="numeric"
-            required
-          />
-        </Field>
-        {error ? (
-          <p role="alert" className="text-xs text-rose-600">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button
-            type="submit"
-            disabled={
-              !target ||
-              reason.trim().length < 4 ||
-              pin.length < 4 ||
-              mutation.isPending
-            }
-          >
-            Fusionar en ficha receptora
-          </Button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 

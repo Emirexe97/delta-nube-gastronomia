@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -179,26 +180,20 @@ test("el borrador de duplicado queda protegido ante Escape y conserva datos al c
   await page.getByRole("button", { name: "Nuevo producto", exact: true }).click();
   const creation = page.getByRole("dialog", { name: "Nuevo producto", exact: true });
   await creation.getByLabel("Nombre", { exact: true }).fill("Alta con borrador E2E");
-  const cancelCreation = page.waitForEvent("dialog").then(async (dialog) => {
-    expect(dialog.message()).toContain("cambios sin guardar");
-    await dialog.dismiss();
-  });
-  await Promise.all([creation.press("Escape"), cancelCreation]);
+  await creation.press("Escape");
+  await resolveDiscardConfirmation(page, "keep-editing");
   await expect(creation.getByLabel("Nombre", { exact: true })).toHaveValue("Alta con borrador E2E");
   expect((await products()).some((entry) => entry.name === "Alta con borrador E2E")).toBe(false);
 
-  const closeCreation = page.waitForEvent("dialog").then((dialog) => dialog.accept());
-  await Promise.all([creation.getByRole("button", { name: "Cancelar", exact: true }).click(), closeCreation]);
+  await creation.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await page.getByRole("button", { name: `Editar ${source.name}`, exact: true }).click();
   const editor = page.getByRole("dialog", { name: `Editar · ${source.name}`, exact: true });
   await editor.getByRole("button", { name: "Duplicar producto", exact: true }).click();
   const draft = page.getByRole("dialog", { name: "Nuevo producto", exact: true });
   await draft.getByLabel("Nombre", { exact: true }).fill("Copia con borrador E2E");
-  const confirm = page.waitForEvent("dialog").then(async (dialog) => {
-    expect(dialog.message()).toContain("cambios sin guardar");
-    await dialog.dismiss();
-  });
-  await Promise.all([draft.press("Escape"), confirm]);
+  await draft.press("Escape");
+  await resolveDiscardConfirmation(page, "keep-editing");
   await expect(draft.getByLabel("Nombre", { exact: true })).toHaveValue("Copia con borrador E2E");
   expect((await products()).some((entry) => entry.name === "Copia con borrador E2E")).toBe(false);
 });

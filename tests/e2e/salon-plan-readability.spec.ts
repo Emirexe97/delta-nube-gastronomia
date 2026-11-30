@@ -276,27 +276,27 @@ test("Salón clásico y carga rápida: estados de mesa y ayudas siguen legibles 
   ).toEqual([1100, 820]);
   await page.getByRole("link", { name: "Salón" }).click();
   await settle();
-  const table = page.getByRole("button", {
+  await expect(page.getByRole("heading", { name: "Mesas del local", exact: true })).toBeVisible();
+  const tablesRegion = page.getByRole("region", { name: "Mesas del salón", exact: true });
+  const table = tablesRegion.getByRole("button", {
     name: new RegExp(`Abrir pedido de mesa ${fixture.table.number}`),
   });
   await expect(table).toBeVisible();
   const readings = [
     await metrics(
-      page.getByText("Listado rápido de todas las mesas", {
-        exact: true,
-      }),
+      page.locator(".salon-heading p").filter({ hasText: "en el turno" }),
       "salon subtitle",
     ),
     await metrics(
-      page.getByText(fixture.table.name!, { exact: true }),
+      tablesRegion.getByText(fixture.table.name!, { exact: true }),
       "occupied table alias",
     ),
     await metrics(
-      page.getByText(formatMoney(fixture.totalMinor), { exact: true }),
+      tablesRegion.getByText(formatMoney(fixture.totalMinor), { exact: true }),
       "occupied table amount",
     ),
     await metrics(
-      page.getByText(/Administrador ·/).first(),
+      tablesRegion.getByText(/Administrador ·/).first(),
       "waiter and elapsed-time metadata",
     ),
   ];
@@ -307,14 +307,14 @@ test("Salón clásico y carga rápida: estados de mesa y ayudas siguen legibles 
   readings.push(
     await metrics(
       page.getByText(
-        "Enter avanza · Shift+Enter retrocede · Tab conserva el flujo",
+        "Ingresá el número y presioná Enter",
         { exact: true },
       ),
       "keyboard quick-entry helper",
     ),
   );
   const badges = await page
-    .locator(".border-brand-100")
+    .locator(".salon-quick-steps")
     .getByText(/^[123] ·/)
     .all();
   expect(badges).toHaveLength(3);
@@ -329,13 +329,11 @@ test("Salón clásico y carga rápida: estados de mesa y ayudas siguen legibles 
   await inactiveTab.hover();
   await settle();
   readings.push(await metrics(inactiveTab, "hover inactive view tab"));
-  const freeCard = page
-    .getByRole("button", { name: "Abrir mesa 2", exact: true })
-    .locator("..")
-    .locator("..");
+  const freeCard = tablesRegion
+    .getByRole("button", { name: "Abrir mesa 2", exact: true });
   readings.push(
     await metrics(
-      freeCard.getByText("Abrir pedido", { exact: true }),
+      freeCard.getByText("Abrir mesa", { exact: true }),
       "free classic table helper",
     ),
   );
@@ -351,6 +349,7 @@ test("Plano por sectores: mesa libre/ocupada y controles alcanzables a 1100/1366
   await page.reload();
   await page.getByRole("link", { name: "Salón" }).click();
   await page.getByRole("tab", { name: "Plano por sectores" }).click();
+  const tablesRegion = page.locator("[data-floor-canvas]");
   const items: Awaited<ReturnType<typeof metrics>>[] = [];
   for (const width of [1100, 1366]) {
     await app.evaluate(
@@ -364,7 +363,7 @@ test("Plano por sectores: mesa libre/ocupada y controles alcanzables a 1100/1366
       ),
     ).toEqual([width, 820]);
     await settle();
-    const occupied = page.getByRole("button", {
+    const occupied = tablesRegion.getByRole("button", {
       name: new RegExp(`Abrir pedido de mesa ${fixture.table.number}\\b`),
     });
     await expect(occupied).toBeVisible();
@@ -395,7 +394,7 @@ test("Plano por sectores: mesa libre/ocupada y controles alcanzables a 1100/1366
     );
     const freeNumber = allTables.find((n) => n !== fixture.table.number);
     if (freeNumber !== undefined) {
-      const free = page.getByRole("button", {
+      const free = tablesRegion.getByRole("button", {
         name: new RegExp(`Abrir mesa ${freeNumber}\\b`),
       });
       await expect(free).toBeVisible();
@@ -588,6 +587,9 @@ test("Salón: historial de mesa cerrada muestra cierre y datos, busca y permite 
   const before = await baseline();
   await page.reload();
   await page.getByRole("link", { name: "Salón" }).click();
+  const historyToggle = page.getByRole("button", { name: "Ver historial", exact: true });
+  await expect(historyToggle).toBeVisible();
+  await historyToggle.click();
   await expect(
     page.getByText("Historial de mesas cerradas", { exact: true }),
   ).toBeVisible();

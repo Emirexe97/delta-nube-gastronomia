@@ -68,6 +68,12 @@ test("purchase product correction and cancellation are contextual, authorized an
   await page.reload();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
   await page
+    .getByRole("button", {
+      name: "Ver ingreso de Proveedor QA · QA-001",
+      exact: true,
+    })
+    .click();
+  await page
     .getByRole("button", { name: "Corregir producto", exact: true })
     .click();
   const correction = page.getByRole("dialog", {
@@ -118,7 +124,11 @@ test("purchase product correction and cancellation are contextual, authorized an
     .getByRole("button", { name: "Anular compra", exact: true })
     .click();
   await expect(cancel).toHaveCount(0);
-  await expect(page.getByText("Anulada", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole("button", { name: "Ver ingreso de Proveedor QA · QA-001" })
+      .getByText("Anulada", { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Corregir producto", exact: true }),
   ).toHaveCount(0);

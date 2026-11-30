@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomerDto, OrderType } from "@gastronomy/contracts";
 import { AddressBook, MagnifyingGlass, Plus } from "@phosphor-icons/react";
-import { Button, Field, Input, Modal, Select, cn } from "@gastronomy/ui";
+import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
+import { OperationDialog } from "./operation-dialog";
 import { useApiMutation } from "../api";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
 import { formatMoney, humanError, parseMoneyInput } from "../lib";
@@ -607,14 +608,17 @@ function CreateCustomerModal({
   ]);
 
   return (
-    <Modal
+    <OperationDialog
       open={open}
       onClose={() => {
         if (!mutation.isPending) onClose();
       }}
+      area="Pedidos"
+      crumb="Cliente"
       title="Crear cliente sin salir del pedido"
       description="Guardá una ficha y usala en este pedido. Guardar el cliente no crea el pedido."
       closeDisabled={mutation.isPending}
+      width={640}
     >
       <form
         className="grid gap-4"
@@ -729,6 +733,6 @@ function CreateCustomerModal({
           </Button>
         </div>
       </form>
-    </Modal>
+    </OperationDialog>
   );
 }

@@ -21,6 +21,8 @@ import {
   parseIngredientQuantity,
   type IngredientDisplayUnit,
 } from "../ingredient-quantities";
+import { OperationFooter, OperationSection } from "./operation-dialog";
+import "./product-pricing-cost.css";
 
 const INGREDIENT_OPTION_LIMIT = 100;
 
@@ -137,10 +139,22 @@ const RecipeIngredientRow = memo(function RecipeIngredientRow({
 export function ProductCostEditor({
   product,
   onSaved,
+  effectiveCost,
+  effectiveSource = "UNKNOWN",
+  onClose,
+  variant = "default",
+  onBusyChange,
 }: {
   product: ProductDto;
   onSaved(): void;
+  /** Authorized, effective unit cost in minor units; null means no permitted value to show. */
+  effectiveCost?: number | null;
+  effectiveSource?: "MANUAL" | "RECIPE" | "PURCHASE" | "UNKNOWN";
+  onClose?: () => void;
+  variant?: "default" | "product-ficha";
+  onBusyChange?: (busy: boolean) => void;
 }) {
+  const fichaPresentation = variant === "product-ficha" || onClose != null;
   const [ingredients, setIngredients] = useState<IngredientDto[]>([]);
   const [ingredientFilter, setIngredientFilter] = useState("");
   const [enabled, setEnabled] = useState(false);
@@ -150,9 +164,16 @@ export function ProductCostEditor({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const requestId = useRef(0);
+  const salePriceMinor = product.priceBook?.baseMinor ??
+    product.prices.find(price => price.priceListCode === "SALON")?.amountMinor;
   const mutation = useApiMutation(
-    (input: ProductCostConfigurationDto) =>
-      window.gastronomy.setProductCostConfiguration(input),
+    async (input: ProductCostConfigurationDto) => {
+      try {
+        return await window.gastronomy.setProductCostConfiguration(input);
+      } finally {
+        onBusyChange?.(false);
+      }
+    },
     { onSuccess: () => onSaved() },
   );
 
@@ -306,6 +327,7 @@ export function ProductCostEditor({
   );
   const save = () => {
     if (loading || invalid || mutation.isPending) return;
+    onBusyChange?.(true);
     mutation.mutate({
       productId: product.id,
       recipeEnabled: enabled,
@@ -320,21 +342,21 @@ export function ProductCostEditor({
   };
 
   return (
-    <Card className="grid gap-4 p-4">
-      <div>
-        <h3 className="text-sm font-bold text-slate-800">Costo del producto</h3>
-        <p className="mt-1 text-xs text-slate-500">
-          Los cambios se aplican a ventas futuras.
-        </p>
-      </div>
+    <Card className={fichaPresentation ? "product-cost-editor" : "grid gap-4 p-4"}>
+      {!fichaPresentation && (
+        <div>
+          <h3 className="text-sm font-bold text-slate-800">Costo del producto</h3>
+          <p className="mt-1 text-xs text-slate-500">Los cambios se aplican a ventas futuras.</p>
+        </div>
+      )}
       {product.comboDefinition ? (
-        <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+        <p className={fichaPresentation ? "product-cost-combo-note" : "rounded-lg bg-slate-50 p-3 text-sm text-slate-600"}>
           Las ventas de este combo usan el costo de sus componentes.
         </p>
       ) : loading ? (
-        <p className="text-sm text-slate-500">Cargando ingredientes y costo…</p>
+        <p className={fichaPresentation ? "product-cost-state" : "text-sm text-slate-500"}>Cargando ingredientes y costo…</p>
       ) : loadError ? (
-        <div role="alert" className="grid gap-2 text-sm text-rose-700">
+        <div role="alert" className={fichaPresentation ? "product-cost-error" : "grid gap-2 text-sm text-rose-700"}>
           <p>{loadError}</p>
           <Button type="button" variant="secondary" onClick={() => void load()}>
             Reintentar
@@ -342,6 +364,10 @@ export function ProductCostEditor({
         </div>
       ) : (
         <>
+          <div className={fichaPresentation ? "product-cost-columns" : "grid gap-4"}>
+          <section className={fichaPresentation ? "op-section" : undefined}>
+          {fichaPresentation && <div className="op-band"><h3>Cómo se calcula</h3></div>}
+          <div className={fichaPresentation ? "op-inner" : ""}>
           <fieldset
             disabled={mutation.isPending}
             className="grid gap-4 disabled:opacity-70"
@@ -465,16 +491,44 @@ export function ProductCostEditor({
                 {humanError(mutation.error)}
               </p>
             )}
-            <Button
-              type="button"
-              className="justify-self-start"
-              disabled={mutation.isPending || invalid || loading}
-              onClick={save}
-            >
-              {mutation.isPending ? "Guardando…" : "Guardar costo"}
-            </Button>
+            {!fichaPresentation && (
+              <Button type="button" className="justify-self-start" disabled={mutation.isPending || invalid || loading} onClick={save}>
+                {mutation.isPending ? "Guardando…" : "Guardar costo"}
+              </Button>
+            )}
           </fieldset>
-        </>
+          </div>
+          </section>
+          {fichaPresentation && ((effectiveCost != null && effectiveCost >= 0 && effectiveSource !== "UNKNOWN") || salePriceMinor != null) && (
+            <OperationSection title="Referencia del producto">
+              {salePriceMinor != null && <div className="product-cost-reference">
+                <span>Precio de venta</span>
+                <strong>{formatMoney(salePriceMinor)}</strong>
+              </div>}
+              {effectiveCost != null && effectiveCost >= 0 && effectiveSource !== "UNKNOWN" && <>
+              <div className="product-cost-reference">
+                <span>Costo vigente</span>
+                <strong>{formatMoney(effectiveCost)}</strong>
+              </div>
+              <div className="product-cost-reference">
+                <span>Origen del costo</span>
+                <strong>{effectiveSource === "MANUAL" ? "Manual" : effectiveSource === "RECIPE" ? "Ingredientes" : "Últimas compras"}</strong>
+              </div>
+              </>}
+            </OperationSection>
+          )}
+          </div>
+          {fichaPresentation && <p className="product-cost-future-note">ⓘ Los cambios de costo se aplican a ventas futuras. No modifican las ventas anteriores.</p>}
+          {fichaPresentation && <OperationFooter>
+            <span className="product-cost-unit">Costo por unidad · ARS</span>
+            <div className="product-cost-actions">
+              {onClose && <Button type="button" variant="secondary" disabled={mutation.isPending} onClick={() => { if (!mutation.isPending) onClose(); }}>Cerrar</Button>}
+              <Button type="button" disabled={mutation.isPending || invalid || loading || !!product.comboDefinition} onClick={save}>
+                {mutation.isPending ? "Guardando…" : "Guardar costo"}
+              </Button>
+            </div>
+          </OperationFooter>}
+          </>
       )}
     </Card>
   );

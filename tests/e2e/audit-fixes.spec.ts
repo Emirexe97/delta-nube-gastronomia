@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   test,
   expect,
@@ -164,10 +165,13 @@ test("Finanzas rechaza abc y exporta gastos filtrados con fórmula neutralizada"
   await expect(
     page.getByText("Calculando período…", { exact: true }),
   ).toBeHidden();
-  const expense = page.getByRole("article").filter({ hasText: "=1+1" });
+  // La agenda muestra vencimientos de otros meses; el filtro corresponde al
+  // listado "Gastos del período" y a su exportación, no a toda la página.
+  const periodList = page.getByRole("heading", { name: "Gastos del período", exact: true }).locator("../..");
+  const expense = periodList.getByRole("article").filter({ has: page.getByText("=1+1", { exact: true }) });
   await expect(expense).toContainText(/\$\s150,5(?:0)?/);
   await expect(
-    page.getByText("Fuera de período E2E", { exact: true }),
+    periodList.getByText("Fuera de período E2E", { exact: true }),
   ).toHaveCount(0);
   await page.getByLabel("Categoría", { exact: true }).fill("Prueba inválida");
   await page.getByLabel("Concepto", { exact: true }).fill("No debe guardar");
@@ -385,27 +389,20 @@ test("Escape y Cancelar protegen metadatos; abc e Infinity no crean pedidos", as
   await delay.fill("40");
   await expect(create).toBeEnabled();
   for (const close of ["Escape", "Cancelar"] as const) {
-    const confirmation = page.waitForEvent("dialog");
     const closing =
       close === "Escape"
         ? page.keyboard.press("Escape")
         : dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
-    const prompt = await confirmation;
-    expect(prompt.type()).toBe("confirm");
-    await prompt.dismiss();
     await closing;
+    await resolveDiscardConfirmation(page, "keep-editing");
     await expect(dialog).toBeVisible();
     await expect(
       dialog.getByLabel("Nombre del cliente *", { exact: true }),
     ).toHaveValue("Metadatos protegidos E2E");
     await expect(dialog.getByLabel(/^Costo de envío/)).toHaveValue("150,50");
   }
-  const confirmation = page.waitForEvent("dialog");
-  const closing = dialog
-    .getByRole("button", { name: "Cancelar", exact: true })
-    .click();
-  await (await confirmation).accept();
-  await closing;
+  await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(dialog).toBeHidden();
   expect(
     await page.evaluate(

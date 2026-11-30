@@ -356,12 +356,22 @@ test("externa sin caja y período anterior: crédito hoy, sin borrar gasto pasad
   });
   await page.getByLabel("Desde", { exact: true }).fill(data.date);
   await page.getByLabel("Hasta", { exact: true }).fill(data.date);
+  await page.getByRole("button", { name: "Resumen", exact: true }).click();
   await expect(
     page.getByText("Devoluciones recibidas del período", { exact: true }),
   ).toBeVisible();
+  const returnedExpense = page
+    .locator("article")
+    .filter({ hasText: data.expense.title });
+  await expect(returnedExpense).toContainText(/234,5(?:0)?/);
+  await expect(returnedExpense).toContainText(data.date);
+  await expect(returnedExpense).toContainText("Fuera de caja");
+  await expect(returnedExpense).toContainText("Total recibido fuera del cajón");
   const exported = await csv();
   expect(exported.content.split("\r\n")).toHaveLength(2);
-  expect(exported.content).toContain(';"-234.50";"Recibida";"";"CASH"');
+  expect(exported.content).toContain(
+    '"' + data.date + '";"DEVOLUCIÓN";"Servicios";"US18B2B ""servicio;cancelado""";"-234.50";"Recibida";"";"CASH"',
+  );
   await capture("external-cross-period", { after, exported });
 });
 test("recibir en nueva caja conserva cierre original e historial de pago/reintentos", async () => {

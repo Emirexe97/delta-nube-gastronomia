@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { openPurchaseAction } from "./purchase-detail-fixture";
 import {
   test,
   expect,
@@ -143,14 +144,12 @@ async function purchaseFixture() {
   await page.reload();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
   await expect(
-    page.getByText("Proveedor original", { exact: true }),
+    page.getByRole("heading", { name: "Proveedor original", exact: true }),
   ).toBeVisible();
   return purchase;
 }
-async function openCorrection() {
-  await page
-    .getByRole("button", { name: "Corregir datos", exact: true })
-    .click();
+async function openCorrection(purchase: any, keyboard = false) {
+  await openPurchaseAction(page, purchase, "Corregir datos", keyboard);
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   return dialog;
@@ -158,7 +157,7 @@ async function openCorrection() {
 test("correct purchase metadata keeps economic identity, original receipt and native history", async () => {
   const purchase = await purchaseFixture();
   const before = await ledger();
-  const dialog = await openCorrection();
+  const dialog = await openCorrection(purchase);
   await expect(
     dialog.getByText("No cambia cantidades, costos ni stock.", { exact: true }),
   ).toBeVisible();
@@ -177,7 +176,7 @@ test("correct purchase metadata keeps economic identity, original receipt and na
     .click();
   await expect(dialog).toHaveCount(0);
   await expect(
-    page.getByText("Proveedor corregido", { exact: true }),
+    page.getByRole("heading", { name: "Proveedor corregido", exact: true }),
   ).toBeVisible();
   const after = await ledger();
   for (const t of [
@@ -219,26 +218,23 @@ test("correct purchase metadata keeps economic identity, original receipt and na
   }, purchase);
   expect(receipt).toEqual(purchase);
   expect(
-    (await page.evaluate(() => window.gastronomy.listPurchases()))[0]
+    (await page.evaluate(() => window.gastronomy.listPurchases())).find((x: any) => x.id === purchase.id)
       .supplierName,
   ).toBe("Proveedor corregido");
   await capture("corrected-history", { corrected, after, receipt });
 });
 test("cancel Escape and PIN errors preserve fields and return focus", async () => {
-  await purchaseFixture();
-  const button = page.getByRole("button", {
-    name: "Corregir datos",
-    exact: true,
-  });
-  let dialog = await openCorrection();
+  const purchase = await purchaseFixture();
+  const button = page.getByRole("region", { name: "Detalle del ingreso", exact: true }).getByRole("button", { name: "Corregir datos", exact: true });
+  let dialog = await openCorrection(purchase);
   await dialog.getByLabel("Proveedor", { exact: true }).fill("No guardar");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(button).toBeFocused();
   await expect(
-    page.getByText("Proveedor original", { exact: true }),
+    page.getByRole("heading", { name: "Proveedor original", exact: true }),
   ).toBeVisible();
-  dialog = await openCorrection();
+  dialog = await openCorrection(purchase);
   await dialog
     .getByLabel("Proveedor", { exact: true })
     .fill("Proveedor conserva");
@@ -258,7 +254,7 @@ test("cancel Escape and PIN errors preserve fields and return focus", async () =
 });
 test("stale revision rejected with fields retained and busy blocks closing and repeat submission", async () => {
   const p = await purchaseFixture();
-  const dialog = await openCorrection();
+  const dialog = await openCorrection(p);
   await dialog
     .getByLabel("Proveedor", { exact: true })
     .fill("Desde pantalla anterior");
@@ -286,14 +282,14 @@ test("stale revision rejected with fields retained and busy blocks closing and r
     "Desde pantalla anterior",
   );
   expect(
-    (await page.evaluate(() => window.gastronomy.listPurchases()))[0]
+    (await page.evaluate(() => window.gastronomy.listPurchases())).find((x: any) => x.id === p.id)
       .supplierName,
   ).toBe("Cambio concurrente");
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Corregir datos", exact: true }),
   ).toBeVisible();
-  const newDialog = await openCorrection();
+  const newDialog = await openCorrection((await page.evaluate(() => window.gastronomy.listPurchases())).find((x: any) => x.id === p.id));
   await expect(newDialog.getByLabel("Proveedor", { exact: true })).toHaveValue(
     "Cambio concurrente",
   );
@@ -341,11 +337,11 @@ test("stale revision rejected with fields retained and busy blocks closing and r
   expect(await app.evaluate(() => (globalThis as any).__calls)).toBe(1);
 });
 test("native 200 percent zoom keeps correction actions reachable without horizontal overflow", async () => {
-  await purchaseFixture();
+  const purchase = await purchaseFixture();
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(2),
   );
-  const dialog = await openCorrection();
+  const dialog = await openCorrection(purchase, true);
   await dialog.getByLabel("Motivo", { exact: true }).fill("Revisar visual");
   await dialog.getByLabel("PIN autorizador", { exact: true }).fill("748259");
   await dialog

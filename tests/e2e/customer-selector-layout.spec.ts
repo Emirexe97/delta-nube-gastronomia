@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   test,
   expect,
@@ -142,7 +143,6 @@ async function openNewTakeaway() {
 
 test("selector y Crear cliente alinean bordes inferiores; formulario alcanza controles al 200%", async () => {
   test.setTimeout(90_000);
-  page.on("dialog", (dialog) => dialog.accept());
   for (const width of [1100, 1366]) {
     for (const type of ["TAKEAWAY", "DELIVERY"]) {
       await setWindow(width);
@@ -197,6 +197,9 @@ test("selector y Crear cliente alinean bordes inferiores; formulario alcanza con
       await dialog
         .getByRole("button", { name: "Cancelar", exact: true })
         .click();
+      if (type === "DELIVERY") {
+        await resolveDiscardConfirmation(page, "discard");
+      }
       await expect(dialog).toBeHidden();
     }
   }
@@ -349,8 +352,8 @@ test("crear inline guarda y selecciona sin pedido; cancelar no crea pedido", asy
     window.gastronomy.searchCustomers("US10 Cliente inline"),
   );
   expect(persisted).toHaveLength(1);
-  page.once("dialog", (dialog) => dialog.accept());
   await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await resolveDiscardConfirmation(page, "discard");
   await expect(dialog).toBeHidden();
   const finalState = await page.evaluate(
     async () => await window.gastronomy.bootstrap(),

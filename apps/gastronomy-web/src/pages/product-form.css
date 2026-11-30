@@ -1,0 +1,130 @@
+/* Product editor only. The other catalog dialogs, order entry and payment keep their layouts. */
+.pf-form {
+  --pf-line: #c9d9df;
+  --pf-ink: #213b49;
+  --pf-muted: #4b6572;
+  --pf-rust: #954322;
+  display: grid;
+  align-content: start;
+  gap: 13px;
+  min-width: 0;
+}
+.pf-form > fieldset { min-width: 0; }
+.pf-panel, .pf-panel > *, .pf-field-grid > *, .pf-general-grid > * { min-width: 0; }
+.pf-panel[hidden] { display: none !important; }
+.pf-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 4px;
+  margin: -15px calc(-1 * var(--op-x)) 1px;
+  padding: 0 var(--op-x);
+  background: white;
+  border-bottom: 1px solid var(--pf-line);
+}
+.pf-tab {
+  appearance: none;
+  padding: 11px 14px 9px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pf-muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.pf-tab:hover { color: var(--pf-ink); background: #f4f7f8; }
+.pf-tab[aria-selected="true"] { color: var(--pf-rust); border-bottom-color: var(--pf-rust); background: white; }
+.pf-metrics, .pf-general-grid, .pf-field-grid { display: grid; align-items: start; min-width: 0; gap: 12px; }
+.pf-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+.pf-metrics-two, .pf-field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pf-general-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+.pf-metrics .op-metric { background: #fff; }
+.pf-metrics .op-metric-positive { background: #eff6f3; }
+.pf-form .op-section, .pf-form .op-inner { min-width: 0; }
+.pf-form .dn-input { max-width: 100%; }
+.pf-form input[type="file"] { font-size: 12px; }
+.pf-form input[type="checkbox"] { accent-color: #486a76; }
+.pf-photo { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px; }
+.pf-form .pf-photo img { width: 48px; height: 48px; object-fit: cover; border-radius: 5px; border: 1px solid var(--pf-line); }
+.pf-cost-quick, .pf-actionbar { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.pf-cost-quick small, .pf-cost-quick span { display: block; color: #506a76; font-size: 12px; }
+.pf-cost-quick strong { display: block; color: var(--pf-ink); font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pf-cost-quick button { margin-left: auto; }
+.pf-form .op-foot { justify-content: space-between; align-items: center; }
+.pf-variant-list { min-width: 0; overflow-x: auto; }
+.pf-history { display: grid; min-width: 0; }
+.pf-scale { min-width: 0; margin-top: 3px; padding: 10px 2px 0; border-top: 1px solid #dbe5e8; }
+.pf-scale-title { display: flex; align-items: center; gap: 6px; color: #4d6974; font-size: 11px; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; }
+.pf-scale-track { position: relative; display: flex; height: 7px; margin: 31px 4px 10px; background: #dce6e8; border-radius: 4px; }
+.pf-scale-track i { display: block; flex: none; }
+.pf-scale-crit { background: #cd9e8c; border-radius: 4px 0 0 4px; }
+.pf-scale-min { background: #ddc18f; }
+.pf-scale-goal { background: #a7c1b9; }
+.pf-scale-target, .pf-scale-marker { position: absolute; top: -2px; height: 11px; width: 1px; background: #6c858c; transform: translateX(-50%); }
+.pf-scale-marker { width: 3px; height: 15px; top: -4px; background: #294856; }
+.pf-scale-track b { position: absolute; bottom: 12px; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: #294856; color: white; white-space: nowrap; font-size: 11px; }
+.pf-scale-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; color: #526c78; font-size: 11px; }
+.pf-panels, .pf-identity-fields, .pf-identity-secondary, .pf-inventory-grid, .pf-stock-level-fields { display: grid; min-width: 0; gap: 12px; }
+.pf-identity-secondary { grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); }
+.pf-inventory-grid { align-items: start; grid-template-columns: minmax(0,.85fr) minmax(0,1.25fr); }
+.pf-stock-level-fields { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.pf-form[data-mode="create"] .pf-panels { grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); align-items: start; grid-template-rows: min-content 1fr; }
+.pf-form[data-mode="create"] [data-panel="general"] { grid-column: 1; grid-row: 1 / 3; }
+.pf-form[data-mode="create"] [data-panel="prices"] { grid-column: 2; grid-row: 1; }
+.pf-form[data-mode="create"] [data-panel="inventory"] { grid-column: 2; grid-row: 2; }
+.pf-form[data-mode="create"] .pf-inventory-grid { grid-template-columns: minmax(0,1fr); }
+.pf-form[data-mode="edit"] [data-panel="general"] { grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); grid-template-areas: "summary summary" "identity availability" "half photo"; align-items: start; }
+.pf-form[data-mode="edit"] .pf-summary { grid-area: summary; }
+.pf-form[data-mode="edit"] .pf-general-identity { grid-area: identity; }
+.pf-form[data-mode="edit"] .pf-general-photo { grid-area: photo; }
+.pf-form[data-mode="edit"] .pf-general-half { grid-area: half; }
+.pf-form[data-mode="edit"] .pf-general-availability { grid-area: availability; }
+.pf-form[data-mode="create"] .pf-general-identity { order: 0; }
+.pf-form[data-mode="create"] .pf-general-half { order: 1; }
+.pf-form[data-mode="create"] .pf-general-photo { order: 2; }
+.pf-form .pf-half-config, .pf-form .pf-photo { padding: 0; border: 0; background: transparent; }
+.pf-photo label { min-width: min(100%, 200px); }
+.pf-form .pf-tablist { border-bottom: 1px solid var(--pf-line); padding-bottom: 0; }
+.pf-form .pf-tab { border-radius: 0; }
+.pf-form .pf-actionbar { flex: 1 1 100%; min-width: 0; }
+.pf-form .pf-actionbar > div { max-width: 100%; flex-wrap: wrap; }
+.pf-history-content { min-width: 0; }
+.pf-history-entry, .pf-form .pf-history-entry { display: grid; grid-template-columns: minmax(0,1fr) minmax(100px,auto); align-items: center; gap: 12px; padding: 9px 6px; }
+.pf-history-event, .pf-history-meta { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.pf-history-meta { color: var(--pf-muted); font-size: 12px; }
+.pf-history-event strong { font-size: 14px; color: var(--pf-ink); }
+.pf-form .pf-variant-list table { font-variant-numeric: tabular-nums; }
+.pf-form .pf-variant-list thead { color: #4c6571; background: #f2f6f7; }
+.pf-form .pf-variant-list th, .pf-form .pf-variant-list td { padding: 9px 10px; }
+@container (max-width: 690px) {
+  .pf-form[data-mode="create"] .pf-panels { display: flex; flex-direction: column; align-items: stretch; }
+  .pf-form[data-mode="edit"] [data-panel="general"] { grid-template-columns: minmax(0,1fr); grid-template-areas: "summary" "identity" "availability" "half" "photo"; }
+  .pf-inventory-grid { grid-template-columns: minmax(0,1fr); }
+  .pf-history-entry, .pf-form .pf-history-entry { grid-template-columns: minmax(0,1fr); gap: 5px; }
+}
+@container (max-width: 640px) {
+  /* Keep each variant and its Edit action together without a horizontal swipe. */
+  .pf-form .pf-variant-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pf-form .pf-variant-list table, .pf-form .pf-variant-list tbody { display: block; }
+  .pf-form .pf-variant-list tbody tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 10px; padding: 12px; }
+  .pf-form .pf-variant-list td { padding: 0; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+  .pf-form .pf-variant-list td:first-child { grid-column: 1 / -1; }
+  .pf-form .pf-variant-list td:first-child small { margin-top: 2px; }
+  .pf-form .pf-variant-list td:nth-child(2)::before, .pf-form .pf-variant-list td:nth-child(3)::before {
+    display: block; color: #536b78; font-size: 11px; font-weight: 550; }
+  .pf-form .pf-variant-list td:nth-child(2)::before { content: "Precio Principal"; }
+  .pf-form .pf-variant-list td:nth-child(3)::before { content: "Stock"; }
+  .pf-general-grid { grid-template-columns: minmax(0,1fr); }
+  .pf-tab { padding: 10px 8px 8px; font-size: 12px; }
+  .pf-metrics { gap: 6px; }
+  .pf-metrics .op-metric { padding: 8px; }
+  .pf-metrics .op-metric strong { font-size: 16px; }
+  .pf-metrics .op-metric > span { font-size: 10px; }
+  .pf-metrics .op-hint { font-size: 11px; }
+}
+@container (max-width: 465px) {
+  .pf-tablist { gap: 0; padding-inline: 9px; }
+  .pf-tab { padding-inline: 6px; }
+  .pf-metrics { grid-template-columns: repeat(auto-fit, minmax(93px,1fr)); }
+  .pf-field-grid { grid-template-columns: minmax(0,1fr); }
+}

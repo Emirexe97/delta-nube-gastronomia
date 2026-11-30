@@ -470,10 +470,14 @@ test("Historial de Compras poblado muestra metadata legible y cancelar revisión
   await page.reload();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
   const root = page.locator("main .panel-enter");
-  await expect(
-    root.getByText("Proveedor US07B2", { exact: true }),
-  ).toBeVisible();
-  await expect(root.getByText("FAC-US07B2", { exact: true })).toBeVisible();
+  const purchaseRow = root.getByRole("button", {
+    name: "Ver ingreso de Proveedor US07B2 · FAC-US07B2",
+    exact: true,
+  });
+  await expect(purchaseRow).toBeVisible();
+  // The approved purchases workspace keeps the list compact; metadata lives
+  // in the selected document detail rather than in every history row.
+  await purchaseRow.click();
   await expect(root.getByText(/Nota: Control de lectura/)).toBeVisible();
   await expect(
     root

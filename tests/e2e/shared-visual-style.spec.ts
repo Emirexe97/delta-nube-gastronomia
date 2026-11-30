@@ -43,7 +43,7 @@ test("shell de escritorio conserva tema compartido en Salón y Resumen", async (
     await page.getByRole("link", { name: "Resumen", exact: true }).click();
     await expect(page.getByRole("heading", { name: /Resumen/i }).first()).toBeVisible();
     expect(await themeColor()).toBe(primary);
-    await expect(page.getByRole("heading", { name: "Pedidos con pagos registrados" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Últimos pedidos con pago" })).toBeVisible();
     await settle(page);
     await page.screenshot({ path: testInfo.outputPath("shared-style-summary-desktop.png"), fullPage: true });
     await testInfo.attach("shared-style-summary-desktop", {

@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   BootstrapDto,
@@ -14,10 +13,10 @@ import {
   Clock,
   ClockCounterClockwise,
   Eye,
+  Info,
   Keyboard,
   LockKey,
   MagnifyingGlass,
-  MapTrifold,
   Plus,
   SquaresFour,
   UserCircle,
@@ -37,11 +36,16 @@ import {
 import { bootstrapKey, useApiMutation } from "../api";
 import { OrderEditor } from "../components/order-editor";
 import { TableFloorPlan } from "../components/table-floor-plan";
+import { OperationDialog, OperationFooter, OperationNote, OperationSection } from "../components/operation-dialog";
+import { OperationReview } from "../components/operation-review";
+import { SalonClassicTables } from "../components/salon-classic-tables";
+import { navigateSalonTabs, SalonToolbar, type SalonView, type TableAvailability } from "../components/salon-toolbar";
+import "./salon-workspace.css";
+import "./salon-open-table.css";
 import { DelayedWaiterInbox, DelayedWaiterCount, canReviewDelayedWaiters } from "../components/delayed-waiter-inbox";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
 import { getTopVisibleDialog } from "../hooks/use-enter-navigation";
 import {
-  formatElapsed,
   formatMoney,
   formatTime,
   humanError,
@@ -89,21 +93,23 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   const workspaceActive = useWorkspaceActive();
   const pageRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef<number>(0);
-  const [onlyOccupied, setOnlyOccupied] = useState(() => {
+  const [filter, setFilter] = useState<TableAvailability>(() => {
     try {
-      return localStorage.getItem("gastronomy.salon.onlyOccupied") === "true";
+      const stored = localStorage.getItem("gastronomy.salon.availability");
+      if (stored === "ALL" || stored === "FREE" || stored === "OCCUPIED") return stored;
+      return localStorage.getItem("gastronomy.salon.onlyOccupied") === "true" ? "OCCUPIED" : "ALL";
     } catch {
-      return false;
+      return "ALL";
     }
   });
   useEffect(() => {
     try {
-      localStorage.setItem("gastronomy.salon.onlyOccupied", String(onlyOccupied));
+      localStorage.setItem("gastronomy.salon.availability", filter);
     } catch {
       // A blocked/full store must not prevent working with tables.
     }
-  }, [onlyOccupied]);
-  const [view, setView] = useState<"CLASSIC" | "PLAN" | "LIST">(() => {
+  }, [filter]);
+  const [view, setView] = useState<SalonView>(() => {
     try {
       const stored = localStorage.getItem("gastronomy.salon.view");
       return stored === "PLAN" || stored === "LIST" ? stored : "CLASSIC";
@@ -120,11 +126,21 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   }, [view]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [salonTab, setSalonTab] = useState<"TABLES" | "WAITERS">("TABLES");
+  const [managing, setManaging] = useState(false);
+  const [manageSearch, setManageSearch] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const viewFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!viewFocus.current) return;
+    viewFocus.current = false;
+    pageRef.current?.querySelector<HTMLButtonElement>(`#salon-view-${view}`)?.focus({ preventScroll: true });
+  }, [view]);
   const [selectedOrderSnapshot, setSelectedOrderSnapshot] =
     useState<OrderDto | null>(null);
   const [openingTable, setOpeningTable] = useState<RestaurantTableDto | null>(
     null,
   );
+  const openingRequestPending = useRef(false);
   const [waiterUserId, setWaiterUserId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [tableMessage, setTableMessage] = useState<string | null>(null);
@@ -145,16 +161,6 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     data.currentUser.permissions.includes("*");
   const canReviewWaiters = canReviewDelayedWaiters(data);
   const activeSalonTab = salonTab === "WAITERS" && canReviewWaiters ? "WAITERS" : "TABLES";
-  const onSalonTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const tabs = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
-    const index = tabs.indexOf(event.currentTarget);
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
-    if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
-    if (event.key === "Home") next = 0;
-    if (event.key === "End") next = tabs.length - 1;
-    if (next >= 0) { event.preventDefault(); tabs[next]?.focus(); tabs[next]?.click(); }
-  };
 
   const getScrollContainer = (): HTMLElement | null => {
     let parent = pageRef.current?.parentElement;
@@ -200,12 +206,16 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   }, [selectedOrderId, workspaceActive]);
 
   const createOrder = useOpenTableMutation({
-      onSuccess: (order: OrderDto) => {
-        setOpeningTable(null);
-        setError(null);
-        setSelectedOrderId(order.id);
-      },
-      onError: (value) => setError(humanError(value)),
+    onSuccess: (order: OrderDto) => {
+      openingRequestPending.current = false;
+      setOpeningTable(null);
+      setError(null);
+      setSelectedOrderId(order.id);
+    },
+    onError: (value) => {
+      openingRequestPending.current = false;
+      setError(humanError(value));
+    },
   });
   const deleteTable = useApiMutation(
     (input: { tableId: string }) => window.gastronomy.deleteTable(input),
@@ -230,9 +240,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     .filter((table) => table.active)
     .sort((left, right) => left.number - right.number);
   const occupiedCount = tables.filter((table) => table.currentOrderId).length;
-  const visibleTables = onlyOccupied
-    ? tables.filter((table) => table.currentOrderId)
-    : tables;
+  const visibleTables = filter === "ALL" ? tables : tables.filter(table => Boolean(table.currentOrderId) === (filter === "OCCUPIED"));
 
   const requestOpen = (table: RestaurantTableDto) => {
     setError(null);
@@ -242,6 +250,25 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
       eligibleWaiters[0];
     setWaiterUserId(preferred?.id ?? "");
     setOpeningTable(table);
+  };
+  const liveOpeningTable = openingTable && tables.find(t => t.id === openingTable.id);
+  const openingState = !liveOpeningTable ? "No disponible" : liveOpeningTable.currentOrderId ? "Ocupada" : "Libre";
+  const openingSector = liveOpeningTable && data.tableSectors.find(s => s.id === liveOpeningTable.sectorId);
+  const openingBlock = !data.cashSession ? "Abrí caja para iniciar una mesa."
+    : openingState !== "Libre" ? "Esta mesa ya no está libre."
+    : !eligibleWaiters.length ? "No hay responsables activos para asignar." : null;
+  const canConfirmOpening = !openingBlock && !createOrder.isPending && eligibleWaiters.some(u => u.id === waiterUserId);
+  const confirmOpening = () => {
+    if (!liveOpeningTable || !canConfirmOpening || openingRequestPending.current) return;
+    // Enter and click can both submit before React renders the pending state.
+    openingRequestPending.current = true;
+    setError(null);
+    createOrder.mutate({ tableId: liveOpeningTable.id, waiterUserId });
+  };
+  const cancelOpening = () => {
+    if (openingRequestPending.current || createOrder.isPending) return;
+    setOpeningTable(null);
+    setError(null);
   };
   const activateTable = (table: RestaurantTableDto) => {
     const container = getScrollContainer();
@@ -259,21 +286,29 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     setDeleteConfirmation("");
   };
 
-  return (
-    <div ref={pageRef} className="panel-enter mx-auto max-w-[1500px] space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-extrabold tracking-tight">Salón</h2>
-        </div>
-        <Badge tone="orange">
-          {occupiedCount} ocupadas · {tables.length - occupiedCount} libres
-        </Badge>
-      </div>
+  const toolbar = <SalonToolbar view={view} setView={next => {
+    if (next !== view) { viewFocus.current = true; setView(next); }
+  }} filter={filter} setFilter={setFilter} count={tables.length} occupied={occupiedCount}
+    manage={canManageTables ? () => { setManageSearch(""); setManaging(true); } : undefined} />;
+  const freeCount = tables.length - occupiedCount;
+  const emptyMessage = filter === "OCCUPIED" ? "No hay mesas ocupadas."
+    : filter === "FREE" ? "No hay mesas libres." : "No hay mesas configuradas.";
+  const managedTables = managing ? tables.filter(table =>
+    `Mesa ${table.number} ${table.name ?? ""}`.toLocaleLowerCase().includes(manageSearch.trim().toLocaleLowerCase())) : [];
 
-      <div className="flex gap-1 border-b border-slate-100 p-2" role="tablist" aria-label="Salón">
-        <button id="salon-tab-mesas" aria-controls="salon-panel-mesas" type="button" role="tab" aria-selected={activeSalonTab === "TABLES"} tabIndex={activeSalonTab === "TABLES" ? 0 : -1} onKeyDown={onSalonTabKeyDown} onClick={() => setSalonTab("TABLES")} className={`rounded-lg px-3 py-2 text-xs font-bold ${activeSalonTab === "TABLES" ? "bg-brand-700 text-white" : "bg-slate-100 text-slate-700"}`}>Mesas</button>
-        {canReviewWaiters && <button id="salon-tab-mozos" aria-controls="salon-panel-mozos" type="button" role="tab" aria-selected={activeSalonTab === "WAITERS"} tabIndex={activeSalonTab === "WAITERS" ? 0 : -1} onKeyDown={onSalonTabKeyDown} onClick={() => setSalonTab("WAITERS")} className={`rounded-lg px-3 py-2 text-xs font-bold ${activeSalonTab === "WAITERS" ? "bg-brand-700 text-white" : "bg-slate-100 text-slate-700"}`}>Mozos <DelayedWaiterCount data={data} active={workspaceActive} /></button>}
-      </div>
+  return (
+    <div ref={pageRef} data-editor-open={selectedOrderId ? true : undefined} className="salon-workspace panel-enter mx-auto max-w-[1500px]">
+      <header className="salon-heading">
+        <div>
+          <p className="salon-kicker">Operación &nbsp;/&nbsp; Servicio de mesas</p>
+          <h2>Salón</h2>
+          <p>{tables.length} {tables.length === 1 ? "mesa" : "mesas"} en el turno &nbsp;·&nbsp; <strong>{occupiedCount} {occupiedCount === 1 ? "ocupada" : "ocupadas"}</strong> &nbsp;·&nbsp; {freeCount} {freeCount === 1 ? "libre" : "libres"}</p>
+        </div>
+        <div className="salon-tabs" role="tablist" aria-label="Salón">
+          <button id="salon-tab-mesas" aria-controls="salon-panel-mesas" type="button" role="tab" aria-selected={activeSalonTab === "TABLES"} tabIndex={activeSalonTab === "TABLES" ? 0 : -1} onKeyDown={navigateSalonTabs} onClick={() => setSalonTab("TABLES")}><SquaresFour size={16}/>Mesas</button>
+          {canReviewWaiters && <button id="salon-tab-mozos" aria-controls="salon-panel-mozos" type="button" role="tab" aria-selected={activeSalonTab === "WAITERS"} tabIndex={activeSalonTab === "WAITERS" ? 0 : -1} onKeyDown={navigateSalonTabs} onClick={() => setSalonTab("WAITERS")}><UserCircle size={16}/>Mozos <DelayedWaiterCount data={data} active={workspaceActive} /></button>}
+        </div>
+      </header>
 
       {activeSalonTab === "WAITERS" ? <div id="salon-panel-mozos" role="tabpanel" aria-labelledby="salon-tab-mozos"><DelayedWaiterInbox data={data} active={workspaceActive} /></div> : <div id="salon-panel-mesas" role="tabpanel" aria-labelledby="salon-tab-mesas">
 
@@ -291,59 +326,9 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         </div>
       ) : null}
 
-      <Card className="flex flex-wrap items-center justify-between gap-3 p-2">
-        <div
-          className="flex rounded-xl bg-slate-100 p-1"
-          role="tablist"
-          aria-label="Vista del salón"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "CLASSIC"}
-            onClick={() => setView("CLASSIC")}
-            className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold transition ${view === "CLASSIC" ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-700"}`}
-          >
-            <SquaresFour size={16} /> Vista clásica
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "PLAN"}
-            onClick={() => setView("PLAN")}
-            className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold transition ${view === "PLAN" ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-700"}`}
-          >
-            <MapTrifold size={16} /> Plano por sectores
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "LIST"}
-            onClick={() => setView("LIST")}
-            className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold transition ${view === "LIST" ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-700"}`}
-          >
-            <Clock size={16} /> Lista de servicio
-          </button>
-        </div>
-        <label className="flex min-h-10 cursor-pointer items-center gap-2 px-2 text-sm font-semibold text-slate-700">
-          <input
-            type="checkbox"
-            checked={onlyOccupied}
-            onChange={(event) => setOnlyOccupied(event.target.checked)}
-            className="h-4 w-4 accent-brand-600"
-          />
-          Sólo ocupadas
-        </label>
-        <p className="px-2 text-xs text-slate-600">
-          {view === "CLASSIC"
-            ? onlyOccupied ? "Listado de mesas ocupadas" : "Listado rápido de todas las mesas"
-            : view === "PLAN" ? "Plano del salón por sectores" : "Pedidos por orden de carga"}
-        </p>
-      </Card>
-
       <QuickEntry
         data={data}
-        isParentDialogOpen={Boolean(openingTable || deletingTable)}
+        isParentDialogOpen={Boolean(openingTable || deletingTable || (managing && canManageTables))}
         onOpenFullOrder={(orderId, snapshot) => {
           setSelectedOrderSnapshot(snapshot ?? null);
           setSelectedOrderId(orderId);
@@ -352,97 +337,15 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         isEditorOpen={Boolean(selectedOrderId)}
       />
 
+      {view !== "CLASSIC" && <div className="salon-standalone-toolbar">{toolbar}</div>}
       {view === "CLASSIC" ? (
-        <>
-          <section
-            aria-label="Mesas del salón"
-            className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
-          >
-            {visibleTables.map((table) => {
-              const occupied = Boolean(table.currentOrderId);
-              return (
-                <Card
-                  key={table.id}
-                  className={`relative min-h-[150px] overflow-hidden p-4 transition hover:shadow-md ${occupied ? "border-brand-200 bg-gradient-to-br from-white to-brand-50/80" : "border-emerald-100"}`}
-                >
-                  <div
-                    className={`absolute inset-x-0 top-0 h-1 ${occupied ? "bg-brand-600" : "bg-emerald-500"}`}
-                  />
-                  <div className="flex items-start justify-between">
-                    <div
-                      className={`grid h-10 w-10 place-items-center rounded-xl ${occupied ? "bg-brand-100 text-brand-700" : "bg-emerald-50 text-emerald-600"}`}
-                    >
-                      <SquaresFour size={20} weight="duotone" />
-                    </div>
-                    <Badge tone={occupied ? "orange" : "green"}>
-                      {occupied ? "Ocupada" : "Libre"}
-                    </Badge>
-                  </div>
-                  <p className="mt-4 text-xl font-extrabold">
-                    Mesa {table.number}
-                  </p>
-                  {table.name ? (
-                    <p className="truncate text-xs font-semibold text-slate-600">
-                      {table.name}
-                    </p>
-                  ) : null}
-                  {occupied ? (
-                    <div className="mt-1">
-                      <p className="text-sm font-bold text-brand-700">
-                        {formatMoney(table.currentTotalMinor)}
-                      </p>
-                      <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
-                        <UserCircle size={12} />{" "}
-                        {table.waiterName || "Sin mesero"} ·{" "}
-                        {formatElapsed(table.openedAt)}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                      <Plus size={13} />
-                      Abrir pedido
-                    </p>
-                  )}
-                  <div className="mt-4 flex gap-2">
-                    <Button
-                      type="button"
-                      className="flex-1"
-                      aria-label={
-                        occupied
-                          ? `Abrir pedido de mesa ${table.number}`
-                          : `Abrir mesa ${table.number}`
-                      }
-                      disabled={!occupied && !data.cashSession}
-                      onClick={() => activateTable(table)}
-                    >
-                      {occupied ? "Abrir pedido" : "Abrir mesa"}
-                    </Button>
-                    {canManageTables ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        aria-label={`Eliminar mesa ${table.number}`}
-                        onClick={() => requestDeleteTable(table)}
-                      >
-                        <Trash size={16} />
-                      </Button>
-                    ) : null}
-                  </div>
-                </Card>
-              );
-            })}
-          </section>
-          {onlyOccupied && !visibleTables.length ? (
-            <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
-              No hay mesas ocupadas.
-            </p>
-          ) : null}
-        </>
+        <SalonClassicTables tables={visibleTables} orders={data.orders} canOpenTables={Boolean(data.cashSession)}
+          onOpenTable={activateTable} toolbar={toolbar} emptyMessage={emptyMessage} />
       ) : view === "PLAN" ? (
         <TableFloorPlan
           data={data}
           tables={tables}
-          onlyOccupied={onlyOccupied}
+          availability={filter}
           canManageTables={canManageTables}
           onActivateTable={activateTable}
           onRequestDeleteTable={requestDeleteTable}
@@ -459,79 +362,148 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         />
       )}
 
-      <ClosedTablesHistorySection
-        orders={data.orders}
-        cashSessionId={data.cashSession?.id}
-        onSelectOrder={setSelectedOrderId}
-      />
+      <div className="salon-history">
+        <button className="salon-history-toggle" type="button" aria-expanded={historyOpen} aria-controls="salon-history-content"
+          aria-label={historyOpen ? "Ocultar historial" : "Ver historial"} onClick={() => setHistoryOpen(!historyOpen)}>
+          <span><ClockCounterClockwise size={17} /> Historial de mesas cerradas</span>
+          <span>{historyOpen ? "Ocultar historial" : "Ver historial"} <span aria-hidden="true">{historyOpen ? "⌃" : "›"}</span></span>
+        </button>
+        <div id="salon-history-content" hidden={!historyOpen}>
+          <ClosedTablesHistorySection orders={data.orders} cashSessionId={data.cashSession?.id} onSelectOrder={setSelectedOrderId} />
+        </div>
+      </div>
 
-      <Modal
+      <OperationDialog
+        open={canManageTables && managing}
+        onClose={() => setManaging(false)}
+        title="Administrar mesas"
+        description="Buscá la mesa que querés retirar del salón. El historial se conserva."
+        area="Salón"
+        crumb="Organización / Mesas"
+        width={680}
+      >
+        <div className="grid gap-3">
+          <OperationSection title="Buscar en el salón">
+            <Field label="Buscar mesa">
+              <Input
+                autoFocus
+                placeholder="Número o nombre de mesa"
+                value={manageSearch}
+                onChange={(event) => setManageSearch(event.target.value)}
+              />
+            </Field>
+          </OperationSection>
+          <OperationSection
+            title="Mesas que coinciden"
+            aside={`${managedTables.length} ${managedTables.length === 1 ? "resultado" : "resultados"}`}
+          >
+            <ul className="max-h-72 overflow-auto">
+              {managedTables.map((table) => (
+                <li
+                  key={table.id}
+                  className="flex items-center justify-between gap-2 border-b border-slate-100 py-2"
+                >
+                  <div>
+                    <strong>Mesa {table.number}</strong>{" "}
+                    <span className="text-xs text-slate-600">
+                      {table.name ? `· ${table.name} ` : ""}·{" "}
+                      {table.currentOrderId ? "Ocupada" : "Libre"}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    aria-label={`Eliminar mesa ${table.number}`}
+                    onClick={() => {
+                      setManaging(false);
+                      requestDeleteTable(table);
+                    }}
+                  >
+                    <Trash size={15} /> Eliminar
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {!managedTables.length && <p role="status">No se encontraron mesas.</p>}
+          </OperationSection>
+          <OperationNote>
+            Seleccionar «Eliminar» abre la confirmación de esa mesa. Retirarla del salón no
+            borra su historial.
+          </OperationNote>
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={() => setManaging(false)}>
+              Cerrar
+            </Button>
+          </OperationFooter>
+        </div>
+      </OperationDialog>
+
+      <OperationDialog
         open={Boolean(openingTable)}
-        onClose={() => {
-          if (!createOrder.isPending) {
-            setOpeningTable(null);
-            setError(null);
-          }
-        }}
+        onClose={cancelOpening}
+        closeDisabled={createOrder.isPending}
+        area="Salón"
+        crumb="Apertura"
+        width={620}
         title={`Abrir mesa ${openingTable?.number ?? ""}`}
-        description="La asignación aparecerá junto al pedido."
+        headingBadge={openingState}
       >
         <form
-          className="grid gap-4"
+          className="op-form salon-open-table"
+          data-free={openingState === "Libre"}
+          aria-busy={createOrder.isPending}
           onSubmit={(event) => {
             event.preventDefault();
-            if (openingTable && waiterUserId)
-              createOrder.mutate({ tableId: openingTable.id, waiterUserId });
+            confirmOpening();
           }}
         >
-          <Field
-            label="Mesero responsable"
-            hint="Elegí quién estará a cargo de la mesa."
+          <OperationSection
+            title="Atención de la mesa"
+            aside={openingSector && `Sector: ${openingSector.name}`}
           >
-            <Select
-              autoFocus
-              value={waiterUserId}
-              onChange={(event) => setWaiterUserId(event.target.value)}
-              required
-            >
-              {eligibleWaiters.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.fullName} ·{" "}
-                  {
-                    waiterRoleLabels[
-                      user.roleCode as keyof typeof waiterRoleLabels
-                    ]
-                  }
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {error ? (
+            <Field label="Mozo responsable" hint="Elegí quién estará a cargo de la mesa.">
+              <Select
+                autoFocus
+                disabled={createOrder.isPending || Boolean(openingBlock)}
+                value={waiterUserId}
+                onChange={(event) => setWaiterUserId(event.target.value)}
+                required
+              >
+                {eligibleWaiters.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.fullName} · {waiterRoleLabels[user.roleCode as keyof typeof waiterRoleLabels]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </OperationSection>
+          {(error || openingBlock) && !createOrder.isPending ? (
             <p
               role="alert"
               className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
             >
-              {error}
+              {error || openingBlock}
             </p>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <OperationFooter>
+            <p className="salon-open-hint"><Info size={16} aria-hidden="true" /> Al confirmar, se crea el pedido.</p>
             <Button
               type="button"
               variant="secondary"
-              onClick={() => setOpeningTable(null)}
+              onClick={cancelOpening}
               disabled={createOrder.isPending}
             >
               Cancelar
             </Button>
             <Button
               type="submit"
-              disabled={!waiterUserId || createOrder.isPending}
+              disabled={!canConfirmOpening}
             >
               {createOrder.isPending ? "Abriendo…" : "Abrir mesa"}
             </Button>
-          </div>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
       <OrderEditor
         data={data}
@@ -542,71 +514,27 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
           setSelectedOrderSnapshot(null);
         }}
       />
-      <Modal
+      <OperationDialog
         open={Boolean(deletingTable)}
-        onClose={() => {
-          if (!deleteTable.isPending) {
-            setDeletingTable(null);
-            setDeleteConfirmation("");
-          }
-        }}
+        onClose={() => { if (!deleteTable.isPending) { setDeletingTable(null); setDeleteConfirmation(""); } }}
         title={`Eliminar mesa ${deletingTable?.number ?? ""}`}
         description="Se conservará el historial. Esta acción sólo elimina la mesa del salón."
+        area="Salón"
+        crumb="Mesas / Eliminar mesa"
+        headingBadge="Acción irreversible"
       >
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (
-              deletingTable &&
-              deleteConfirmation.trim() === String(deletingTable.number)
-            )
-              deleteTable.mutate({ tableId: deletingTable.id });
-          }}
-          className="grid gap-4"
-        >
-          <p className="text-sm text-slate-700">
-            Escribí <strong>{deletingTable?.number}</strong> para confirmar. Si
-            tiene consumo, pagos o impresiones, la operación será bloqueada.
-          </p>
-          <Input
-            autoFocus
-            value={deleteConfirmation}
-            onChange={(event) => setDeleteConfirmation(event.target.value)}
-            placeholder={`Número de mesa ${deletingTable?.number ?? ""}`}
-            aria-label="Confirmación número de mesa"
-          />
-          {tableMessage && deleteTable.isError ? (
-            <p
-              role="alert"
-              className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700"
-            >
-              {tableMessage}
-            </p>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setDeletingTable(null);
-                setDeleteConfirmation("");
-              }}
-              disabled={deleteTable.isPending}
-            >
-              Cancelar
-            </Button>
-            <Button
-              type="submit"
-              disabled={
-                deleteConfirmation.trim() !==
-                  String(deletingTable?.number ?? "") || deleteTable.isPending
-              }
-            >
-              {deleteTable.isPending ? "Eliminando…" : "Eliminar mesa"}
-            </Button>
-          </div>
+        <form onSubmit={(event) => { event.preventDefault(); if (deletingTable && deleteConfirmation.trim() === String(deletingTable.number)) deleteTable.mutate({ tableId: deletingTable.id }); }} className="grid gap-4">
+          <OperationReview id="plano-eliminar-mesa" facts={[{ label: "Mesa", value: deletingTable ? `Mesa ${deletingTable.number}` : "—" }, { label: "Sector", value: data.tableSectors.find((sector) => sector.id === deletingTable?.sectorId)?.name ?? "—" }]}>
+            <p>Escribí <strong>{deletingTable?.number}</strong> para confirmar. Si tiene consumo, pagos o impresiones, la operación será bloqueada.</p>
+            <Input autoFocus value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} placeholder={`Número de mesa ${deletingTable?.number ?? ""}`} aria-label="Confirmación número de mesa" />
+            {tableMessage && deleteTable.isError ? <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">{tableMessage}</p> : null}
+          </OperationReview>
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={() => { setDeletingTable(null); setDeleteConfirmation(""); }} disabled={deleteTable.isPending}>Cancelar</Button>
+            <Button type="submit" disabled={deleteConfirmation.trim() !== String(deletingTable?.number ?? "") || deleteTable.isPending}>{deleteTable.isPending ? "Eliminando…" : "Eliminar mesa"}</Button>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
       </div>}
     </div>
   );
@@ -1378,6 +1306,10 @@ function QuickEntry({
     ensureTable.isPending || createOrder.isPending || addItem.isPending;
   const waiterFieldsEnabled =
     !busy && (step === "WAITER" || (step === "TABLE" && tableNumberIsValid));
+  // Keep the first interaction deliberately small: the waiter fields become
+  // visible as soon as a table number is being entered, without changing the
+  // keyboard flow or removing any accessible controls.
+  const showWaiterFields = step !== "TABLE" || Boolean(tableNumber);
   useEffect(() => {
     if (step !== "WAITER" || busy || !table) return;
     // Async table readiness must not restart a step the user already entered.
@@ -1393,26 +1325,24 @@ function QuickEntry({
 
   return (
     <>
-      <Card className="overflow-hidden border-brand-200 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brand-100 bg-brand-50/60 px-3 py-2">
-          <div className="flex items-center gap-2.5">
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-600 text-white">
+      <Card className="salon-quick overflow-hidden border-brand-200 shadow-sm" data-compact={!showWaiterFields || undefined}>
+        <div className="salon-quick-head flex flex-wrap items-center gap-2 border-b border-brand-100 bg-white px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-50 text-brand-700">
               <Keyboard size={17} weight="bold" />
             </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900">
-                Carga rápida por teclado
-              </h3>
-              <p className="text-xs text-slate-600">
-                Enter avanza · Shift+Enter retrocede · Tab conserva el flujo
-              </p>
-            </div>
+            <h3 className="whitespace-nowrap text-sm font-extrabold text-slate-900">
+              Carga rápida por teclado
+            </h3>
           </div>
-          <div className="flex items-center gap-1 text-xs font-bold uppercase tracking-wide">
+          <span className="salon-quick-hint hidden text-xs font-medium text-slate-600 sm:inline">
+            {step === "TABLE" ? "Ingresá el número y presioná Enter" : "Enter avanza · Shift+Enter retrocede"}
+          </span>
+          <div className="salon-quick-steps ml-auto flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide">
             {(["TABLE", "WAITER", "ITEM"] as const).map((value, index) => (
               <span
                 key={value}
-                className={`rounded-md px-2 py-1 ${step === value ? "bg-brand-700 text-white" : "bg-white text-slate-600"}`}
+                className={`rounded-full border px-2 py-1 ${step === value ? "border-brand-700 bg-brand-700 text-white" : "border-slate-200 bg-slate-50 text-slate-500"}`}
               >
                 {index + 1} ·{" "}
                 {value === "TABLE"
@@ -1425,7 +1355,7 @@ function QuickEntry({
           </div>
         </div>
 
-        <div className="p-3">
+        <div className="salon-quick-body p-3">
           <form
             data-navigation-autosave="true"
             onSubmit={(event) => {
@@ -1433,10 +1363,11 @@ function QuickEntry({
               if (step === "TABLE") void submitTable();
               if (step === "WAITER") void submitWaiter();
             }}
-            className="grid max-w-5xl grid-cols-1 items-end gap-2 sm:grid-cols-12"
+            className={`grid max-w-5xl grid-cols-1 items-end gap-2 transition-[grid-template-columns] sm:grid-cols-12 ${step === "TABLE" && !tableNumber ? "sm:max-w-xl" : ""}`}
           >
-            <Field label="Número de mesa" className="sm:col-span-2">
+            <Field label="Número de mesa" className={step === "TABLE" && !tableNumber ? "sm:col-span-8" : "sm:col-span-2"}>
               <Input
+                id="salon-quick-table-number"
                 className="h-9"
                 ref={tableRef}
                 autoFocus
@@ -1478,10 +1409,10 @@ function QuickEntry({
                     event.preventDefault();
                   }
                 }}
-                placeholder="Ej.: 12"
+                placeholder={showWaiterFields ? "Ej.: 12" : "Número de mesa"}
               />
             </Field>
-            <Field label="Número de mozo" className="sm:col-span-2">
+            <Field label="Número de mozo" className={`${showWaiterFields ? "" : "hidden"} sm:col-span-2`}>
               <Input
                 className="h-9"
                 ref={waiterRef}
@@ -1509,7 +1440,7 @@ function QuickEntry({
                 placeholder="Ej.: 2"
               />
             </Field>
-            <Field label="Nombre de mozo" className="sm:col-span-5">
+            <Field label="Nombre de mozo" className={`${showWaiterFields ? "" : "hidden"} sm:col-span-5`}>
               <Select
                 className="h-9"
                 ref={waiterNameRef}
@@ -1564,17 +1495,18 @@ function QuickEntry({
               >
                 Nueva mesa
               </Button>
-            ) : (
+            ) : step === "TABLE" ? (
               <Button
                 type="button"
                 variant="secondary"
-                className="h-9 w-full sm:col-span-3"
+                className="salon-quick-next h-9 w-full sm:col-span-3"
+                aria-label="Continuar"
                 disabled={!tableNumberIsValid || busy}
                 onClick={() => void submitTable()}
               >
-                Continuar
+                <span className="salon-quick-next-label">Continuar</span><span className="salon-quick-enter" aria-hidden="true">↵</span>
               </Button>
-            )}
+            ) : null}
           </form>
 
           {step === "ITEM" && order ? (
@@ -2021,9 +1953,6 @@ function ClosedTablesHistorySection({
     <Card className="overflow-hidden">
       <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h3 className="text-sm font-bold text-slate-900">
-            Historial de mesas cerradas
-          </h3>
           <p className="text-xs text-slate-600">
             Mesas cobradas o canceladas en este turno
             {allClosedOrders.length > 0 ? (

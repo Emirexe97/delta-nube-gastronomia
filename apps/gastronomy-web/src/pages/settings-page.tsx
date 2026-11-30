@@ -8,6 +8,7 @@ import type {
 } from "@gastronomy/contracts";
 import {
   ArrowClockwise,
+  BookOpen, CheckCircle, Circle, FloppyDisk, Globe, QrCode, ShieldCheck, Storefront,
   Database,
   GearSix,
   Printer,
@@ -33,16 +34,27 @@ import { WaiterDeskPanel } from "../components/waiter-desk-panel";
 import { WebSitePanel } from "../components/web-site-panel";
 import { TutorialSettingsPanel } from "../components/user-tutorial";
 
+import "./settings-workspace.css";
+
 const SETTINGS_SECTIONS = [
-  ["settings-general", "General"],
-  ["settings-printing", "Impresión"],
-  ["settings-waiter", "Modo Mozo"],
-  ["settings-print-texts", "Textos"],
-  ["settings-backup", "Copias de seguridad"],
-  ["settings-license", "Licencia"],
-  ["settings-website", "Página web"],
-  ["settings-updates", "Actualizaciones"],
-  ["settings-tutorial", "Tutorial"],
+  ["settings-general", "General", GearSix, "Operación"],
+  ["settings-printing", "Impresión", Printer, "Operación"],
+  ["settings-waiter", "Modo Mozo", QrCode, "Operación"],
+  ["settings-print-texts", "Textos", TextT, "Operación"],
+  ["settings-backup", "Copias de seguridad", Database, "Administración"],
+  ["settings-license", "Licencia", ShieldCheck, "Administración"],
+  ["settings-website", "Página web", Globe, "Administración"],
+  ["settings-updates", "Actualizaciones", ArrowClockwise, "Administración"],
+  ["settings-tutorial", "Tutorial", BookOpen, "Administración"],
+] as const;
+const SECTION_GROUPS = [...new Set(SETTINGS_SECTIONS.map(([, , , group]) => group))];
+const MODULE_OPTIONS = [
+  ["diningRoom", "Salón y mesas"],
+  ["takeaway", "Para retirar"],
+  ["delivery", "Envíos"],
+  ["modifiers", "Modificadores y extras"],
+  ["discounts", "Descuentos"],
+  ["advancedStatuses", "Estados avanzados"],
 ] as const;
 
 export function SettingsPage({ data }: { data: BootstrapDto }) {
@@ -90,7 +102,10 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
     }
   };
   const mutation = useApiMutation(
-    (value: AppSettingsDto) => window.gastronomy.saveSettings(value),
+    // The mutation helper attaches a request key to its variables. Keep request
+    // metadata outside the preferences document that is persisted and audited.
+    ({ preferences }: { preferences: AppSettingsDto }) =>
+      window.gastronomy.saveSettings(preferences),
     {
       onSuccess: (saved) => {
         setSettings((current) => current === submittedSettings.current ? saved : current);
@@ -137,19 +152,32 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
     <div
       data-navigation-dirty={hasUnsavedSettings ? "true" : undefined}
       data-enter-navigation
-      className="panel-enter mx-auto max-w-[1100px] space-y-4"
+      className="cfg-page panel-enter"
     >
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-semibold tracking-tight">Configuración de Gastronomía</h2>
-        <HelpTip label="Ayuda de configuración">
-          Ajustá el programa a tu negocio. Los cambios no borran tu historial.
-        </HelpTip>
-      </div>
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
-        <nav
-          role="tablist"
-          aria-label="Secciones de configuración"
-          className="flex flex-wrap gap-1"
+      <header className="cfg-head">
+        <div>
+          <p className="cfg-kicker">Sistema &nbsp;/&nbsp; Preferencias</p>
+          <div className="cfg-title"><h2>Configuración de Gastronomía</h2>
+            <HelpTip label="Ayuda de configuración">Ajustá el programa a tu negocio. Los cambios no borran tu historial.</HelpTip>
+          </div>
+          <p className="cfg-sub">Administrá las preferencias del local, la impresión y los servicios de esta caja.</p>
+        </div>
+        {(["settings-general", "settings-printing", "settings-print-texts"].includes(activeSection) || hasUnsavedSettings) && <div className="cfg-savebox">
+          <span className="cfg-state" data-dirty={hasUnsavedSettings} role="status">{hasUnsavedSettings ? <Circle weight="fill" size={8} aria-hidden="true"/> : <CheckCircle size={15} aria-hidden="true"/>}{hasUnsavedSettings ? "Cambios sin guardar" : "Sin cambios pendientes"}</span>
+          <button type="button" className="cfg-save" disabled={!hasUnsavedSettings || mutation.isPending} onClick={()=>{submittedSettings.current=settings;mutation.mutate({preferences: settings});}}>
+            <FloppyDisk size={16} aria-hidden="true"/>{mutation.isPending ? "Guardando…" : "Guardar configuración"}
+          </button>
+        </div>}
+      </header>
+      {message && (message !== "Configuración guardada." || !hasUnsavedSettings) && (
+        <p role="status" aria-live="polite" title={message} className="cfg-message">
+          {message}
+        </p>
+      )}
+      <div className="cfg-workspace">
+        <aside className="cfg-menu">
+        <p className="cfg-menu-title">Secciones</p>
+        <nav role="tablist" aria-label="Secciones de configuración" className="cfg-tabs"
           onKeyDown={(event) => {
             const index = SETTINGS_SECTIONS.findIndex(([id]) => id === activeSection);
             let next = index;
@@ -164,44 +192,30 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
             document.getElementById(`tab-${id}`)?.focus();
           }}
         >
-          {SETTINGS_SECTIONS.map(([id, label]) => (
-            <button
-              key={id}
-              id={`tab-${id}`}
-              type="button"
-              role="tab"
-              aria-selected={activeSection === id}
-              aria-controls={`panel-${id}`}
-              tabIndex={activeSection === id ? 0 : -1}
-              onClick={() => selectSection(id)}
-              className={cn("focus-ring min-h-10 rounded-lg px-3 py-2 text-xs font-bold", activeSection === id ? "bg-brand-50 text-brand-800" : "text-slate-600 hover:bg-slate-50")}
-            >
-              {label}
-            </button>
+          {SECTION_GROUPS.map((group) => (
+            <div role="presentation" className="cfg-menu-group" key={group}>
+              <p aria-hidden="true" className="cfg-group-title">{group}</p>
+              {SETTINGS_SECTIONS.filter(([, , , sectionGroup]) => sectionGroup === group).map(
+                ([id, label, Icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    id={`tab-${id}`}
+                    aria-controls={`panel-${id}`}
+                    aria-selected={activeSection === id}
+                    tabIndex={activeSection === id ? 0 : -1}
+                    onClick={() => selectSection(id)}
+                  >
+                    <Icon size={16} aria-hidden="true" />{label}
+                  </button>
+                ),
+              )}
+            </div>
           ))}
         </nav>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-          {message ? (
-            <p
-              role="status"
-              aria-live="polite"
-              className="w-full max-w-[520px] break-words rounded-lg bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 sm:w-auto"
-              title={message}
-            >
-              {message}
-            </p>
-          ) : null}
-          <Button
-            onClick={() => {
-              submittedSettings.current = settings;
-              mutation.mutate({ ...settings });
-            }}
-            disabled={mutation.isPending}
-          >
-            {mutation.isPending ? "Guardando…" : "Guardar configuración"}
-          </Button>
-        </div>
-      </div>
+        </aside>
+        <div className="cfg-body">
       <div
         id="panel-settings-tutorial"
         role="tabpanel"
@@ -212,15 +226,11 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
           <TutorialSettingsPanel />
         ) : null}
       </div>
-      <div id="panel-settings-general" role="tabpanel" aria-labelledby="tab-settings-general" hidden={activeSection !== "settings-general"} className="space-y-4">
-      <section id="settings-general" className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-        <Card className="p-4">
-          <SectionTitle
-            icon={GearSix}
-            title="Datos generales"
-            detail="Preferencias del negocio"
-          />
-          <div className="mt-4 grid gap-4">
+      <div id="panel-settings-general" role="tabpanel" aria-labelledby="tab-settings-general" hidden={activeSection !== "settings-general"} className="cfg-general">
+      <section id="settings-general" className="cfg-overview">
+        <Card className="cfg-tile cfg-business">
+          <div className="cfg-tile-head cfg-business-head"><div><p className="cfg-kicker">Identidad y venta</p><h3>Datos generales</h3></div><span className="cfg-tile-icon"><Storefront size={21} aria-hidden="true"/></span></div>
+          <div className="cfg-fields">
             <Field label="Nombre visible">
               <Input
                 value={settings.businessName}
@@ -240,10 +250,25 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
                 value={settings.maxConcurrentCashSessions}
                 disabled
               />
-              <p className="text-xs leading-5 text-slate-600">
+              <p className="cfg-field-hint">
                 La operación actual admite una caja abierta a la vez.
               </p>
             </Field>
+            <div className="cfg-halves"><p className="cfg-mini-title">Pizzas mitad y mitad</p>
+            <label className="cfg-halves-toggle">
+              <input
+                type="checkbox"
+                checked={settings.halfAndHalfEnabled ?? true}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    halfAndHalfEnabled: event.target.checked,
+                  }))
+                }
+                className="h-4 w-4 accent-brand-600"
+              />
+              Habilitar mitad y mitad
+            </label>
             <Field label="Precio mitad y mitad">
               <Select
                 value={settings.halfAndHalfPricingMode}
@@ -260,51 +285,25 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
                 <option value="MOST_EXPENSIVE">Variedad más cara</option>
               </Select>
             </Field>
-            <label className="flex items-center gap-3 rounded-lg border border-slate-100 p-3 text-xs font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={settings.halfAndHalfEnabled ?? true}
-                onChange={(event) =>
-                  setSettings((current) => ({
-                    ...current,
-                    halfAndHalfEnabled: event.target.checked,
-                  }))
-                }
-                className="h-4 w-4 accent-brand-600"
-              />
-              Habilitar mitad y mitad
-            </label>
+            </div>
           </div>
         </Card>
-        <Card className="p-4">
-          <SectionTitle
-            icon={SlidersHorizontal}
-            title="Módulos visibles"
-            detail="Ocultar no destruye datos"
-          />
-          <div className="mt-4 divide-y divide-slate-100">
-            {(
-              [
-                ["diningRoom", "Salón y mesas"],
-                ["takeaway", "Para retirar"],
-                ["delivery", "Envíos"],
-                ["modifiers", "Modificadores y extras"],
-                ["discounts", "Descuentos"],
-                ["advancedStatuses", "Estados avanzados"],
-              ] as const
-            ).map(([key, label]) => (
+        <Card className="cfg-tile cfg-modules">
+          <div className="cfg-tile-head"><div><p className="cfg-kicker">Disponibilidad</p><h3>Módulos visibles</h3></div><span className="cfg-count">{MODULE_OPTIONS.filter(([key]) => settings.modules[key]).length} de {MODULE_OPTIONS.length} visibles</span></div>
+          <div className="cfg-module-list">
+            {MODULE_OPTIONS.map(([key, label]) => (
               <label
                 key={key}
-                className="flex cursor-pointer items-center justify-between py-3"
+                className="cfg-module-row"
               >
                 <div>
-                  <p className="text-xs font-semibold text-slate-700">
+                  <p className="cfg-module-name">
                     {label}
                   </p>
-                  <p className="text-xs text-slate-600">
+                  <p className="cfg-module-status" data-on={settings.modules[key]}>
                     {settings.modules[key]
-                      ? "Visible y operativo"
-                      : "Oculto; datos preservados"}
+                      ? "Visible"
+                      : "Oculto"}
                   </p>
                 </div>
                 <button
@@ -322,11 +321,12 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
               </label>
             ))}
           </div>
+          <p className="cfg-note">Ocultar un módulo no elimina sus datos.</p>
         </Card>
       </section>
-      <Card className="p-4">
-        <h3 className="text-sm font-bold">Opciones operativas</h3>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <Card className="cfg-tile cfg-ops">
+        <div className="cfg-tile-head"><div><p className="cfg-kicker">Operación diaria</p><h3>Opciones operativas</h3></div><SlidersHorizontal size={20} aria-hidden="true"/></div>
+        <div className="cfg-ops-grid">
           {(
             [
               ["stockEnabled", "Control de stock"],
@@ -354,7 +354,8 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
             </label>
           ))}
         </div>
-        <label className="mt-3 flex items-start gap-3 rounded-lg border border-slate-100 p-3 text-xs font-semibold text-slate-700">
+        <div className="cfg-delivery"><p className="cfg-mini-title">Cobro y liquidación del envío</p>
+        <label className="cfg-delivery-check">
           <input
             type="checkbox"
             checked={settings.deliveryFeeBelongsToDriver ?? true}
@@ -467,6 +468,7 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
             </div>
           </div>
         ) : null}
+        </div>
       </Card>
       </div>
       <div id="panel-settings-printing" role="tabpanel" aria-labelledby="tab-settings-printing" hidden={activeSection !== "settings-printing"}>
@@ -528,6 +530,7 @@ export function SettingsPage({ data }: { data: BootstrapDto }) {
         </div> : null}
       </Card> : null}
       </div>
+      </div></div>
     </div>
   );
 }

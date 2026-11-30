@@ -30,10 +30,11 @@ import {
   Card,
   Field,
   Input,
-  Modal,
   Select,
 } from "@gastronomy/ui";
 import { useApiMutation } from "../api";
+import { OperationDialog, OperationFooter, OperationMetric, OperationNote, OperationSection } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 import {
   DEFAULT_RECT_TABLE_HEIGHT_PX,
   DEFAULT_RECT_TABLE_WIDTH_PX,
@@ -228,14 +229,14 @@ function ResizeHandles({
 export function TableFloorPlan({
   data,
   tables,
-  onlyOccupied = false,
+  availability = "ALL",
   canManageTables,
   onActivateTable,
   onRequestDeleteTable,
 }: {
   data: BootstrapDto;
   tables: RestaurantTableDto[];
-  onlyOccupied?: boolean;
+  availability?: import("./salon-toolbar").TableAvailability;
   canManageTables: boolean;
   onActivateTable(table: RestaurantTableDto): void;
   onRequestDeleteTable(table: RestaurantTableDto): void;
@@ -279,6 +280,7 @@ export function TableFloorPlan({
   const [deletingShape, setDeletingShape] = useState<FloorPlanShapeDto | null>(
     null,
   );
+  const deleteFloorShapeStartedRef = useRef(false);
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [newTableNumber, setNewTableNumber] = useState("");
   const [arrangement, setArrangement] = useState<TableArrangement | null>(null);
@@ -684,9 +686,10 @@ export function TableFloorPlan({
     [tables, activeSectorId],
   );
   // Filtering the rendered tables keeps geometry, fit and editing data intact.
+  const filtering = availability !== "ALL" && !editing;
   const visibleSectorTables =
-    onlyOccupied && !editing
-      ? sectorTables.filter((table) => table.currentOrderId)
+    filtering
+      ? sectorTables.filter((table) => Boolean(table.currentOrderId) === (availability === "OCCUPIED"))
       : sectorTables;
   const sectorShapes = data.floorPlanShapes.filter(
     (shape) => shape.sectorId === activeSectorId,
@@ -895,11 +898,15 @@ export function TableFloorPlan({
       window.gastronomy.deleteFloorPlanShape(input),
     {
       onSuccess: () => {
+        deleteFloorShapeStartedRef.current = false;
         setSelectedShapeId(null);
         setDeletingShape(null);
         setMessage("Figura eliminada.");
       },
-      onError: (value) => setMessage(humanError(value)),
+      onError: (value) => {
+        deleteFloorShapeStartedRef.current = false;
+        setMessage(humanError(value));
+      },
     },
   );
 
@@ -1546,7 +1553,7 @@ export function TableFloorPlan({
         </div>
         <p className="mt-2 text-xs text-slate-600">
           {editing
-            ? onlyOccupied
+            ? availability !== "ALL"
               ? "Al editar se muestran todas las mesas. Arrastrá las mesas y figuras para ubicarlas."
               : "Arrastrá las mesas y figuras para ubicarlas. También podés dibujar áreas y líneas."
             : "Elegí un sector y tocá una mesa para abrirla o continuar su pedido."}
@@ -1703,7 +1710,7 @@ export function TableFloorPlan({
                 </svg>
               ) : null}
               {!visibleSectorTables.length &&
-              (!sectorShapes.length || (onlyOccupied && !editing)) ? (
+              (!sectorShapes.length || filtering) ? (
                 <div className="pointer-events-none absolute left-10 top-16 z-20 flex items-center gap-4 rounded-2xl border border-dashed border-slate-300 bg-white/90 p-6 shadow-sm backdrop-blur">
                   <MapTrifold
                     className="shrink-0 text-slate-400"
@@ -1712,11 +1719,11 @@ export function TableFloorPlan({
                   />
                   <div>
                     <p className="text-sm font-bold text-slate-700">
-                      {onlyOccupied && !editing
-                        ? "No hay mesas ocupadas en este sector."
+                      {filtering
+                        ? (availability === "OCCUPIED" ? "No hay mesas ocupadas en este sector." : "No hay mesas libres en este sector.")
                         : "Este sector todavía no tiene elementos"}
                     </p>
-                    {canManageTables && !(onlyOccupied && !editing) ? (
+                    {canManageTables && !filtering ? (
                       <p className="mt-0.5 text-xs text-slate-600">
                         Activá “Editar plano” para agregar mesas y figuras.
                       </p>
@@ -2570,198 +2577,121 @@ export function TableFloorPlan({
         ) : null}
       </div>
 
-      <Modal
+      <OperationDialog
         open={Boolean(arrangement)}
-        onClose={() => {
-          if (!arrangeTables.isPending) setArrangement(null);
-        }}
+        onClose={() => { if (!arrangeTables.isPending) setArrangement(null); }}
         closeDisabled={arrangeTables.isPending}
         title={`Ordenar mesas de ${arrangement?.sectorName ?? "sector"}`}
         description="Se reemplazarán la posición y el tamaño de las mesas de este sector por una distribución compacta, ordenada por número."
+        area="Salón"
+        crumb="Plano / Ordenar mesas"
+        headingBadge="Organización"
       >
-        <p className="text-sm text-slate-600">
-          Se ordenarán {arrangement?.tables.length ?? 0} mesas. Sus números,
-          nombres y formas se conservan. Las figuras no se mueven ni se ocupan
-          sus espacios. Los pedidos, cobros y stock no se modifican.
-        </p>
-        <p className="mt-3 text-xs font-semibold text-amber-800">
-          Esta acción reemplaza tu disposición actual. Cancelar la conserva.
-        </p>
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={arrangeTables.isPending}
-            onClick={() => setArrangement(null)}
-          >
-            Cancelar
-          </Button>
-          <Button
-            type="button"
-            disabled={arrangeTables.isPending || !arrangement}
-            onClick={() => {
-              if (arrangement) arrangeTables.mutate(arrangement);
-            }}
-          >
-            {arrangeTables.isPending
-              ? "Ordenando mesas…"
-              : "Ordenar y compactar"}
-          </Button>
-        </div>
-      </Modal>
+        <OperationReview id="plano-ordenar-mesas" facts={[{ label: "Sector", value: arrangement?.sectorName ?? "—" }, { label: "Mesas", value: String(arrangement?.tables.length ?? 0) }]}>
+          <p>Se ordenarán {arrangement?.tables.length ?? 0} mesas. Sus números, nombres y formas se conservan. Las figuras no se mueven ni se ocupan sus espacios. Los pedidos, cobros y stock no se modifican.</p>
+          <OperationNote tone="warning">Esta acción reemplaza tu disposición actual. Cancelar la conserva.</OperationNote>
+        </OperationReview>
+        <OperationFooter>
+          <Button type="button" variant="secondary" disabled={arrangeTables.isPending} onClick={() => setArrangement(null)}>Cancelar</Button>
+          <Button type="button" disabled={arrangeTables.isPending || !arrangement} onClick={() => { if (arrangement) arrangeTables.mutate(arrangement); }}>{arrangeTables.isPending ? "Ordenando mesas…" : "Ordenar y compactar"}</Button>
+        </OperationFooter>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={Boolean(sectorDialog)}
         onClose={() => setSectorDialog(null)}
-        title={
-          sectorDialog?.mode === "RENAME" ? "Renombrar sector" : "Crear sector"
-        }
+        title={sectorDialog?.mode === "RENAME" ? "Renombrar sector" : "Crear sector"}
+        area="Salón"
+        crumb={`Plano / ${sectorDialog?.mode === "RENAME" ? "Renombrar sector" : "Crear sector"}`}
+        headingBadge={sectorDialog?.mode === "RENAME" ? "Edición" : "Nuevo"}
       >
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (sectorDialog?.mode === "RENAME")
-              renameSector.mutate({
-                sectorId: sectorDialog.sector.id,
-                name: sectorName,
-              });
-            else createSector.mutate({ name: sectorName });
-          }}
-        >
-          <Field label="Nombre del sector">
-            <Input
-              autoFocus
-              value={sectorName}
-              onChange={(event) => setSectorName(event.target.value)}
-              placeholder="Ej. Terraza"
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setSectorDialog(null)}
-            >
-              Cancelar
-            </Button>
-            <Button
-              type="submit"
-              disabled={
-                sectorName.trim().length < 2 ||
-                createSector.isPending ||
-                renameSector.isPending
-              }
-            >
-              Guardar
-            </Button>
-          </div>
+        <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); if (sectorDialog?.mode === "RENAME") renameSector.mutate({ sectorId: sectorDialog.sector.id, name: sectorName }); else createSector.mutate({ name: sectorName }); }}>
+          <OperationReview id={sectorDialog?.mode === "RENAME" ? "plano-renombrar-sector" : "plano-crear-sector"} facts={sectorDialog?.mode === "RENAME" ? [{ label: "Sector actual", value: sectorDialog.sector.name }] : undefined}>
+            <Field label="Nombre del sector"><Input autoFocus value={sectorName} onChange={(event) => setSectorName(event.target.value)} placeholder="Ej. Terraza" /></Field>
+          </OperationReview>
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={() => setSectorDialog(null)}>Cancelar</Button>
+            <Button type="submit" disabled={sectorName.trim().length < 2 || createSector.isPending || renameSector.isPending}>{createSector.isPending || renameSector.isPending ? "Guardando…" : "Guardar"}</Button>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={addTableOpen}
         onClose={() => setAddTableOpen(false)}
         title={`Agregar mesa a ${activeSector?.name ?? "sector"}`}
+        area="Salón"
+        crumb="Plano / Agregar mesa"
+        headingBadge="Nuevo"
       >
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const number = Number(newTableNumber);
-            if (Number.isInteger(number) && number > 0 && activeSectorId)
-              createTable.mutate({ number, sectorId: activeSectorId });
-          }}
-        >
-          {createTable.isError && message ? (
-            <p role="alert" className="text-sm text-rose-700">
-              {message}
-            </p>
-          ) : null}
-          <Field label="Número de mesa">
-            <Input
-              autoFocus
-              type="number"
-              min={1}
-              max={9999}
-              value={newTableNumber}
-              onChange={(event) => setNewTableNumber(event.target.value)}
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setAddTableOpen(false)}
-            >
-              Cancelar
-            </Button>
-            <Button
-              type="submit"
-              disabled={!newTableNumber || createTable.isPending}
-            >
-              Agregar mesa
-            </Button>
-          </div>
+        <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); const number = Number(newTableNumber); if (Number.isInteger(number) && number > 0 && activeSectorId) createTable.mutate({ number, sectorId: activeSectorId }); }}>
+          <OperationReview id="plano-agregar-mesa" facts={[{ label: "Sector destino", value: activeSector?.name ?? "—" }]}>
+            {createTable.isError && message ? <p role="alert" className="text-sm text-rose-700">{message}</p> : null}
+            <Field label="Número de mesa"><Input autoFocus type="number" min={1} max={9999} value={newTableNumber} onChange={(event) => setNewTableNumber(event.target.value)} /></Field>
+          </OperationReview>
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={() => setAddTableOpen(false)}>Cancelar</Button>
+            <Button type="submit" disabled={!newTableNumber || createTable.isPending}>{createTable.isPending ? "Agregando…" : "Agregar mesa"}</Button>
+          </OperationFooter>
         </form>
-      </Modal>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={Boolean(deletingSector)}
         onClose={() => setDeletingSector(null)}
         title={`Eliminar sector ${deletingSector?.name ?? ""}`}
         description="Las mesas no se eliminan: pasarán automáticamente al primer sector disponible."
+        area="Salón"
+        crumb="Plano / Eliminar sector"
+        headingBadge="Acción irreversible"
       >
-        <div className="flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setDeletingSector(null)}
-          >
-            Cancelar
-          </Button>
-          <Button
-            type="button"
-            onClick={() =>
-              deletingSector &&
-              deleteSector.mutate({ sectorId: deletingSector.id })
-            }
-            disabled={deleteSector.isPending}
-          >
-            Eliminar sector
-          </Button>
-        </div>
-      </Modal>
+        <OperationReview id="plano-eliminar-sector" facts={[{ label: "Sector", value: deletingSector?.name ?? "—" }, { label: "Destino de mesas", value: sectors.find((sector) => sector.id !== deletingSector?.id)?.name ?? "Sin destino disponible" }]}>
+          <p>Las mesas se conservarán y pasarán al primer sector disponible. El historial no se elimina.</p>
+        </OperationReview>
+        <OperationFooter>
+          <Button type="button" variant="secondary" onClick={() => setDeletingSector(null)}>Cancelar</Button>
+          <Button type="button" onClick={() => deletingSector && deleteSector.mutate({ sectorId: deletingSector.id })} disabled={deleteSector.isPending}>{deleteSector.isPending ? "Eliminando…" : "Eliminar sector"}</Button>
+        </OperationFooter>
+      </OperationDialog>
 
-      <Modal
+      <OperationDialog
         open={Boolean(deletingShape)}
         onClose={() => {
           if (!deleteFloorShape.isPending) setDeletingShape(null);
         }}
+        closeDisabled={deleteFloorShape.isPending}
         title="Eliminar figura"
-        description="La figura se quitará únicamente de este sector. Las mesas y sus pedidos no se modificarán."
+        description="Esta acción elimina la figura del plano. No modifica mesas ni pedidos."
+        area="Salón"
+        crumb="Plano / Eliminar figura"
+        headingBadge="Acción irreversible"
       >
-        <div className="flex justify-end gap-2">
+        <OperationSection title="Qué se elimina" aside="Revisá el alcance antes de confirmar">
+          <div className="op-grid op-grid-2">
+            <OperationMetric label="Figura" value={deletingShape?.label || (deletingShape ? floorShapeLabels[deletingShape.kind] : "—")} />
+            <OperationMetric label="Tipo" value={deletingShape ? floorShapeLabels[deletingShape.kind] : "—"} />
+            <OperationMetric label="Sector" value={sectors.find((sector) => sector.id === deletingShape?.sectorId)?.name ?? "—"} />
+            <OperationMetric label="Alcance" value="Solo esta figura" tone="warning" />
+          </div>
+          <p>Se quitará esta figura únicamente del plano del sector indicado. Las mesas, sus posiciones y sus pedidos se conservan.</p>
+          <OperationNote tone="warning">No se puede deshacer desde este diálogo. Cancelar o presionar Escape conserva la figura.</OperationNote>
+        </OperationSection>
+        <OperationFooter>
+          <Button type="button" variant="secondary" onClick={() => setDeletingShape(null)} disabled={deleteFloorShape.isPending}>Cancelar</Button>
           <Button
             type="button"
-            variant="secondary"
-            onClick={() => setDeletingShape(null)}
-            disabled={deleteFloorShape.isPending}
-          >
-            Cancelar
-          </Button>
-          <Button
-            type="button"
-            onClick={() =>
-              deletingShape &&
-              deleteFloorShape.mutate({ shapeId: deletingShape.id })
-            }
+            variant="danger"
+            onClick={() => {
+              if (!deletingShape || deleteFloorShapeStartedRef.current) return;
+              deleteFloorShapeStartedRef.current = true;
+              deleteFloorShape.mutate({ shapeId: deletingShape.id });
+            }}
             disabled={deleteFloorShape.isPending}
           >
             {deleteFloorShape.isPending ? "Eliminando…" : "Eliminar figura"}
           </Button>
-        </div>
-      </Modal>
+        </OperationFooter>
+      </OperationDialog>
     </div>
   );
 }

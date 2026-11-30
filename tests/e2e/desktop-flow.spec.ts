@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { resolveDiscardConfirmation } from "./discard-confirmation";
 import {
   installInteractionDiagnostics,
   attachInteractionDiagnostics,
@@ -26,14 +27,14 @@ test.beforeEach(async () => {
   page = await app.firstWindow();
   await installInteractionDiagnostics(page);
   await expect(page.getByText("Delta Nube", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("button", { name: /Abrir caja/ }).click();
   await page.getByLabel("Cambio / fondo inicial").fill("50000");
   await page
     .getByRole("dialog", { name: "Abrir caja" })
     .getByRole("button", { name: "Abrir caja", exact: true })
     .click();
-  await expect(page.getByText("Caja #1")).toBeVisible();
+  await expect(page.getByText("Caja #1 abierta", { exact: true })).toBeVisible();
 });
 
 test.afterEach(async ({}, info) => {
@@ -226,12 +227,10 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
     name: "Nuevo Envío",
   });
   await expect(customerCreationDeliveryDialog).toBeVisible();
-  const cancelConfirmation = page.waitForEvent("dialog");
-  const cancelDelivery = customerCreationDeliveryDialog
+  await customerCreationDeliveryDialog
     .getByRole("button", { name: "Cancelar", exact: true })
     .click();
-  await (await cancelConfirmation).accept();
-  await cancelDelivery;
+  await resolveDiscardConfirmation(page, "discard");
   await expect(customerCreationDeliveryDialog).toBeHidden();
 
   await page.getByRole("link", { name: "Clientes" }).click();
@@ -253,6 +252,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
     .click();
   await editCustomerDialog
     .getByLabel("Etiqueta", { exact: true })
+    .nth(1)
     .fill("Trabajo");
   await editCustomerDialog
     .getByLabel("Dirección", { exact: true })
@@ -265,7 +265,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
   await editCustomerDialog
     .getByRole("button", { name: "Guardar cambios" })
     .click();
-  await expect(page.getByText("Trabajo:", { exact: false })).toBeVisible();
+  await expect(editCustomerDialog).toBeHidden();
 
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
@@ -293,6 +293,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
     hasText: "Mitre 900",
   });
   await expect(mitreAddress).toHaveCount(1);
+  await expect(mitreAddress).toContainText("Trabajo");
   await addressSelector.selectOption(
     (await mitreAddress.getAttribute("value")) ?? "",
   );
@@ -329,11 +330,24 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
 
   await page.getByRole("link", { name: "Clientes" }).click();
   await page.getByPlaceholder("Nombre, teléfono o dirección").fill("Mitre 900");
-  await expect(page.getByText("Envío: $ 4.600", { exact: true })).toBeVisible();
+  const savedOrder = (await page.evaluate(async () =>
+    (await window.gastronomy.bootstrap()).orders,
+  )).find((order) => order.deliveryAddressSnapshot === "Mitre 900");
+  expect(savedOrder?.deliveryFeeMinor).toBe(460_000);
+  const customerProfile = await page.evaluate(async (customerId) =>
+    window.gastronomy.getCustomerProfile({ customerId, page: 1, pageSize: 20 }),
+  savedOrder!.customerId);
+  expect(customerProfile.customer.addresses).toContainEqual(
+    expect.objectContaining({
+      label: "Trabajo",
+      address: "Mitre 900",
+      deliveryFeeMinor: 460_000,
+    }),
+  );
 
   await page.getByRole("link", { name: "Usuarios" }).click();
   await expect(
-    page.getByRole("cell", { name: "Repartidor E2E", exact: true }),
+    page.getByRole("rowheader", { name: "Repartidor E2E", exact: true }),
   ).toHaveCount(1);
   await page.getByRole("link", { name: "Auditoría" }).click();
   await expect(
@@ -349,18 +363,22 @@ test("asigna un mesero al abrir una mesa", async () => {
   await page.getByRole("link", { name: "Usuarios" }).click();
   await page.getByRole("button", { name: "Nuevo usuario" }).click();
   await page.getByLabel("Nombre completo").fill("Mesero E2E");
-  await page.getByLabel("Rol").selectOption("WAITER");
+  await page
+    .getByRole("dialog", { name: "Nuevo usuario" })
+    .getByLabel("Rol")
+    .selectOption("WAITER");
   await page.getByLabel("PIN del usuario").fill("2468");
   await page.getByLabel("PIN de autorización").fill("748259");
   await page.getByRole("button", { name: "Crear usuario" }).click();
   await expect(
-    page.getByRole("cell", { name: "Mesero E2E", exact: true }),
+    page.getByRole("rowheader", { name: "Mesero E2E", exact: true }),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "Salón" }).click();
   await page.getByRole("button", { name: "Abrir mesa 1", exact: true }).click();
   await expect(
-    page.getByLabel("Mesero responsable").locator("option:checked"),
+    page.getByRole("dialog", { name: "Abrir mesa 1", exact: true })
+      .getByRole("combobox", { name: "Mozo responsable", exact: true }).locator("option:checked"),
   ).toContainText("Mesero E2E");
   await page
     .getByRole("dialog", { name: "Abrir mesa 1" })
@@ -420,15 +438,15 @@ test("edita precios de producto con autorización e historial", async () => {
   await expect(
     dialog.getByLabel("Controlar stock de este producto"),
   ).toBeChecked();
-  await expect(dialog.getByLabel("Stock actual")).toBeVisible();
-  await dialog.getByLabel("Stock actual").fill("40");
-  await expect(dialog.getByLabel("Stock actual")).toHaveValue("40");
-  await dialog.getByLabel("Objetivo").fill("60");
-  await expect(dialog.getByLabel("Objetivo")).toHaveValue("60");
-  await dialog.getByLabel("Mínimo").fill("20");
-  await expect(dialog.getByLabel("Mínimo")).toHaveValue("20");
-  await dialog.getByLabel("Crítico").fill("10");
-  await expect(dialog.getByLabel("Crítico")).toHaveValue("10");
+  await expect(dialog.getByRole("textbox", { name: "Stock actual", exact: true })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Stock actual", exact: true }).fill("40");
+  await expect(dialog.getByRole("textbox", { name: "Stock actual", exact: true })).toHaveValue("40");
+  await dialog.getByRole("textbox", { name: "Objetivo", exact: true }).fill("60");
+  await expect(dialog.getByRole("textbox", { name: "Objetivo", exact: true })).toHaveValue("60");
+  await dialog.getByRole("textbox", { name: "Mínimo", exact: true }).fill("20");
+  await expect(dialog.getByRole("textbox", { name: "Mínimo", exact: true })).toHaveValue("20");
+  await dialog.getByRole("textbox", { name: "Crítico", exact: true }).fill("10");
+  await expect(dialog.getByRole("textbox", { name: "Crítico", exact: true })).toHaveValue("10");
   await dialog.getByRole("tab", { name: "General", exact: true }).click();
   await dialog.getByLabel("Nombre").fill("Muzzarella E2E");
   await dialog.getByRole("tab", { name: "Precios", exact: true }).click();
@@ -465,10 +483,10 @@ test("edita precios de producto con autorización e historial", async () => {
   await reopenedDialog
     .getByRole("tab", { name: "Inventario", exact: true })
     .click();
-  await expect(reopenedDialog.getByLabel("Stock actual")).toHaveValue("40");
-  await expect(reopenedDialog.getByLabel("Objetivo")).toHaveValue("60");
-  await expect(reopenedDialog.getByLabel("Mínimo")).toHaveValue("20");
-  await expect(reopenedDialog.getByLabel("Crítico")).toHaveValue("10");
+  await expect(reopenedDialog.getByRole("textbox", { name: "Stock actual", exact: true })).toHaveValue("40");
+  await expect(reopenedDialog.getByRole("textbox", { name: "Objetivo", exact: true })).toHaveValue("60");
+  await expect(reopenedDialog.getByRole("textbox", { name: "Mínimo", exact: true })).toHaveValue("20");
+  await expect(reopenedDialog.getByRole("textbox", { name: "Crítico", exact: true })).toHaveValue("10");
   await reopenedDialog
     .getByRole("tab", { name: "General", exact: true })
     .click();
@@ -595,7 +613,7 @@ test("carga una mesa y agrega productos desde el editor con teclado", async () =
   ).toHaveCount(0);
   await page.getByRole("link", { name: "Resumen" }).click();
   await expect(
-    page.getByText("Mesas por cobrar", { exact: true }),
+    page.getByRole("heading", { name: "Mesas con saldo", exact: true }),
   ).toBeVisible();
 });
 test("protege modales anidados y completa atajos y recuperación por teclado", async () => {
@@ -747,7 +765,7 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
   await expect(
     page.getByRole("status", { name: "Configuración guardada." }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("link", { name: "Configuración" }).click();
   await page.getByRole("tab", { name: "Impresión", exact: true }).click();
   const persistedKitchen = page.getByRole("region", {

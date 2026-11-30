@@ -12,9 +12,11 @@ import type {
   CashSessionReportPrintSections,
 } from "@gastronomy/contracts";
 import { Printer, Eye, Funnel, X, Check, Receipt } from "@phosphor-icons/react";
-import { Badge, Button, Card, Field, Input, Modal, Select } from "@gastronomy/ui";
+import { Badge, Button, Card, Field, Input, Select } from "@gastronomy/ui";
 import { formatMoney, statusLabels, typeLabels } from "../lib";
 import { useApiMutation, useBootstrap } from "../api";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
+import { OperationReview } from "./operation-review";
 
 export function CashSessionHistory({
   onReport,
@@ -278,16 +280,26 @@ export function CashSessionReportModal({
   const options = (key: keyof FilterState) =>
     key === "productId" ? productOptions : nonProductOptions[key];
   return (
-    <Modal
+    <OperationDialog
+      area="Caja"
+      crumb="Informe de caja"
       open={open}
       onClose={onClose}
-      width="max-w-6xl"
       title="Informe de caja"
+      width={1080}
+      headingBadge="Consulta"
       description="Ventas y movimientos asociados al turno"
       closeDisabled={print.isPending}
     >
-      <div className="flex max-h-[75vh] min-h-0 flex-col">
-        <div className="grid min-h-0 flex-1 auto-rows-max gap-4 overflow-y-auto">
+      <OperationReview
+        id="caja-informe"
+        facts={data ? [
+          { label: "Turno", value: `Caja #${data.session.number}` },
+          { label: "Estado", value: data.session.status === "OPEN" ? "Abierta" : "Cerrada" },
+          { label: "Efectivo esperado", value: data.session.expectedAmountMinor == null ? "—" : formatMoney(data.session.expectedAmountMinor) },
+        ] : undefined}
+      >
+        <div className="max-h-[75vh] min-h-0 overflow-y-auto">
           {data?.detailAvailable ? (
             <div className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-4">
               {(
@@ -604,15 +616,15 @@ export function CashSessionReportModal({
                 </>
               ) : (
                 <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  Este turno supera la retención de 2 meses: se muestra
-                  únicamente el resumen.
+                  Este cierre conserva los totales, pero no el detalle de pedidos ni de movimientos.
                 </p>
               )}
             </>
           ) : null}
         </div>
-        {data && !report.isLoading && !report.isError ? (
-          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
+      </OperationReview>
+      {data && !report.isLoading && !report.isError ? (
+          <OperationFooter>
             <Button
               disabled={print.isPending}
               onClick={() => print.mutate({ ...mandatoryOnlyPrintSections })}
@@ -627,14 +639,14 @@ export function CashSessionReportModal({
             >
               <Receipt /> Personalizar ticket
             </Button>
-          </div>
+          </OperationFooter>
         ) : null}
-        {printMessage ? (
+      {printMessage ? (
           <p role="status" className="pt-2 text-right text-xs text-slate-600">
             {printMessage}
           </p>
         ) : null}
-        {printModalOpen && data ? (
+      {printModalOpen && data ? (
           <PrintCashSessionReportModal
             open={printModalOpen}
             onClose={() => {
@@ -645,9 +657,8 @@ export function CashSessionReportModal({
             isPrinting={print.isPending}
             onPrint={(sections) => print.mutate(sections)}
           />
-        ) : null}
-      </div>
-    </Modal>
+      ) : null}
+    </OperationDialog>
   );
 }
 
@@ -840,14 +851,24 @@ export function PrintCashSessionReportModal({
     Object.values(appliedFilters).filter(Boolean).length;
 
   return (
-    <Modal
+    <OperationDialog
+      area="Caja"
+      crumb="Secciones y vista previa del ticket"
       open={open}
       onClose={onClose}
-      width="max-w-4xl"
       title="Imprimir informe de caja"
+      width={1024}
+      headingBadge="Vista previa"
       description="Seleccioná qué secciones incluir y revisá la vista previa del ticket antes de imprimir"
       closeDisabled={isPrinting}
     >
+      <OperationReview
+        id="caja-imprimir-informe"
+        facts={[
+          { label: "Secciones obligatorias", value: "4 incluidas" },
+          { label: "Vista", value: appliedFilterCount ? `${appliedFilterCount} filtros` : "Sin filtros" },
+        ]}
+      >
       <div className="grid gap-6 lg:grid-cols-12 max-h-[75vh] overflow-y-auto pr-1">
         {/* Columna Izquierda: Configuración de secciones */}
         <div className="space-y-4 lg:col-span-6">
@@ -1437,14 +1458,15 @@ export function PrintCashSessionReportModal({
         </div>
       </div>
 
-      <div className="mt-6 flex justify-end gap-3 border-t border-slate-200 pt-4">
+      </OperationReview>
+      <OperationFooter>
         <Button variant="secondary" onClick={onClose} disabled={isPrinting}>
           Cancelar
         </Button>
         <Button onClick={() => onPrint(sections)} disabled={isPrinting}>
           <Printer /> Imprimir ticket
         </Button>
-      </div>
-    </Modal>
+      </OperationFooter>
+    </OperationDialog>
   );
 }

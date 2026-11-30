@@ -23,7 +23,7 @@ async function launchWithCash() {
     electronApp.getPath("userData"),
   );
   expect(resolve(actualUserData)).toBe(resolve(profile));
-  await page.getByRole("link", { name: "Caja" }).waitFor();
+  await page.getByRole("link", { name: "Caja", exact: true }).waitFor();
   const setup = await page.evaluate(async () => {
     const api = (window as any).gastronomy;
     const opened = await api.openCashSession({ openingAmountMinor: 100_000 });
@@ -36,7 +36,7 @@ async function launchWithCash() {
     return { id: opened.id, number: opened.number };
   });
   await page.reload();
-  await page.getByRole("link", { name: "Caja" }).click();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
   await mkdir(evidenceDir, { recursive: true });
   return setup as { id: string; number: number };
 }

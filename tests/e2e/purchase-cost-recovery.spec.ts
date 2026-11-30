@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { openPurchaseAction, selectPurchaseDetail } from "./purchase-detail-fixture";
 import {
   test,
   expect,
@@ -163,17 +164,15 @@ async function fixture(two = false) {
   await page.reload();
   await page.getByRole("link", { name: "Compras", exact: true }).click();
   await expect(
-    page.getByText("Proveedor costo original", { exact: true }),
+    page.getByRole("heading", { name: "Proveedor costo original", exact: true }),
   ).toBeVisible();
   return f;
 }
-async function openCost(name = "Proveedor costo original") {
-  const row = page.locator("div.divide-y > div", {
-    has: page.getByText(name, { exact: true }),
-  });
-  await row
-    .getByRole("button", { name: "Corregir costo", exact: true })
-    .click();
+async function selectPurchase(purchase: any) {
+  return selectPurchaseDetail(page, purchase);
+}
+async function openCost(purchase: any, keyboard = false) {
+  await openPurchaseAction(page, purchase, "Corregir costo", keyboard);
   const d = page.getByRole("dialog", {
     name: "Corregir costo de compra",
     exact: true,
@@ -194,7 +193,7 @@ async function fillCost(
 test("one corrected line projects effective total while originals stock cash and receipt stay immutable", async () => {
   const f = await fixture(true);
   const before = await ledger();
-  const d = await openCost();
+  const d = await openCost(f.purchase);
   await expect(
     d.getByText("Los costos ya registrados en ventas se mantienen.", {
       exact: true,
@@ -216,7 +215,7 @@ test("one corrected line projects effective total while originals stock cash and
   ])
     expect(after[t]).toEqual(before[t]);
   expect(after.purchase_item_cost_corrections).toHaveLength(1);
-  const p = (await page.evaluate(() => window.gastronomy.listPurchases()))[0]!;
+  const p = (await page.evaluate(() => window.gastronomy.listPurchases())).find((x: any) => x.id === f.purchase.id)!;
   expect(p.totalMinor).toBe(30000);
   expect(p.effectiveTotalMinor).toBe(35000);
   expect(p.items[0].unitCostMinor).toBe(10000);
@@ -253,7 +252,7 @@ test("manual cost and newer purchase take precedence even after old invoice cost
     });
   }, f);
   await page.reload();
-  const d = await openCost();
+  const d = await openCost(f.purchase);
   await expect(
     d.getByText("El producto tiene un costo manual; no se cambiará.", {
       exact: true,
@@ -363,16 +362,13 @@ test("old captures and profit stay fixed while later captures use effective purc
 });
 test("PIN error and metadata conflict preserve fields; Escape and reopening use current revision", async () => {
   const f = await fixture();
-  const trigger = page.getByRole("button", {
-    name: "Corregir costo",
-    exact: true,
-  });
-  let d = await openCost();
+  const trigger = (await selectPurchase(f.purchase)).getByRole("button", { name: "Corregir costo", exact: true });
+  let d = await openCost(f.purchase);
   await d.getByLabel("Costo unitario correcto", { exact: true }).fill("120");
   await page.keyboard.press("Escape");
   await expect(d).toHaveCount(0);
   await expect(trigger).toBeFocused();
-  d = await openCost();
+  d = await openCost(f.purchase);
   await fillCost(d, "130");
   await d.getByLabel("PIN autorizador", { exact: true }).fill("0000");
   await d.getByRole("button", { name: "Guardar costo", exact: true }).click();
@@ -399,20 +395,20 @@ test("PIN error and metadata conflict preserve fields; Escape and reopening use 
     d.getByLabel("Costo unitario correcto", { exact: true }),
   ).toHaveValue("130");
   await d.getByRole("button", { name: "Cancelar", exact: true }).click();
-  d = await openCost("Proveedor editado");
+  d = await openCost({ ...f.purchase, supplierName: "Proveedor editado" });
   await fillCost(d, "130");
   await d.getByRole("button", { name: "Guardar costo", exact: true }).click();
   await expect(d).toHaveCount(0);
   expect(
-    (await page.evaluate(() => window.gastronomy.listPurchases()))[0].revision,
+    (await page.evaluate(() => window.gastronomy.listPurchases())).find((x: any) => x.id === f.purchase.id)!.revision,
   ).toBe(2);
 });
 test("native zoom and pending IPC operation keep controls reachable and prevent duplicate close", async () => {
-  await fixture();
+  const f = await fixture();
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(2),
   );
-  const d = await openCost();
+  const d = await openCost(f.purchase, true);
   await fillCost(d, "120");
   await d
     .getByRole("button", { name: "Guardar costo", exact: true })
