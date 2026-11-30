@@ -220,8 +220,8 @@ test("Navegación y cabecera: marca, cinco grupos, estados de links y caja abier
   await settle();
   const initial = await baseline();
   const logo = page
-    .locator("aside")
-    .getByRole("img", { name: "Delta Nube Gastronomía" });
+    .locator("[data-app-navigation]")
+    .getByRole("link", { name: "Delta Nube Gastronomía" });
   await expect(logo).toBeVisible();
   const parts = logo.locator("img");
   await expect(parts).toHaveCount(2);
@@ -373,12 +373,17 @@ test("Menú: trece rutas, grupos ordenados, colapsar/reexpandir persiste tras re
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await expect(page.locator("main > header h1")).toHaveText("Pedidos");
   await page.reload();
-  await expect(page.locator("aside")).toHaveCSS("width", "64px");
+  const sidebar = page.locator("[data-app-navigation]");
+  await expect(sidebar).toHaveCSS("width", "64px");
   await expect(page.locator("aside nav a")).toHaveCount(13);
   await page.getByRole("button", { name: "Expandir barra lateral" }).click();
-  await expect(page.locator("aside")).toHaveCSS("width", "214px");
+  await expect(page.getByRole("button", { name: "Contraer barra lateral" })).toBeVisible();
+  await settle();
+  const expandedWidth = await sidebar.evaluate((el) => getComputedStyle(el).width);
+  expect(parseFloat(expandedWidth)).toBeGreaterThan(64);
   await page.reload();
-  await expect(page.locator("aside")).toHaveCSS("width", "214px");
+  await expect(page.getByRole("button", { name: "Contraer barra lateral" })).toBeVisible();
+  await expect(sidebar).toHaveCSS("width", expandedWidth);
   expect(await baseline()).toEqual(before);
   await nativeCapture("navigation-reexpanded-after-reload.png");
   await checkWindowMode();

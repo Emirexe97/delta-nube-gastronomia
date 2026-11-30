@@ -113,3 +113,21 @@ test("demo API chunk failure renders retryable startup guidance instead of a bla
   await expect(page.getByRole("heading", { level: 1, name: "Resumen" })).toBeVisible();
   await expect.poll(() => page.evaluate(async () => (await window.gastronomy.bootstrap()).currentUser.fullName)).not.toBe("");
 });
+
+test("la marca abre el portal en otra pestaña sin reemplazar la demo", async () => {
+  const portal = "https://gastronomia.deltanubeweb.com/";
+  await page.context().route(portal, (route) => route.fulfill({ body: "Portal de Gastronomía" }));
+  await page.goto(origin);
+  await expect(page.getByRole("heading", { level: 1, name: "Resumen" })).toBeVisible();
+  const tutorial = page.getByRole("dialog", { name: "Primeros pasos en Delta Nube" });
+  if (await tutorial.isVisible()) {
+    await tutorial.getByRole("button", { name: "Omitir por ahora", exact: true }).click();
+  }
+  const posUrl = page.url();
+  const [newTab] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByRole("link", { name: "Delta Nube Gastronomía" }).click(),
+  ]);
+  await expect(newTab).toHaveURL(portal);
+  await expect(page).toHaveURL(posUrl);
+});

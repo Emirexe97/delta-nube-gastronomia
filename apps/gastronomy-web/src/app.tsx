@@ -1,5 +1,6 @@
 import "./components/operations-chrome.css";
 import { useQueryClient } from "@tanstack/react-query";
+import { GASTRONOMY_PORTAL_URL } from "@gastronomy/contracts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   NavLink,
@@ -519,7 +520,7 @@ export function App() {
       data-settings-chrome={location.pathname === "/configuracion" ? (collapsed ? "compact" : "expanded") : undefined}
       data-salon-chrome={location.pathname.startsWith("/salon") ? (collapsed ? "compact" : "expanded") : undefined}
       className={cn(
-        "dn-app flex h-full min-h-0 text-slate-950 max-sm:[--app-navigation-width:56px]",
+        "dn-app h-full min-h-0 text-slate-950 max-sm:[--app-navigation-width:56px]",
         collapsed
           ? "[--app-navigation-width:64px]"
           : "[--app-navigation-width:214px]",
@@ -537,34 +538,37 @@ export function App() {
       <aside
         data-app-navigation="true"
         className={cn(
-          "dn-sidebar relative flex shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 max-sm:w-14",
+          "dn-sidebar relative bg-white transition-[width] duration-200 max-sm:w-14",
           collapsed ? "w-16" : "w-[214px]",
         )}
       >
-        <div className={cn("flex h-16 shrink-0 items-center border-b border-slate-100", collapsed ? "justify-center px-2" : "justify-center gap-2 px-3")}>
-          <div
-            role="img"
+        <div className={cn("dn-sidebar-brand flex items-center justify-center border-b border-r border-b-slate-100 border-r-slate-200", collapsed ? "px-2" : "px-3")}>
+          <a
+            href={GASTRONOMY_PORTAL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             aria-labelledby="gastronomy-brand-name"
-            title="Delta Nube Gastronomía"
-            className="flex min-w-0 items-center justify-center gap-2"
+            title="Abrir el sitio web de Delta Nube Gastronomía en el navegador"
+            className="focus-ring flex min-w-0 items-center justify-center gap-2 rounded-lg hover:opacity-90"
           >
             <span id="gastronomy-brand-name" className="sr-only"><span>Delta Nube</span> Gastronomía</span>
             <img
               src={brandSymbol}
               alt=""
               aria-hidden="true"
-              className="h-10 w-10 shrink-0 object-contain"
+              className="dn-brand-symbol h-10 w-10 shrink-0 object-contain"
             />
             {!collapsed ? (
               <img
                 src={brandWordmark}
                 alt=""
                 aria-hidden="true"
-                className="h-auto w-[126px] min-w-0 object-contain max-sm:hidden"
+                className="dn-brand-wordmark h-auto w-[126px] min-w-0 object-contain max-sm:hidden"
               />
             ) : null}
-          </div>
+          </a>
         </div>
+        <div className="dn-sidebar-body flex min-h-0 flex-col border-r border-slate-200">
         <nav className="flex-1 overflow-y-auto px-2 py-3">
           {groups.map((group) => (
             <div key={group} className="mb-4">
@@ -616,10 +620,11 @@ export function App() {
           <List size={17} />
           {!collapsed ? "Contraer" : null}
         </button>
+        </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="dn-app-header flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-5 py-2 max-sm:px-3">
+      <main className="dn-app-main min-w-0">
+        <header className="dn-app-header flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-5 py-2 max-sm:px-3">
           <div className="min-w-0 max-w-full shrink-0">
             <h1
               ref={routeHeadingRef}
@@ -676,6 +681,7 @@ export function App() {
             </div>
           </div>
         </header>
+        <div className="flex min-h-0 flex-col">
         <OrderPrintStatus />
           {waiterNotice && <div role="alert" className="flex justify-between gap-2 bg-amber-100 px-4 py-2 text-sm"><span>{waiterNotice}</span><button onClick={() => setWaiterNotice("")}>Ocultar</button></div>}
         {licenseNotice ? (
@@ -816,6 +822,7 @@ export function App() {
               </RouteErrorBoundary>
             </PreservedWorkspace>
           ) : null}
+        </div>
         </div>
       </main>
     </div>

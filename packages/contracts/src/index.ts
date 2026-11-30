@@ -8,6 +8,8 @@ import type { FinanceBooksInput, FinanceBooksDto, FinanceEntryInput, FinanceBook
 export type * from "./finance-insights";
 export type * from "./finance-books";
 
+export const GASTRONOMY_PORTAL_URL = "https://gastronomia.deltanubeweb.com/";
+
 export type Id = string;
 export type IsoDateTime = string;
 export type BusinessDate = string;

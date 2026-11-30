@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { GastronomyApplication } from "@gastronomy/application";
+import { GASTRONOMY_PORTAL_URL } from "@gastronomy/contracts";
 import type {
   AppSettingsDto,
   CashSessionReportFilters,
@@ -1149,6 +1150,15 @@ async function createWindow() {
       sandbox: false,
       backgroundThrottling: backgroundE2e ? false : undefined,
     },
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    // Open only the official portal, and keep external content out of the POS.
+    if (url === GASTRONOMY_PORTAL_URL) {
+      void shell.openExternal(GASTRONOMY_PORTAL_URL).catch((error) => {
+        console.warn("No se pudo abrir el portal de Gastronomía.", error);
+      });
+    }
+    return { action: "deny" };
   });
   mainWindow.once("ready-to-show", () => {
     if (!backgroundE2e) mainWindow?.show();

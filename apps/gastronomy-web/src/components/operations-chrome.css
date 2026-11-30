@@ -13,15 +13,18 @@
 .dn-app[data-salon-chrome]:not(:has(.salon-workspace[data-editor-open])),
 .dn-app[data-dispatch-chrome]:has(.dispatch-workspace[data-board-active]) {
   --salon-bar: #22303c;
+  --app-header-min-height: 55px;
   & .dn-app-header,
-  & .dn-sidebar > div:first-child {
-    min-height: 55px;
-    height: auto;
+  & .dn-sidebar-brand {
     background: var(--salon-bar);
     border-color: #334451;
   }
+  & .dn-sidebar-brand {
+    border-right-color: var(--salon-bar);
+  }
   & .dn-app-header {
     color: #edf2f4;
+    box-shadow: none;
   }
   & .dn-app-header h1 {
     color: #edf2f4;
@@ -55,10 +58,7 @@
   & .dn-header-cash p {
     color: #e3f6e9;
   }
-  & .dn-sidebar > div:first-child img:first-of-type {
-    border-radius: 7px;
-  }
-  & .dn-sidebar > div:first-child img:nth-of-type(2) {
+  & .dn-brand-wordmark {
     filter: grayscale(1) invert(1) contrast(1.3);
     mix-blend-mode: screen;
     width: 100px;
@@ -86,14 +86,14 @@
     & .dn-sidebar {
       width: var(--app-navigation-width);
     }
-    & .dn-sidebar > div:first-child {
+    & .dn-sidebar-brand {
       padding-inline: 8px;
     }
     & .dn-sidebar nav > div {
       margin-bottom: 13px;
     }
     & .dn-sidebar nav > div > p {
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.1em;

@@ -48,7 +48,25 @@ button {
 }
 
 .dn-app {
+  --app-header-min-height: 4rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   background: var(--dn-color-background);
+}
+/* Share the top row without flattening the sidebar and main landmarks. */
+.dn-app > :is(.dn-sidebar, .dn-app-main) {
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: subgrid;
+}
+.dn-sidebar-brand,
+.dn-app-header {
+  min-height: var(--app-header-min-height);
+}
+.dn-brand-symbol {
+  /* The source PNG has opaque white corners and edge pixels. */
+  clip-path: inset(1px round 9px);
 }
 .dn-card .dn-card {
   box-shadow: none;
@@ -58,7 +76,7 @@ button {
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
-.dn-sidebar {
+.dn-sidebar-body {
   box-shadow: 1px 0 0 rgb(15 23 42 / 2%);
 }
 .dn-nav-link[aria-current="page"] {
