@@ -740,6 +740,14 @@ test("protege modales anidados y completa atajos y recuperación por teclado", a
 });
 
 test("guarda perfiles de impresión compatibles con el POS", async () => {
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) return;
+    win.webContents.getPrintersAsync = async () => [
+      { name: "POS80", displayName: "POS80", isDefault: true },
+      { name: "POS58", displayName: "POS58", isDefault: false },
+    ] as never;
+  });
   await page.getByRole("link", { name: "Configuración" }).click();
   await page.getByRole("tab", { name: "Impresión", exact: true }).click();
   await expect(
@@ -749,7 +757,28 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
     name: "Comanda de cocina",
   });
   await kitchenProfile.getByLabel("Nombre del perfil").fill("Cocina E2E");
-  await kitchenProfile.getByLabel("Ancho de papel").selectOption("58mm");
+  const paper = kitchenProfile.getByRole("combobox", { name: /^Formato de (papel|respaldo)/ });
+  await expect(paper.locator("option")).toHaveText(["Rollo térmico 57/58 mm", "Rollo térmico 80 mm", "Hoja A5 (148 × 210 mm)", "Hoja A4 (210 × 297 mm)"]);
+  await paper.selectOption("58mm");
+  await kitchenProfile.getByRole("combobox", { name: /^Modo/ }).selectOption("SYSTEM_DIRECT");
+  await kitchenProfile.getByRole("combobox", { name: /^Impresora/ }).selectOption("POS80");
+  await kitchenProfile.getByLabel("Detectar automáticamente según impresora").check();
+  await expect(kitchenProfile.getByRole("status")).toContainText("POS80");
+  await expect(kitchenProfile.getByRole("status")).toContainText("80 mm");
+  await paper.selectOption("A5");
+  await expect(kitchenProfile.getByRole("combobox", { name: /^Modo/ })).toHaveValue("SYSTEM_DIRECT");
+  await expect(kitchenProfile.getByRole("combobox", { name: /^Impresora/ })).toHaveValue("POS80");
+  await paper.selectOption("58mm");
+  const billProfile = page.getByRole("region", { name: "Cuenta del cliente" });
+  const billMode = billProfile.getByRole("combobox", { name: /^Modo/ });
+  await billProfile.getByLabel("Detectar automáticamente según impresora").uncheck();
+  await billMode.selectOption("SYSTEM_DIRECT");
+  await billProfile.getByRole("combobox", { name: /^Impresora/ }).selectOption("POS58");
+  await billProfile.getByLabel("Formato de papel").selectOption("A5");
+  await expect(billMode).toHaveValue("SYSTEM_DIALOG");
+  await expect(billProfile.getByRole("combobox", { name: /^Impresora/ })).toHaveValue("");
+  await expect(billProfile.getByLabel("Cortador")).toHaveCount(0);
+  await expect(billMode.locator('option[value="ESC_POS"]')).toHaveCount(0);
   await kitchenProfile.getByLabel("Copias").fill("2");
   await page.getByRole("tab", { name: "Textos", exact: true }).click();
   await expect(
@@ -775,6 +804,11 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
     "Cocina E2E",
   );
   await expect(persistedKitchen.getByLabel("Copias")).toHaveValue("2");
+  await expect(persistedKitchen.getByLabel("Formato de respaldo")).toHaveValue("58mm");
+  await expect(persistedKitchen.getByLabel("Detectar automáticamente según impresora")).toBeChecked();
+  await persistedKitchen.getByLabel("Detectar automáticamente según impresora").uncheck();
+  await expect(persistedKitchen.getByText("Manual: se usará siempre Rollo térmico 57/58 mm.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Cuenta del cliente" }).getByLabel("Formato de papel")).toHaveValue("A5");
   await page.getByRole("tab", { name: "Textos", exact: true }).click();
   await expect(page.getByLabel("Encabezado de comanda")).toHaveValue(
     "COCINA E2E",

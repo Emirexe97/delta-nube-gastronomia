@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AppSettingsDto } from "@gastronomy/contracts";
+import { getPrinterPaperPreset, isPrinterPaperWidth } from "@gastronomy/contracts";
 import { assertAppSettings } from "./settings";
 
 const valid: AppSettingsDto = {
@@ -107,4 +108,53 @@ test("ESC/POS settings require a named device", () => {
       kitchen: { ...valid.printing.kitchen, mode: "ESC_POS", deviceName: "Cocina" },
     },
   }).printing.kitchen.deviceName, "Cocina");
+});
+
+test("paper presets validate all supported paper IDs and reject ESC/POS sheets", () => {
+  for (const autoPaper of [true, false, undefined]) {
+    const bill = { ...valid.printing.bill, autoPaper };
+    assert.equal(assertAppSettings({ ...valid, printing: { ...valid.printing, bill } }).printing.bill.autoPaper, autoPaper);
+  }
+  assert.throws(() => assertAppSettings({ ...valid, printing: { ...valid.printing,
+    bill: { ...valid.printing.bill, autoPaper: "false" } } } as unknown as AppSettingsDto), /automática de papel/);
+  assert.equal(isPrinterPaperWidth("A5"), true);
+  assert.equal(isPrinterPaperWidth("Letter"), false);
+  assert.deepEqual(getPrinterPaperPreset("A5"), {
+    label: "Hoja A5 (148 × 210 mm)",
+    kind: "sheet",
+    pageWidthMm: 148,
+    pageHeightMm: 210,
+    marginMm: 10,
+    defaultCharsPerLine: 48,
+  });
+  for (const paperWidth of ["58mm", "80mm", "A5", "A4"] as const) {
+    assert.equal(assertAppSettings({
+      ...valid,
+      printing: {
+        ...valid.printing,
+        bill: { ...valid.printing.bill, paperWidth },
+      },
+    }).printing.bill.paperWidth, paperWidth);
+  }
+
+  assert.throws(() => assertAppSettings({
+    ...valid,
+    printing: {
+      ...valid.printing,
+      bill: { ...valid.printing.bill, paperWidth: "Letter" },
+    },
+  } as unknown as AppSettingsDto), /ancho de papel válido/);
+
+  assert.throws(() => assertAppSettings({
+    ...valid,
+    printing: {
+      ...valid.printing,
+      kitchen: {
+        ...valid.printing.kitchen,
+        mode: "ESC_POS",
+        deviceName: "Impresora",
+        paperWidth: "A4",
+      },
+    },
+  }), /ESC\/POS.*rollos térmicos/);
 });

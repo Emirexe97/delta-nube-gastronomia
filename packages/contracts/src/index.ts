@@ -132,12 +132,40 @@ export type CashMovementType =
 export type HalfAndHalfPricingMode = "HALF_PLUS_HALF" | "MOST_EXPENSIVE";
 export type ModifierScope = "FULL_PIZZA" | "FIRST_HALF" | "SECOND_HALF";
 export type PrinterMode = "SYSTEM_DIALOG" | "SYSTEM_DIRECT" | "ESC_POS";
-export type PrinterPaperWidth = "58mm" | "80mm";
+// Keep the persisted thermal IDs; older installations need no settings migration.
+export type PrinterPaperWidth = keyof typeof PRINTER_PAPER_PRESETS;
+
+export interface PrinterPaperPreset {
+  label: string;
+  kind: "roll" | "sheet";
+  pageWidthMm: number;
+  pageHeightMm: number | null;
+  marginMm: number;
+  defaultCharsPerLine: number;
+}
+
+export const PRINTER_PAPER_PRESETS = {
+  "58mm": { label: "Rollo térmico 57/58 mm", kind: "roll", pageWidthMm: 58, pageHeightMm: null, marginMm: 2, defaultCharsPerLine: 32 },
+  "80mm": { label: "Rollo térmico 80 mm", kind: "roll", pageWidthMm: 72, pageHeightMm: null, marginMm: 1.5, defaultCharsPerLine: 42 },
+  A5: { label: "Hoja A5 (148 × 210 mm)", kind: "sheet", pageWidthMm: 148, pageHeightMm: 210, marginMm: 10, defaultCharsPerLine: 48 },
+  A4: { label: "Hoja A4 (210 × 297 mm)", kind: "sheet", pageWidthMm: 210, pageHeightMm: 297, marginMm: 12, defaultCharsPerLine: 64 },
+} as const satisfies Record<string, PrinterPaperPreset>;
+
+export function isPrinterPaperWidth(value: unknown): value is PrinterPaperWidth {
+  return typeof value === "string" && Object.hasOwn(PRINTER_PAPER_PRESETS, value);
+}
+
+export function getPrinterPaperPreset(paper: PrinterPaperWidth): PrinterPaperPreset {
+  if (!isPrinterPaperWidth(paper)) throw new Error("Elegí un formato de papel válido.");
+  return PRINTER_PAPER_PRESETS[paper];
+}
 
 export interface PrinterProfileDto {
   profileName: string;
   deviceName: string;
   mode: PrinterMode;
+  /** When true, paperWidth is the fallback, not a forced size. Absent in older profiles. */
+  autoPaper?: boolean;
   paperWidth: PrinterPaperWidth;
   charsPerLine: number;
   copies: number;
@@ -1213,6 +1241,7 @@ export interface PrinterDeviceDto {
   name: string;
   displayName: string;
   isDefault: boolean;
+  detectedPaperWidth?: PrinterPaperWidth | null;
 }
 
 export interface UpdateOrderItemNotesInput {

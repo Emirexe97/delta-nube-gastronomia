@@ -4,8 +4,10 @@ import type {
   AppSettingsDto,
   BootstrapDto,
   PrinterDeviceDto,
+  PrinterPaperWidth,
   PrinterProfileDto,
 } from "@gastronomy/contracts";
+import { PRINTER_PAPER_PRESETS, getPrinterPaperPreset } from "@gastronomy/contracts";
 import {
   ArrowClockwise,
   BookOpen, CheckCircle, Circle, FloppyDisk, Globe, QrCode, ShieldCheck, Storefront,
@@ -801,7 +803,17 @@ function PrinterProfileEditor({
   requireExplicitDevice?: boolean;
 }) {
   const isMacOS = typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform);
-  const supportsEscPos = isMacOS || profile.mode === "ESC_POS";
+  const isAutoPaper = profile.autoPaper === true;
+  const hasExplicitDevice = Boolean(profile.deviceName.trim());
+  const selectedPrinter = hasExplicitDevice
+    ? printers.find((printer) => printer.name === profile.deviceName)
+    : printers.find((printer) => printer.isDefault);
+  const detectedPaperWidth = selectedPrinter?.detectedPaperWidth ?? null;
+  const paperPreset = getPrinterPaperPreset(profile.paperWidth);
+  const detectedPreset = detectedPaperWidth ? getPrinterPaperPreset(detectedPaperWidth) : null;
+  const isSheet = ((isAutoPaper && detectedPreset) || paperPreset).kind === "sheet";
+  const detectedSheetForEscPos = isAutoPaper && profile.mode === "ESC_POS" && detectedPreset?.kind === "sheet";
+  const supportsEscPos = profile.mode === "ESC_POS" || (isMacOS && !isSheet && paperPreset.kind === "roll");
   const needsExplicitDevice = profile.mode === "ESC_POS";
   const update = <K extends keyof PrinterProfileDto>(
     key: K,
@@ -821,7 +833,7 @@ function PrinterProfileEditor({
           variant="secondary"
           className="h-8"
           onClick={onTest}
-          disabled={testing || (needsExplicitDevice && !profile.deviceName.trim())}
+          disabled={testing || detectedSheetForEscPos || (needsExplicitDevice && !profile.deviceName.trim())}
         >
           {testing ? "Probando…" : "Imprimir prueba"}
         </Button>
@@ -833,15 +845,70 @@ function PrinterProfileEditor({
             onChange={(event) => update("profileName", event.target.value)}
           />
         </Field>
+        <Field label={isAutoPaper ? "Formato de respaldo" : "Formato de papel"}>
+          <Select
+            value={profile.paperWidth}
+            onChange={(event) => {
+              const paperWidth = event.target.value as PrinterPaperWidth;
+              const nextPreset = getPrinterPaperPreset(paperWidth);
+              onChange({
+                ...profile,
+                paperWidth,
+                charsPerLine: nextPreset.defaultCharsPerLine,
+                ...(!isAutoPaper && nextPreset.kind !== paperPreset.kind
+                  ? { mode: "SYSTEM_DIALOG" as const, deviceName: "" }
+                  : {}),
+              });
+            }}
+          >
+            {Object.entries(PRINTER_PAPER_PRESETS)
+              .filter(([, preset]) => !(isAutoPaper && profile.mode === "ESC_POS" && preset.kind === "sheet"))
+              .map(([value, preset]) => (
+              <option key={value} value={value}>{preset.label}</option>
+              ))}
+          </Select>
+          <p className="text-xs leading-5 text-slate-600">
+            {isAutoPaper ? "Sólo se usa si la impresora no informa un tamaño reconocido." : isSheet
+              ? "Hoja vertical. Los pedidos e informes largos continúan en la página siguiente."
+              : "Ticket continuo: elegí el formato que coincida con el ancho del rollo."}
+          </p>
+        </Field>
+        <Field label="Selección de papel" hint="Podés volver a manual en cualquier momento; el formato de respaldo no se pierde.">
+          <label className="flex min-h-10 items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-600">
+            <input
+              type="checkbox"
+              aria-label="Detectar automáticamente según impresora"
+              checked={isAutoPaper}
+              onChange={(event) => update("autoPaper", event.target.checked)}
+              className="h-4 w-4 accent-brand-600"
+            />
+            Detectar automáticamente según impresora
+          </label>
+          {isAutoPaper ? (
+            <p role="status" className="mt-2 text-xs leading-5 text-slate-600">
+              {selectedPrinter
+                ? detectedPaperWidth
+                  ? <>{detectedSheetForEscPos
+                    ? <>La impresora <strong>{selectedPrinter.displayName}</strong> informa {detectedPreset?.label}. Elegí un modo del sistema para imprimir en hoja, o seleccioná una térmica para usar ESC/POS.</>
+                    : <>Detectado en <strong>{selectedPrinter.displayName}</strong>: {detectedPreset?.label}. Si no hay dato, se usará {paperPreset.label}.</>}</>
+                  : <>Sin dato del detector para <strong>{selectedPrinter.displayName}</strong>. Se usará el respaldo {paperPreset.label}.</>
+                : hasExplicitDevice
+                  ? <>La impresora seleccionada no está disponible. Reconectala o elegí otra impresora.</>
+                  : <>Sin impresora seleccionada; se usará la predeterminada del sistema y, si no informa ancho, el respaldo {paperPreset.label}.</>}
+            </p>
+          ) : (
+            <p className="mt-2 text-xs leading-5 text-slate-600">Manual: se usará siempre {paperPreset.label}.</p>
+          )}
+        </Field>
         <Field
           label="Modo"
           hint={profile.mode === "ESC_POS"
-            ? "Seleccioná la térmica por nombre y elegí el ancho de su rollo."
+            ? "Usa el mismo diseño de ticket que Windows. Seleccioná la térmica por nombre y el ancho del rollo. Requiere una impresora ESC/POS con impresión de imágenes."
             : profile.mode === "SYSTEM_DIRECT"
             ? requireExplicitDevice
               ? "Para Modo Mozo tenés que elegir el comandero por nombre. Los pedidos desde escritorio también admiten la predeterminada."
               : "Si no elegís una impresora, se usará la predeterminada del sistema."
-            : isMacOS
+            : isMacOS && !isSheet
               ? "Podés revisar la cuenta o comanda y elegir una impresora antes de imprimir. Si tu térmica usa ESC/POS, elegí “Térmica ESC/POS (Mac)” y seleccioná su impresora USB."
               : "Podés revisar la cuenta o comanda y elegir una impresora antes de imprimir."}
         >
@@ -860,6 +927,13 @@ function PrinterProfileEditor({
             {supportsEscPos ? <option value="ESC_POS">Térmica ESC/POS (Mac)</option> : null}
           </Select>
         </Field>
+        {isSheet ? (
+          <p className="text-xs leading-5 text-slate-600 sm:col-span-2">
+            {profile.mode === "SYSTEM_DIRECT"
+              ? "Para impresión directa, elegí la impresora de hojas que tiene cargado este tamaño."
+              : "Al imprimir, elegí una impresora de hojas que tenga cargado este tamaño."}
+          </p>
+        ) : null}
         {(requireExplicitDevice || profile.mode === "ESC_POS") && !loading && profile.deviceName && !printers.some((printer) => printer.name === profile.deviceName) ? (
           <p role="status" className="text-xs font-semibold text-amber-800 sm:col-span-2">
             La impresora seleccionada no está disponible. Conectala o elegí otro dispositivo; no se reemplazará por la predeterminada.
@@ -872,7 +946,7 @@ function PrinterProfileEditor({
         >
           <Select
             value={profile.deviceName}
-            disabled={profile.mode === "SYSTEM_DIALOG"}
+            disabled={!isAutoPaper && profile.mode === "SYSTEM_DIALOG"}
             required={needsExplicitDevice}
             onChange={(event) => update("deviceName", event.target.value)}
           >
@@ -892,26 +966,10 @@ function PrinterProfileEditor({
             ))}
           </Select>
         </Field>
-        <Field label="Ancho de papel">
-          <Select
-            value={profile.paperWidth}
-            onChange={(event) => {
-              const paperWidth = event.target
-                .value as PrinterProfileDto["paperWidth"];
-              onChange({
-                ...profile,
-                paperWidth,
-                charsPerLine: paperWidth === "58mm" ? 32 : 42,
-              });
-            }}
-          >
-            <option value="80mm">Térmico 80 mm</option>
-            <option value="58mm">Térmico 58 mm</option>
-          </Select>
-        </Field>
-        <Field label="Caracteres por línea">
+        {!isSheet && <Field label="Caracteres por línea" hint={profile.mode === "ESC_POS" ? "El diseño gráfico usa el ancho de papel, no una cantidad fija de caracteres." : undefined}>
           <Input
             type="number"
+            disabled={profile.mode === "ESC_POS"}
             min={20}
             max={64}
             value={profile.charsPerLine}
@@ -919,7 +977,7 @@ function PrinterProfileEditor({
               update("charsPerLine", Number(event.target.value))
             }
           />
-        </Field>
+        </Field>}
         <Field label="Copias">
           <Input
             type="number"
@@ -930,7 +988,7 @@ function PrinterProfileEditor({
           />
         </Field>
       </div>
-      <div className="mt-3 grid items-start gap-2 sm:grid-cols-3">
+      {!isSheet ? <div className="mt-3 grid items-start gap-2 sm:grid-cols-3">
         <label className="mt-[1.625rem] flex min-h-10 items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-600">
           <input
             type="checkbox"
@@ -967,7 +1025,7 @@ function PrinterProfileEditor({
             }
           />
         </Field>
-      </div>
+      </div> : null}
     </section>
   );
 }

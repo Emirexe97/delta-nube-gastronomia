@@ -5,7 +5,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,7 +64,7 @@ async function settingsFor(
         ...data.settings,
         printing: {
           ...data.settings.printing,
-          bill: { ...data.settings.printing.bill, mode, deviceName },
+          bill: { ...data.settings.printing.bill, mode, deviceName, autoPaper: false },
         },
       };
     },
@@ -232,33 +232,236 @@ test("Imprimir prueba usa una copia corta del perfil en edición", async () => {
   expect(await page.evaluate(async () => (await window.gastronomy.bootstrap()).settings)).toEqual(baseline);
 });
 
-test("la prueba y la comanda ESC/POS llegan como texto térmico a la cola USB elegida", async () => {
-  const deviceName = "POS80_Printer_USB";
-  await launch([{ name: deviceName, options: { "printer-make-and-model": "Local Raw Printer" } }]);
-  const orderId = await page.evaluate(async (deviceName) => {
+test("los perfiles A5 y A4 despachan hojas nativas y paginan los pedidos largos", async () => {
+  const laser = "Laser hojas";
+  await launch([{ name: laser, isDefault: true }]);
+  // Capture the actual Chromium print layout without ever reaching a printer.
+  await app.evaluate(({ app }) => {
+    const jobs = ((app as any).__sheetJobs = [] as any[]);
+    app.on("browser-window-created", (_event, window) => {
+      window.webContents.print = (options: any, done: any) => {
+        void window.webContents.printToPDF({ preferCSSPageSize: true, printBackground: true })
+          .then((pdf) => {
+            jobs.push({ options, pdf: pdf.toString("base64") });
+            done(true);
+          }, (error: Error) => done(false, error.message));
+      };
+    });
+  });
+  const { orderId, cashId } = await page.evaluate(async (deviceName) => {
     const api = window.gastronomy;
     const { products, settings } = await api.bootstrap();
-    settings.printing.kitchen = {
-      ...settings.printing.kitchen, mode: "ESC_POS", deviceName, copies: 2,
-      cutter: true, cutMode: "PARTIAL", feedLinesBeforeCut: 8,
-    };
+    for (const [key, paperWidth] of [["kitchen", "A5"], ["bill", "A4"]] as const) {
+      settings.printing[key] = { ...settings.printing[key], paperWidth, mode: "SYSTEM_DIRECT", deviceName };
+    }
     await api.saveSettings(settings);
-    await api.openCashSession({ openingAmountMinor: 0 });
+    const cash = await api.openCashSession({ openingAmountMinor: 0 });
+    const table = await api.ensureTable({ number: 7 });
+    const order = await api.createOrder({ type: "DINE_IN", tableId: table.id });
+    for (const [code, quantity, notes] of [["MUZG", 1, "Sin cebolla"], ["EMPC", 3, ""], ["GAS15", 1, "Bien fría"]] as const) {
+      await api.addOrderItem({ orderId: order.id, productId: products.find((p) => p.code === code)!.id, quantity, notes });
+    }
+    await api.confirmOrder({ orderId: order.id });
+    return { orderId: order.id, cashId: cash.id };
+  }, laser);
+  const printBill = () => page.evaluate((orderId) =>
+    window.gastronomy.printOrder({ orderId, kind: "CUSTOMER_BILL" }), orderId);
+  expect((await printBill()).status).toBe("PRINTED");
+  expect((await page.evaluate((orderId) =>
+    window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId)).status).toBe("PRINTED");
+
+  await page.evaluate(async (orderId) => {
+    const api = window.gastronomy;
+    const { products, settings } = await api.bootstrap();
+    settings.printing.bill.paperWidth = "A5";
+    await api.saveSettings(settings);
+    const productId = products.find((p) => p.code === "NAPG")!.id;
+    for (let i = 0; i < 64; ++i)
+      await api.addOrderItem({ orderId, productId, quantity: 1, notes: `Tanda ${i + 1}` });
+  }, orderId);
+  expect((await printBill()).status).toBe("PRINTED");
+  expect((await page.evaluate((cashSessionId) => window.gastronomy.printCashSessionReport({ filters: { cashSessionId } }), cashId)).printed).toBe(true);
+
+  // The unsaved test uses precisely the edited sheet (and rejects raw on sheets).
+  const draft = await settingsFor("SYSTEM_DIALOG");
+  draft.printing.bill.paperWidth = "A4";
+  await startTest(draft);
+  const preview = await previewWindow();
+  await expect(preview.getByText("Cuenta del cliente · A4 · 210 × 297 mm")).toBeVisible();
+  await preview.getByRole("button", { name: "Imprimir", exact: true }).evaluate((b: HTMLButtonElement) => b.click());
+  await result();
+  await expect(page.evaluate((settings) => window.gastronomy.testPrinter({ kind: "CUSTOMER_BILL", settings: {
+    ...settings, printing: { ...settings.printing, bill: { ...settings.printing.bill, mode: "ESC_POS", deviceName: "POS_USB" } },
+  } }), draft)).rejects.toThrow(/rollos térmicos/);
+
+  const jobs: { options: any; pdf: string }[] = await app.evaluate(({ app }) => (app as any).__sheetJobs);
+  expect(jobs.map((j) => j.options.pageSize)).toEqual(["A4", "A5", "A5", "A5", "A4"]);
+  for (const job of jobs.slice(0, 4))
+    expect(job.options).toMatchObject({ deviceName: laser, silent: true });
+  for (let index = 0; index < jobs.length; index++) {
+    const pdf = Buffer.from(jobs[index].pdf, "base64");
+    const raw = pdf.toString("latin1");
+    const boxes = [...raw.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)];
+    expect(boxes.length).toBeGreaterThan(0);
+    const [w, h] = jobs[index].options.pageSize === "A5" ? [148, 210] : [210, 297];
+    for (const box of boxes) {
+      expect(Math.abs(Number(box[1]) * 25.4 / 72 - w)).toBeLessThan(0.6);
+      expect(Math.abs(Number(box[2]) * 25.4 / 72 - h)).toBeLessThan(0.6);
+    }
+    const pages = (raw.match(/\/Type\s*\/Page\b/g) ?? []).length;
+    if (index === 2) expect(pages).toBeGreaterThan(1);
+    else if (index !== 3) expect(pages).toBe(1);
+    await writeFile(test.info().outputPath(["cuenta-A4", "comanda-A5", "cuenta-larga-A5", "informe-A5", "prueba-A4"][index] + ".pdf"), pdf);
+  }
+});
+
+test("papel automático usa la cola exacta, remaqueta la vista previa y conserva el respaldo", async () => {
+  const thermal = "PrinterCMD:ESCPO POS80 Printer USB";
+  const laser = "Laser facturas";
+  await launch([
+    { name: thermal, isDefault: true },
+    { name: laser, options: { media: "iso_a5_148x210mm" } },
+    { name: "Sin datos", options: { "media-supported": "A4,A5" } },
+  ]);
+  const draft = await settingsFor("SYSTEM_DIALOG");
+  Object.assign(draft.printing.bill, { autoPaper: true, paperWidth: "58mm" });
+  await startTest(draft);
+  const view = await previewWindow();
+  await expect(view.getByText("Cuenta del cliente · 80 mm")).toBeVisible();
+  const picker = view.getByLabel("Impresora", { exact: true });
+  await picker.selectOption(laser);
+  await expect(view.getByText("Cuenta del cliente · A5 · 148 × 210 mm")).toBeVisible();
+  await expect(view.locator("#print-preview-paper")).toContainText("Papel detectado: Hoja A5");
+  expect(await app.evaluate(({ app }) => (app as any).__printCount)).toBe(0);
+  await view.getByRole("button", { name: "Imprimir", exact: true }).evaluate((b: HTMLButtonElement) => b.click());
+  await result();
+  const caps = () => app.evaluate(({ app }) => (app as any).__printCaptures);
+  expect((await caps())[0].options).toMatchObject({ silent: true, deviceName: laser, pageSize: "A5" });
+  Object.assign(draft.printing.bill, { mode: "SYSTEM_DIRECT", deviceName: "Sin datos" });
+  await startTest(draft);
+  await result();
+  expect((await caps())[1].html).toContain("Cuenta del cliente · 58 mm");
+  expect((await caps())[1].options).toMatchObject({ deviceName: "Sin datos", pageSize: { width: 58000 } });
+  Object.assign(draft.printing.bill, { deviceName: "" });
+  await startTest(draft);
+  await result();
+  expect((await caps())[2].options).toMatchObject({ deviceName: thermal, pageSize: { width: 72000 } });
+  await startTest({ ...draft, printing: { ...draft.printing, bill: { ...draft.printing.bill, deviceName: "Ausente" } } });
+  await result();
+  expect(await page.evaluate(() => (window as any).__printResult.error)).toMatch(/no se encontró/i);
+  expect(await caps()).toHaveLength(3);
+});
+
+test("Mac bloquea PostScript para la térmica desde impresión directa, vista previa e informe", async () => {
+  const thermal = "Caja_USB";
+  const office = "Laser_Salon";
+  const officeLabel = 'Láser $& "Salón"';
+  await launch([
+    { name: thermal, displayName: "Iridiscent POS", isDefault: true, description: "Generic PostScript Printer" },
+    { name: office, displayName: officeLabel, description: "Generic PostScript Printer" },
+  ]);
+  await app.evaluate(({ app }) => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    (app as any).__restorePlatform = () => Object.defineProperty(process, "platform", platform);
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  });
+  try {
+    await startTest(await settingsFor("SYSTEM_DIRECT", thermal));
+    await result();
+    expect((await page.evaluate(() => (window as any).__printResult)).error).toMatch(/PostScript.*ESC\/POS/);
+
+    const cashSessionId = await page.evaluate(async () => {
+      const api = window.gastronomy;
+      const { settings, products } = await api.bootstrap();
+      await api.saveSettings({
+        ...settings,
+        printing: {
+          ...settings.printing,
+          bill: { ...settings.printing.bill, mode: "SYSTEM_DIALOG", deviceName: "", autoPaper: false },
+        },
+      });
+      const cash = await api.openCashSession({ openingAmountMinor: 0 });
+      const table = await api.ensureTable({ number: 63 });
+      const order = await api.createOrder({ type: "DINE_IN", tableId: table.id });
+      const product = products.find((item) => item.code === "MUZG")!;
+      await api.addOrderItem({ orderId: order.id, productId: product.id, quantity: 1 });
+      await api.confirmOrder({ orderId: order.id });
+      (window as any).__printResult = null;
+      void api.printOrder({ orderId: order.id, kind: "CUSTOMER_BILL" })
+        .then((outcome) => ((window as any).__printResult = outcome))
+        .catch((error: Error) => ((window as any).__printResult = { error: error.message }));
+      return cash.id;
+    });
+    const preview = await previewWindow();
+    await expect(preview.getByText("SALÓN · MESA 63", { exact: true })).toBeVisible();
+    const printers = preview.getByLabel("Impresora");
+    await expect(printers).toHaveValue(thermal);
+    await preview.getByRole("button", { name: "Imprimir", exact: true }).click();
+    await expect(preview.getByRole("alert")).toHaveText(/PostScript.*ESC\/POS/);
+    expect(await app.evaluate(({ app }) => (app as any).__printCount)).toBe(0);
+
+    await printers.selectOption({ label: officeLabel });
+    await preview.getByRole("button", { name: "Imprimir", exact: true }).evaluate((button: HTMLButtonElement) => button.click());
+    await result();
+    expect((await page.evaluate(() => (window as any).__printResult)).status).toBe("PRINTED");
+    expect(await app.evaluate(({ app }) => (app as any).__lastPrintOptions)).toMatchObject({ silent: true, deviceName: office });
+
+    await page.evaluate((cashSessionId) => {
+      const api = window.gastronomy;
+      (window as any).__printResult = null;
+      void api.printCashSessionReport({ filters: { cashSessionId } })
+        .then((outcome) => ((window as any).__printResult = outcome))
+        .catch((error: Error) => ((window as any).__printResult = { error: error.message }));
+    }, cashSessionId);
+    const report = await previewWindow();
+    await report.getByRole("button", { name: "Imprimir", exact: true }).click();
+    await expect(report.getByRole("alert")).toHaveText(/PostScript.*ESC\/POS/);
+    await cancelPreview(report);
+    await result();
+    expect((await page.evaluate(() => (window as any).__printResult)).printed).toBe(false);
+    expect(await app.evaluate(({ app }) => (app as any).__printCount)).toBe(1);
+  } finally {
+    await app.evaluate(({ app }) => (app as any).__restorePlatform());
+  }
+});
+
+test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS", async () => {
+  const deviceName = "POS80_Printer_USB";
+  await launch([{ name: deviceName, options: { "printer-make-and-model": "Local Raw Printer" } }]);
+  const { orderId, cashSessionId } = await page.evaluate(async (deviceName) => {
+    const api = window.gastronomy;
+    const { products, settings } = await api.bootstrap();
+    const profile = (paperWidth: "58mm" | "80mm") => ({
+      ...settings.printing.kitchen, mode: "ESC_POS" as const, deviceName,
+      autoPaper: false, paperWidth, copies: 2, cutter: true, cutMode: "PARTIAL" as const,
+      feedLinesBeforeCut: 8,
+    });
+    settings.printing.kitchen = profile("58mm");
+    // Same POS80 with a fixed narrow kitchen profile and an automatically
+    // sized bill/report: the 58 mm fallback must not constrain the latter.
+    settings.printing.bill = { ...settings.printing.bill, ...profile("58mm"), autoPaper: true };
+    await api.saveSettings(settings);
+    const cash = await api.openCashSession({ openingAmountMinor: 0 });
     const table = await api.ensureTable({ number: 63 });
     const order = await api.createOrder({ type: "DINE_IN", tableId: table.id });
-    const product = products.find((item) => item.code === "MUZG")!;
-    await api.addOrderItem({ orderId: order.id, productId: product.id, quantity: 2, notes: "Sin cebolla" });
+    for (const [code, notes] of [
+      ["MUZG", "Sin cebolla"], ["NAPG", "Sin ajo"], ["ESPG", "Bien cocida"],
+      ["EMPC", "Al horno"], ["GAS15", "Bien fría"],
+    ]) {
+      const product = products.find((item) => item.code === code)!;
+      await api.addOrderItem({ orderId: order.id, productId: product.id, quantity: 1, notes });
+    }
     await api.confirmOrder({ orderId: order.id });
-    return order.id;
+    return { orderId: order.id, cashSessionId: cash.id };
   }, deviceName);
 
-  await app.evaluate(({ app }) => {
+  await app.evaluate(({ app, BrowserWindow }) => {
     const childProcess = process.getBuiltinModule("node:child_process");
     const { EventEmitter } = process.getBuiltinModule("node:events");
     const { PassThrough } = process.getBuiltinModule("node:stream");
     const originalSpawn = childProcess.spawn;
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const captures: { args: string[]; bytes: number[] }[] = [];
+    const captures: { args: string[]; bytes: number[]; html: string }[] = [];
     (app as any).__escPosCaptures = captures;
     (app as any).__restoreCups = () => {
       childProcess.spawn = originalSpawn;
@@ -270,36 +473,109 @@ test("la prueba y la comanda ESC/POS llegan como texto térmico a la cola USB el
       const chunks: Buffer[] = [];
       child.stdin.on("data", (chunk: Buffer) => chunks.push(chunk));
       child.stdin.on("end", () => {
-        captures.push({ args, bytes: Array.from(Buffer.concat(chunks)) });
+        const window = (BrowserWindow as any).getAllWindows()
+          .find((candidate: any) => candidate.webContents.getURL().startsWith("data:text/html"));
+        captures.push({ args, bytes: Array.from(Buffer.concat(chunks)), html: window?.webContents.getURL() ?? "" });
         child.emit("close", 0);
       });
       return child;
     };
     Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   });
+
+  const decodeRaster = (bytes: number[]) => {
+    const frames: { width: number; height: number; data: number[] }[] = [];
+    const cuts: number[] = [];
+    const feeds: number[] = [];
+    expect(bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
+    for (let i = 2; i < bytes.length;) {
+      if (bytes[i] === 0x1d && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x30) {
+        expect(bytes[i + 3]).toBe(0);
+        const widthBytes = bytes[i + 4] | (bytes[i + 5] << 8);
+        const height = bytes[i + 6] | (bytes[i + 7] << 8);
+        const length = widthBytes * height;
+        const data = bytes.slice(i + 8, i + 8 + length);
+        expect(data).toHaveLength(length);
+        frames.push({ width: widthBytes * 8, height, data });
+        i += 8 + length;
+      } else if (bytes[i] === 0x1d && bytes[i + 1] === 0x56) {
+        cuts.push(bytes[i + 2]);
+        i += 3;
+      } else if (bytes[i] === 0x0a) {
+        feeds.push(bytes[i]);
+        i += 1;
+      } else {
+        throw new Error(`Comando ESC/POS inesperado en offset ${i}: 0x${bytes[i].toString(16)}`);
+      }
+    }
+    return { frames, cuts, feeds };
+  };
   try {
-    // Both calls use the persisted kitchen profile through the normal desktop IPC.
-    expect((await page.evaluate(() => window.gastronomy.testPrinter({ kind: "KITCHEN_ORDER" }))).printed).toBe(true);
-    const job = await page.evaluate((orderId) => window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId);
-    expect(job.status).toBe("PRINTED");
+    const diagnostic = await page.evaluate(() => window.gastronomy.testPrinter({ kind: "KITCHEN_ORDER" }));
+    expect(diagnostic.printed).toBe(true);
+    expect((await page.evaluate((orderId) => window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId)).status).toBe("PRINTED");
+    expect((await page.evaluate((orderId) => window.gastronomy.printOrder({ orderId, kind: "CUSTOMER_BILL" }), orderId)).status).toBe("PRINTED");
+    expect((await page.evaluate((cashSessionId) =>
+      window.gastronomy.printCashSessionReport({ filters: { cashSessionId } }), cashSessionId)).printed).toBe(true);
+
     const { captures, graphicCalls } = await app.evaluate(({ app }) => ({
       captures: (app as any).__escPosCaptures, graphicCalls: (app as any).__printCount,
     }));
     expect(graphicCalls).toBe(0);
-    expect(captures).toHaveLength(2);
-    for (const { args, bytes } of captures) {
-      expect(args.slice(0, 4)).toEqual(["-d", deviceName, "-o", "raw"]);
-      expect(bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
-      expect(Buffer.from(bytes).toString("latin1")).not.toMatch(/%PDF|<!doctype|<body>/i);
+    expect(captures).toHaveLength(4);
+    await Promise.all([
+      writeFile(test.info().outputPath("diagnostico-corto.bin"), Buffer.from(captures[0].bytes)),
+      writeFile(test.info().outputPath("comanda-58mm.bin"), Buffer.from(captures[1].bytes)),
+      writeFile(test.info().outputPath("cuenta-80mm.bin"), Buffer.from(captures[2].bytes)),
+    ]);
+    for (const [index, capture] of captures.entries()) {
+      expect(capture.args.slice(0, 4)).toEqual(["-d", deviceName, "-o", "raw"]);
+      expect(capture.html).toContain("data:text/html");
+      const ticketHtml = decodeURIComponent(capture.html.split(",").slice(1).join(","));
+      if (index === 0) {
+        expect(ticketHtml).toContain("PRUEBA DE IMPRESIÓN");
+      } else if (index === 3) {
+        expect(ticketHtml).toContain("INFORME DE CAJA");
+      } else {
+        expect(ticketHtml).toContain('<section class="meta">');
+        expect(ticketHtml).toMatch(index === 2 ? /SALÓN · MESA 63|TOTAL/ : /SALÓN · MESA 63|COMANDA/);
+      }
+      expect(Buffer.from(capture.bytes).toString("latin1")).not.toMatch(/%!PS-Adobe|%PDF|<!doctype|<body>/i);
+      expect(capture.bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
+      const { frames, cuts, feeds } = decodeRaster(capture.bytes);
+      expect(frames.length).toBeGreaterThan(0);
+      const expectedWidth = index >= 2 ? 576 : 384;
+      const width = frames[0].width;
+      expect(width).toBe(expectedWidth);
+      expect(frames.every((frame) => frame.height > 0 && frame.height <= 128 && frame.width === width)).toBe(true);
+      expect(frames.some((frame) => frame.data.some((byte) => byte !== 0))).toBe(true);
+      expect(cuts).toEqual(index === 0 ? [1] : [1, 1]);
+      expect(feeds).toHaveLength(index === 0 ? 2 : 16);
     }
-    const diagnostic = Buffer.from(captures[0].bytes);
-    expect(diagnostic.length).toBeLessThan(160);
-    expect(diagnostic.toString("latin1").match(/PRUEBA/g)).toHaveLength(1);
-    const kitchen = Buffer.from(captures[1].bytes).toString("latin1");
-    expect(kitchen.match(/sin cebolla/gi)).toHaveLength(2);
-    // In CP850, the multiplication sign following a quantity is byte 0x9e.
-    expect(kitchen).toMatch(/2\x9e\s+muzzarella grande/i);
-    expect(kitchen).toContain("MESA 63");
+    for (const capture of captures.slice(1)) {
+      const { frames } = decodeRaster(capture.bytes);
+      const copy = frames.slice(0, frames.length / 2);
+      expect(copy.reduce((sum, frame) => sum + frame.height, 0)).toBeGreaterThan(512);
+      expect(copy.slice(4).some((frame) => frame.data.some((byte) => byte !== 0))).toBe(true);
+      expect(frames.slice(frames.length / 2)).toEqual(copy);
+    }
+    const kitchenText = decodeURIComponent(captures[1].html.split(",").slice(1).join(","));
+    const billText = decodeURIComponent(captures[2].html.split(",").slice(1).join(","));
+    expect(kitchenText).toContain("Sin cebolla");
+    expect(billText).toMatch(/Total|TOTAL/);
+
+    // A missing capture must never be silently reprinted as text or PostScript.
+    await app.evaluate(({ app }) => {
+      app.once("browser-window-created", (_event, win) => {
+        const dbg = win.webContents.debugger;
+        const send = dbg.sendCommand.bind(dbg);
+        dbg.sendCommand = (method, ...args) => method === "Page.captureScreenshot"
+          ? Promise.reject(new Error("Captura interrumpida"))
+          : send(method, ...args);
+      });
+    });
+    await expect(page.evaluate(() => window.gastronomy.testPrinter({ kind: "KITCHEN_ORDER" }))).rejects.toThrow(/Captura interrumpida/);
+    expect(await app.evaluate(({ app }) => [(app as any).__escPosCaptures.length, (app as any).__printCount])).toEqual([4, 0]);
   } finally {
     await app.evaluate(({ app }) => (app as any).__restoreCups());
   }
@@ -669,7 +945,7 @@ test("fallo directo no abre preview y queda disponible para reintentar", async (
 });
 
 test("cancelar un job real libera la mesa y permite imprimir después", async () => {
-  await launch([]);
+  await launch([{ name: "Mock Printer", isDefault: true }]);
   const setup = await page.evaluate(async () => {
     const api = (window as any).gastronomy;
     const data = await api.bootstrap();
@@ -699,7 +975,7 @@ test("cancelar un job real libera la mesa y permite imprimir después", async ()
     return { orderId: order.id, cashId: cash.id };
   });
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByRole("button", { name: "Abrir pedido de mesa 61" }).click();
   const editor = page.getByRole("dialog", { name: /Pedido #/ });
   await editor.getByRole("button", { name: "Cuenta", exact: true }).click();

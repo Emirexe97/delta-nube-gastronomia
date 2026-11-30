@@ -257,6 +257,7 @@ const DEFAULT_SETTINGS: AppSettingsDto = {
       profileName: "Comanda cocina",
       deviceName: "",
       mode: "SYSTEM_DIALOG",
+      autoPaper: true,
       paperWidth: "80mm",
       charsPerLine: 42,
       copies: 1,
@@ -268,6 +269,7 @@ const DEFAULT_SETTINGS: AppSettingsDto = {
       profileName: "Cuenta cliente",
       deviceName: "",
       mode: "SYSTEM_DIALOG",
+      autoPaper: true,
       paperWidth: "80mm",
       charsPerLine: 42,
       copies: 1,
@@ -1446,10 +1448,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         kitchen: {
           ...DEFAULT_SETTINGS.printing.kitchen,
           ...stored.printing?.kitchen,
+          // The seed enables detection for new installations; keep legacy JSON fixed.
+          autoPaper: stored.printing?.kitchen?.autoPaper === true,
         },
         bill: {
           ...DEFAULT_SETTINGS.printing.bill,
           ...stored.printing?.bill,
+          autoPaper: stored.printing?.bill?.autoPaper === true,
         },
         receiptTemplate: {
           ...DEFAULT_SETTINGS.printing.receiptTemplate,

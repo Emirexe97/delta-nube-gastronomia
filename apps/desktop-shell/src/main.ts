@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { GastronomyApplication } from "@gastronomy/application";
-import { GASTRONOMY_PORTAL_URL } from "@gastronomy/contracts";
+import { GASTRONOMY_PORTAL_URL, getPrinterPaperPreset } from "@gastronomy/contracts";
 import type {
   AppSettingsDto,
   CashSessionReportFilters,
@@ -20,6 +20,7 @@ import { createWebCommerceSync } from "./web-commerce-sync";
 import { formatMoney, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
 import { SqliteGastronomyRepository } from "@gastronomy/database";
 import { printHtml } from "./printer";
+import { paperInventory } from "./printer-inventory";
 import { createPrintDiagnostics, type PrintDiagnostics } from "./print-diagnostics";
 import { cashSessionReportHtml } from "./cash-session-ticket";
 import { scheduledOrderBadge } from "./scheduled-order-ticket.cjs";
@@ -211,17 +212,17 @@ function orderTicketHtml(
   order: OrderDto,
   kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
   settings: AppSettingsDto,
+  profile: AppSettingsDto["printing"]["kitchen"],
 ) {
   const isKitchen = kind === "KITCHEN_ORDER";
-  const profile = isKitchen
-    ? settings.printing.kitchen
-    : settings.printing.bill;
   const template = settings.printing.receiptTemplate;
-  const paperMm = profile.paperWidth === "58mm" ? 58 : 72;
-  const marginMm = profile.paperWidth === "58mm" ? 2 : 1.5;
+  const paper = getPrinterPaperPreset(profile.paperWidth);
+  const sheet = paper.kind === "sheet";
+  const paperMm = paper.pageWidthMm;
+  const marginMm = paper.marginMm;
   const contentMm = paperMm - marginMm * 2;
-  const fontSizePx = profile.paperWidth === "58mm" ? 11.5 : 12.8;
-  const feedHeightMm = Math.max(0, profile.feedLinesBeforeCut) * 2.5;
+  const fontSizePx = sheet ? 14 : profile.paperWidth === "58mm" ? 11.5 : 12.8;
+  const feedHeightMm = sheet ? 0 : Math.max(0, profile.feedLinesBeforeCut) * 2.5;
   const printedAt = new Date();
   const dateLabel = printedAt.toLocaleDateString("es-AR");
   const timeLabel = printedAt.toLocaleTimeString("es-AR", {
@@ -275,7 +276,7 @@ function orderTicketHtml(
     order.deliveryFeeMinor > 0 ||
     order.depositMinor > 0;
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-    @page{size:${paperMm}mm auto;margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${contentMm}mm;margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.quantity{flex:0 0 auto;min-width:26px}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.halves{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}
+    @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.quantity{flex:0 0 auto;min-width:26px}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.halves{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}${sheet ? `.item,.scheduled-badge,.totals,.meta{break-inside:avoid;page-break-inside:avoid}.item{padding:5px 0}.detail{font-size:12px}.order-note{font-size:15px}.title{font-size:24px}.subtitle{font-size:16px}` : ""}
   </style></head><body><header class="center"><h1 class="title">${escapeHtml(isKitchen ? template.kitchenHeader || "COMANDA" : template.title || settings.businessName)}</h1>${!isKitchen && template.subtitle ? `<p class="subtitle">${escapeHtml(template.subtitle)}</p>` : ""}</header><section class="meta"><div class="meta-line">${isKitchen || template.showDate ? `<strong>${dateLabel} · ${timeLabel}</strong>` : "<span></span>"}${template.showOrderNumber || isKitchen ? `<strong>PEDIDO #${order.number}</strong>` : ""}</div><div class="meta-line">${template.showTable || isKitchen ? `<strong>${escapeHtml(typeLabel)}</strong>` : "<span></span>"}${template.showWaiter && order.waiterName ? `<span>Mozo: <strong>${escapeHtml(order.waiterName)}</strong></span>` : `<span>${escapeHtml(settings.printing.terminalLabel)}</span>`}</div>${isKitchen && order.kitchenPrintScope === "ADDED" && !(order as OrderDto & { isReprint?: boolean }).isReprint ? `<div class="center"><span class="reprint">AGREGADO</span></div>` : ((order as OrderDto & { isReprint?: boolean }).isReprint || ((order as OrderDto & { isReprint?: boolean }).isReprint === undefined && order.printCount > 0)) ? `<div class="center"><span class="reprint">REIMPRESIÓN</span></div>` : ""}</section>
   ${scheduledOrderBadge(order)}
   ${template.showCustomer && (order.customerNameSnapshot || order.customerPhoneSnapshot || order.deliveryAddressSnapshot) ? `<section class="info">${order.customerNameSnapshot ? `<strong>${escapeHtml(order.customerNameSnapshot)}</strong>` : ""}${order.customerPhoneSnapshot ? ` · ${escapeHtml(order.customerPhoneSnapshot)}` : ""}${order.deliveryAddressSnapshot ? `<br>${escapeHtml(order.deliveryAddressSnapshot)}` : ""}</section>` : ""}
@@ -298,7 +299,7 @@ function orderTicketHtml(
         }</section>`
       : ""
   }
-  ${(isKitchen && template.kitchenFooter) || (!isKitchen && (template.footer || template.nonFiscalLegend)) ? `<footer class="footer">${isKitchen && template.kitchenFooter ? lineBreaks(template.kitchenFooter) : ""}${!isKitchen && template.footer ? `<strong>${lineBreaks(template.footer)}</strong>` : ""}${!isKitchen && template.nonFiscalLegend ? `<br>${lineBreaks(template.nonFiscalLegend)}` : ""}</footer>` : ""}<div aria-hidden="true" style="height:${feedHeightMm}mm"></div></body></html>`;
+  ${(isKitchen && template.kitchenFooter) || (!isKitchen && (template.footer || template.nonFiscalLegend)) ? `<footer class="footer">${isKitchen && template.kitchenFooter ? lineBreaks(template.kitchenFooter) : ""}${!isKitchen && template.footer ? `<strong>${lineBreaks(template.footer)}</strong>` : ""}${!isKitchen && template.nonFiscalLegend ? `<br>${lineBreaks(template.nonFiscalLegend)}` : ""}</footer>` : ""}${sheet ? "" : `<div data-cut-feed aria-hidden="true" style="height:${feedHeightMm}mm"></div>`}</body></html>`;
 }
 
 async function printOrder(
@@ -312,7 +313,7 @@ async function printOrder(
       ? settings.printing.kitchen
       : settings.printing.bill;
   if (requireExplicitDevice && !isDirectKitchenPrinterConfigured(profile)) throw new Error("Seleccioná impresión directa y el comandero de cocina en Configuración.");
-  return printHtml(orderTicketHtml(order, kind, settings), profile, {
+  return printHtml((effective) => orderTicketHtml(order, kind, settings, effective), profile, {
     requireExplicitDevice,
     parent: mainWindow,
     onTiming: printTiming(),
@@ -322,15 +323,18 @@ async function printOrder(
 function printerTestHtml(
   kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
   settings: AppSettingsDto,
+  profile: AppSettingsDto["printing"]["kitchen"],
 ) {
   const kitchen = kind === "KITCHEN_ORDER";
-  const profile = kitchen ? settings.printing.kitchen : settings.printing.bill;
+  const paper = getPrinterPaperPreset(profile.paperWidth);
   const narrow = profile.paperWidth === "58mm";
   const terminal = settings.printing.terminalLabel.replace(/\s+/g, " ").trim().slice(0, narrow ? 32 : 42);
+  const sheet = paper.kind === "sheet";
+  const dimensions = sheet ? `${profile.paperWidth} · ${paper.pageWidthMm} × ${paper.pageHeightMm} mm` : (narrow ? "58 mm" : "80 mm");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Prueba de impresión</title>
-    <style>@page{margin:2mm}body{width:${narrow ? 54 : 68}mm;margin:0;font:13px/1.3 Arial,sans-serif;text-align:center}
+    <style>@page{${sheet ? `size:${paper.pageWidthMm}mm ${paper.pageHeightMm}mm;` : ""}margin:${sheet ? paper.marginMm : 2}mm}body{width:${sheet ? "100%" : `${narrow ? 54 : 68}mm`};margin:0;font:13px/1.3 Arial,sans-serif;text-align:center}
     h1{font-size:15px;margin:0}p{margin:2px 0}.terminal{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>
-    </head><body><h1>PRUEBA DE IMPRESIÓN</h1><p>${kitchen ? "Comanda de cocina" : "Cuenta del cliente"} · ${narrow ? 58 : 80} mm</p>
+    </head><body><h1>PRUEBA DE IMPRESIÓN</h1><p>${kitchen ? "Comanda de cocina" : "Cuenta del cliente"} · ${dimensions}</p>
     <p class="terminal">${escapeHtml(terminal)}</p></body></html>`;
 }
 
@@ -944,10 +948,11 @@ function registerIpcHandlers() {
       const report = appService.getCashSessionReport(payload.filters);
       const settings = localRepository.getSettings();
       const outcome = await printHtml(
-        cashSessionReportHtml(
+        (profile) => cashSessionReportHtml(
           report,
           settings,
           payload.sections,
+          profile,
         ),
         settings.printing.bill,
         { parent: mainWindow, skipPreview: true },
@@ -964,11 +969,12 @@ function registerIpcHandlers() {
   handleData("gastronomy:listPrinters", async () => {
     if (!mainWindow)
       throw new Error("La ventana principal no está disponible.");
-    const printers = await mainWindow.webContents.getPrintersAsync();
+    const printers = await paperInventory(await mainWindow.webContents.getPrintersAsync());
     return printers.map((printer) => ({
       name: printer.name,
       displayName: printer.displayName || printer.name,
-      isDefault: Boolean((printer as { isDefault?: boolean }).isDefault),
+      isDefault: Boolean(printer.isDefault),
+      detectedPaperWidth: printer.detectedPaperWidth,
     }));
   });
   handleData(
@@ -987,7 +993,7 @@ function registerIpcHandlers() {
           ? settings.printing.kitchen
           : settings.printing.bill;
       const outcome = await printHtml(
-        printerTestHtml(payload.kind, settings),
+        (effective) => printerTestHtml(payload.kind, settings, effective),
         { ...profile, copies: 1, feedLinesBeforeCut: Math.min(2, profile.feedLinesBeforeCut) },
         {
           parent: mainWindow,

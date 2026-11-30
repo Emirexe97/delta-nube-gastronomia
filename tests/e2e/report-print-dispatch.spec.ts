@@ -70,6 +70,7 @@ async function prepare(
             mode,
             deviceName,
             paperWidth: "58mm",
+            autoPaper: false,
             copies: 3,
           },
         },
@@ -122,6 +123,7 @@ test.afterEach(async () => {
 });
 
 test("report SYSTEM_DIALOG imprime vía diálogo nativo y cancelar no cierra caja", async () => {
+  test.skip(process.platform === "darwin", "macOS valida el destino en la vista previa del POS");
   await launch([], { success: false, reason: "Print job canceled" });
   const sessionId = await prepare("SYSTEM_DIALOG");
   expect(await readResult()).toEqual({
@@ -163,6 +165,7 @@ test("report SYSTEM_DIRECT usa impresora configurada y copias sin preview", asyn
 });
 
 test("report SYSTEM_DIRECT sin destino usa diálogo del sistema sin preview", async () => {
+  test.skip(process.platform === "darwin", "macOS valida el destino en la vista previa del POS");
   await launch([]);
   await prepare("SYSTEM_DIRECT");
   expect((await readResult()).printed).toBe(true);
@@ -211,6 +214,7 @@ test("report no imprime en otra impresora si la configurada está ausente", asyn
 });
 
 test("report SYSTEM_DIALOG no confunde un error real con cancelación", async () => {
+  test.skip(process.platform === "darwin", "macOS valida el destino en la vista previa del POS");
   await launch([], { success: false, reason: "Print job failed" });
   await prepare("SYSTEM_DIALOG");
   const result = await readResult();

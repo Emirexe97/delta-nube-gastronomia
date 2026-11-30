@@ -68,6 +68,44 @@ test("macOS graphic jobs reject a RAW queue, and ESC/POS requires its explicit n
   );
 });
 
+test("macOS rejects generic PostScript on ticket-printer queues, not on office printers", () => {
+  const driver = "Generic PostScript Printer";
+  const office = { name: "Office_Laser", description: driver };
+  const thermalQueues = [
+    {
+      name: "Caja_USB",
+      displayName: "Iridiscent POS",
+      options: { "printer-make-and-model": driver },
+    },
+    {
+      name: "Receipt",
+      description: driver,
+      options: { "device-uri": "usb://Printer/POS-80?serial=example" },
+    },
+  ];
+  for (const queue of thermalQueues) {
+    const graphic = { ...profile, deviceName: queue.name };
+    assert.throws(
+      () => resolvePrinterTarget(graphic, [queue, office], false, "darwin"),
+      /PostScript.*ESC\/POS/,
+    );
+    assert.equal(resolvePrinterTarget(graphic, [queue], false, "win32"), queue.name);
+    assert.equal(
+      resolvePrinterTarget({ ...graphic, mode: "ESC_POS" }, [queue], false, "darwin"),
+      queue.name,
+    );
+  }
+  assert.equal(
+    resolvePrinterTarget({ ...profile, deviceName: office.name }, [office], false, "darwin"),
+    office.name,
+  );
+  const withDriver = { name: "POS80_USB", options: { "printer-make-and-model": "POS80 Raster Driver" } };
+  assert.equal(
+    resolvePrinterTarget({ ...profile, deviceName: withDriver.name }, [withDriver], false, "darwin"),
+    withDriver.name,
+  );
+});
+
 test("macOS does not enqueue another thermal job on a reported offline or stopped queue", () => {
   const thermal = {
     ...profile,

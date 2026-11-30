@@ -7,10 +7,11 @@ import {
   type PrintTimingObserver,
   type PrintTimingOutcome,
 } from "./print-timing";
-import type { PrinterProfileDto } from "@gastronomy/contracts";
+import { getPrinterPaperPreset, type PrinterProfileDto } from "@gastronomy/contracts";
 import { resolvePrinterTarget, type PrinterDevice } from "./printer-routing";
+import { effectivePaperProfile, paperInventory } from "./printer-inventory";
 import { printCupsRaw } from "./cups-raw";
-import { encodeEscPosTicket } from "./escpos-ticket";
+import { renderThermalTicket } from "./thermal-ticket-image";
 export { resolvePrinterTarget } from "./printer-routing";
 
 type PrintOptions = {
@@ -24,6 +25,7 @@ type PrintOptions = {
 };
 
 export type PrintOutcome = "PRINTED" | "SKIPPED";
+type RenderTicket = (profile: PrinterProfileDto) => string;
 
 const previewWindows = new Set<BrowserWindow>();
 const previewPreload = join(__dirname, "print-preview-preload.js");
@@ -71,17 +73,20 @@ function backgroundE2e() {
     tempRoot: tmpdir(),
   });
 }
-function printSettings(profile: PrinterProfileDto, height = 297_000) {
+async function printSettings(contents: Electron.WebContents, profile: PrinterProfileDto, timing?: PrintTimingObserver): Promise<Electron.WebContentsPrintOptions> {
+  const preset = getPrinterPaperPreset(profile.paperWidth);
+  // Ask for the driver's standard named sheet, not a custom roll of the
+  // height of the document. Chromium can then paginate long orders/reports.
+  const pageSize = profile.paperWidth === "A4" || profile.paperWidth === "A5"
+    ? profile.paperWidth
+    : {
+        width: preset.pageWidthMm * 1000,
+        height: await measurePrintStage("layout", timing, () => contentHeightMicrons(contents)),
+      };
   return {
     copies: Math.max(1, profile.copies || 1),
     printBackground: false,
-    pageSize: {
-      // An 80 mm roll has a 72 mm printable area on common thermal drivers
-      // (including LR2000). Asking Chromium for an unsupported 80 mm imageable
-      // area can make silent printing fail before the job reaches Windows.
-      width: profile.paperWidth === "58mm" ? 58_000 : 72_000,
-      height,
-    },
+    pageSize,
   };
 }
 
@@ -142,12 +147,24 @@ function previewDocument(
   ticket: string,
   profile: PrinterProfileDto,
   initialMessage = "",
+  printers?: PrinterDevice[],
+  selectedDevice?: PrinterDevice,
 ) {
-  const contentMm = (profile.paperWidth === "58mm" ? 58 : 80) - 8;
-  const controls = `<style>@media screen{body{width:auto!important;margin:0!important}#print-preview-ticket{width:min(calc(100% - 32px),${contentMm}mm);margin:16px auto}}@media print{#print-preview-controls{display:none!important}#print-preview-ticket{display:contents}}</style><section id="print-preview-controls" style="position:sticky;top:0;z-index:9999;display:flex;gap:8px;align-items:center;padding:10px;background:#f3f4f6;border-bottom:1px solid #cbd5e1;font:14px system-ui,sans-serif"><button id="print-preview-print" type="button">Imprimir</button><button id="print-preview-cancel" type="button">Cancelar</button><span id="print-preview-error" role="alert" style="color:#b91c1c">${escapeText(initialMessage)}</span></section>`;
+  const preset = getPrinterPaperPreset(profile.paperWidth);
+  const contentMm = preset.pageWidthMm - preset.marginMm * 2;
+  const sheetStyle = preset.kind === "sheet" ? `@media screen{body{background:#eef1f4!important}#print-preview-ticket{box-sizing:border-box;background:white;box-shadow:0 1px 4px #0002;width:min(calc(100% - 24px),${preset.pageWidthMm}mm);min-height:${preset.pageHeightMm}mm;padding:${preset.marginMm}mm}}` : "";
+  const paperLabel = profile.autoPaper
+    ? `<span id="print-preview-paper">Papel ${selectedDevice?.detectedPaperWidth ? "detectado" : "de respaldo"}: ${escapeText(preset.label)}</span>`
+    : "";
+  const picker = printers
+    ? `<label for="print-preview-printer">Impresora</label><select id="print-preview-printer" ${profile.autoPaper ? "data-auto-paper" : ""} style="max-width:100%"><option value="">${printers.length ? "Elegí una impresora…" : "No hay impresoras disponibles"}</option>${printers.map((printer) =>
+        `<option value="${escapeText(printer.name)}"${printer.name === selectedDevice?.name ? " selected" : ""}>${escapeText(printer.displayName || printer.name)}</option>`,
+      ).join("")}</select>${paperLabel}`
+    : "";
+  const controls = `<style>@media screen{body{width:auto!important;margin:0!important}#print-preview-ticket{width:min(calc(100% - 32px),${contentMm}mm);margin:16px auto}}@media print{#print-preview-controls{display:none!important}#print-preview-ticket{display:contents}}</style><section id="print-preview-controls" style="position:sticky;top:0;z-index:9999;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;background:#f3f4f6;border-bottom:1px solid #cbd5e1;font:14px system-ui,sans-serif">${picker}<button id="print-preview-print" type="button">Imprimir</button><button id="print-preview-cancel" type="button">Cancelar</button><span id="print-preview-error" role="alert" style="color:#b91c1c">${escapeText(initialMessage)}</span></section>`;
   return ticket.includes("<body>")
     ? ticket
-        .replace("<body>", `<body>${controls}<main id="print-preview-ticket">`)
+        .replace("<body>", () => `<body>${controls}<style>${sheetStyle}</style><main id="print-preview-ticket">`)
         .replace("</body>", "</main></body>")
     : `${ticket}${controls}`;
 }
@@ -157,14 +174,21 @@ function isPreviewWindow(value: BrowserWindow) {
 }
 
 async function showPreview(
-  html: string,
+  renderTicket: RenderTicket,
   profile: PrinterProfileDto,
   parent?: BrowserWindow | null,
   initialMessage = "",
+  getDevices?: NonNullable<PrintOptions["getPrinters"]>,
 ): Promise<PrintOutcome> {
+  let printers = await getDevices?.();
+  let selected = profile.deviceName
+    ? printers?.find((device) => device.name === profile.deviceName)
+    : printers?.find((device) => device.isDefault);
+  let effective = effectivePaperProfile(profile, selected);
+  const preset = getPrinterPaperPreset(effective.paperWidth);
   const window = new BrowserWindow({
     parent: parent && !parent.isDestroyed() ? parent : undefined,
-    width: 560,
+    width: preset.kind === "sheet" ? Math.ceil(preset.pageWidthMm * 96 / 25.4) + 64 : 560,
     height: 760,
     show: false,
     title: "Vista previa de impresión",
@@ -194,40 +218,83 @@ async function showPreview(
     else resolveResult(outcome);
     if (!window.isDestroyed()) window.destroy();
   };
-  const print = async () => {
+  const loadPreview = (message: string) => withTimeout(
+    window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(previewDocument(
+      renderTicket(effective), effective, message, printers, selected,
+    ))}`),
+    LOAD_URL_TIMEOUT_MS, "Tiempo de espera agotado al cargar la vista previa de impresión.",
+  );
+  const changeDevice = async (requested: unknown) => {
+    if (!profile.autoPaper || !isPreviewWindow(window) || printing || typeof requested !== "string") return;
+    printing = true;
+    try {
+      selected = printers?.find((device) => device.name === requested);
+      effective = effectivePaperProfile(profile, selected);
+      await loadPreview("");
+    } catch (error) {
+      if (isPreviewWindow(window)) finish("SKIPPED", error instanceof Error ? error : new Error("Falló la vista previa."));
+    } finally { printing = false; }
+  };
+  const print = async (requestedDevice: unknown) => {
     if (!isPreviewWindow(window) || printing) return;
     printing = true;
     try {
-      const height = await contentHeightMicrons(window.webContents);
-      window.webContents.print(
-        { ...printSettings(profile, height), silent: false },
-        (success, reason) => {
-          printing = false;
-          if (settled || window.isDestroyed()) return;
-          if (success) finish("PRINTED");
-          else
-            window.webContents.send(
-              "print-preview:error",
-              reason || "Falló la impresión.",
-            );
-        },
-      );
+      let deviceName: string | null = null;
+      if (getDevices) {
+        if (typeof requestedDevice !== "string" || !requestedDevice.trim())
+          throw new Error("Elegí una impresora disponible antes de imprimir.");
+        printers = await getDevices();
+        deviceName = resolvePrinterTarget(
+          { ...profile, deviceName: requestedDevice },
+          printers,
+          true,
+        );
+        if (!deviceName)
+          throw new Error("La impresora elegida no está disponible. Reconectala y volvé a abrir la vista previa.");
+        const device = printers.find((item) => item.name === deviceName);
+        const next = effectivePaperProfile(profile, device);
+        if (profile.autoPaper && (next.paperWidth !== effective.paperWidth || deviceName !== selected?.name)) {
+          if (!isPreviewWindow(window)) return;
+          selected = device;
+          effective = next;
+          await loadPreview("Cambió la impresora o su papel. Revisá el formato y volvé a pulsar Imprimir.");
+          return;
+        }
+      }
+      if (!isPreviewWindow(window)) return;
+      const settings = await printSettings(contents, effective);
+      if (!isPreviewWindow(window)) return;
+      // When paper or driver safety depends on this queue, don't allow an OS
+      // dialog to silently change the destination after rendering the ticket.
+      const { success, reason } = await nativePrint(contents, {
+        ...settings,
+        silent: deviceName !== null,
+        ...(deviceName ? { deviceName } : {}),
+      });
+      if (!isPreviewWindow(window)) return;
+      if (success) finish("PRINTED");
+      else contents.send("print-preview:error", reason || "Falló la impresión.");
     } catch (error) {
-      printing = false;
-      if (!settled && !window.isDestroyed())
-        window.webContents.send(
+      if (isPreviewWindow(window))
+        contents.send(
           "print-preview:error",
           error instanceof Error ? error.message : "Falló la impresión.",
         );
+    } finally {
+      printing = false;
     }
   };
   const cancel = () => finish("SKIPPED");
-  const onPrint = (event: Electron.IpcMainEvent) => {
-    if (event.sender === window.webContents) print();
+  const onPrint = (event: Electron.IpcMainEvent, requestedDevice: unknown) => {
+    if (event.sender === contents) void print(requestedDevice);
   };
   const onCancel = (event: Electron.IpcMainEvent) => {
     if (event.sender === window.webContents) cancel();
   };
+  const onDevice = (event: Electron.IpcMainEvent, requested: unknown) => {
+    if (event.sender === contents) void changeDevice(requested);
+  };
+  ipcMain.on("print-preview:device", onDevice);
   ipcMain.on("print-preview:print", onPrint);
   ipcMain.on("print-preview:cancel", onCancel);
   window.on("closed", cancel);
@@ -243,13 +310,7 @@ async function showPreview(
   // A rejection can happen while loadURL is still pending; mark it observed immediately.
   void result.catch(() => undefined);
   try {
-    await withTimeout(
-      window.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(previewDocument(html, profile, initialMessage))}`,
-      ),
-      LOAD_URL_TIMEOUT_MS,
-      "Tiempo de espera agotado al cargar la vista previa de impresión.",
-    );
+    await loadPreview(initialMessage);
     if (!window.isDestroyed() && !backgroundE2e()) window.show();
   } catch (error) {
     finish(
@@ -263,6 +324,7 @@ async function showPreview(
     return await result;
   } finally {
     ipcMain.removeListener("print-preview:print", onPrint);
+    ipcMain.removeListener("print-preview:device", onDevice);
     ipcMain.removeListener("print-preview:cancel", onCancel);
     window.removeListener("closed", cancel);
     contents.removeListener("will-navigate", onNavigate);
@@ -299,13 +361,11 @@ async function dispatchWithoutPreview(
         "Tiempo de espera agotado al cargar el comprobante para imprimir.",
       ),
     );
-    const height = await measurePrintStage("layout", onTiming, () =>
-      contentHeightMicrons(window.webContents),
-    );
+    const settings = await printSettings(window.webContents, profile, onTiming);
     const result = await nativePrint(
       window.webContents,
       {
-        ...printSettings(profile, height),
+        ...settings,
         silent: false,
         ...(deviceName ? { deviceName } : {}),
       },
@@ -322,7 +382,7 @@ async function dispatchWithoutPreview(
 }
 
 export async function printHtml(
-  html: string,
+  renderTicket: RenderTicket,
   profile: PrinterProfileDto,
   options: PrintOptions = {},
 ): Promise<PrintOutcome> {
@@ -336,17 +396,35 @@ export async function printHtml(
       return owner.webContents.getPrintersAsync();
     });
   const escPos = profile.mode === "ESC_POS";
-  if (escPos && process.platform !== "darwin") {
+  // Printer tests also accept an unsaved settings draft over IPC.
+  if (escPos && getPrinterPaperPreset(profile.paperWidth).kind !== "roll")
+    throw new Error("Para A5 o A4 elegí una impresora de hojas y un modo de impresión del sistema. ESC/POS sólo admite rollos térmicos.");
+  const isMac = process.platform === "darwin";
+  const auto = profile.autoPaper === true;
+  const needsPicker = isMac || auto;
+  const loadDevices = async (target?: string) => {
+    const devices = await getPrinters();
+    return auto ? paperInventory(devices, target) : devices;
+  };
+  const showGraphicPreview = (message?: string) =>
+    showPreview(
+      renderTicket,
+      profile,
+      options.parent,
+      message,
+      needsPicker ? () => loadDevices() : undefined,
+    );
+  if (escPos && !isMac) {
     throw new Error("El modo térmico ESC/POS de este perfil requiere macOS. Elegí otro modo en Configuración > Impresión.");
   }
   if (options.forcePreview) {
     if (escPos) throw new Error("La vista previa gráfica requiere el modo Vista previa.");
-    return showPreview(html, profile, options.parent);
+    return showGraphicPreview();
   }
   if (profile.mode === "SYSTEM_DIALOG") {
-    return options.skipPreview
-      ? dispatchWithoutPreview(html, profile, undefined, options.onTiming)
-      : showPreview(html, profile, options.parent);
+    return options.skipPreview && !needsPicker
+      ? dispatchWithoutPreview(renderTicket(profile), profile, undefined, options.onTiming)
+      : showGraphicPreview();
   }
   if (escPos && !profile.deviceName.trim()) {
     throw new Error("Seleccioná la impresora térmica por nombre para usar ESC/POS.");
@@ -359,7 +437,7 @@ export async function printHtml(
     printers = await measurePrintStage(
       "getPrinters",
       options.onTiming,
-      getPrinters,
+      () => loadDevices(profile.deviceName),
     );
   } catch (error) {
     if (escPos || options.requireExplicitDevice) {
@@ -378,16 +456,16 @@ export async function printHtml(
         `No se encontró la impresora configurada: ${profile.deviceName}.`,
       );
     }
-    return options.skipPreview
-      ? dispatchWithoutPreview(html, profile, undefined, options.onTiming)
-      : showPreview(
-          html,
-          profile,
-          options.parent,
-          "No se encontró una impresora disponible.",
-        );
+    if (options.skipPreview && !needsPicker)
+      return dispatchWithoutPreview(renderTicket(profile), profile, undefined, options.onTiming);
+    return showGraphicPreview(
+      isMac && printers.length
+        ? "No se encontró una impresora predeterminada. Elegí una de la lista."
+        : "No se encontró una impresora disponible.",
+    );
   }
 
+  const effective = effectivePaperProfile(profile, printers.find((device) => device.name === target));
   return runSerializedSilentPrint<PrintOutcome>(async () => {
     const window = new BrowserWindow({
       show: false,
@@ -402,43 +480,27 @@ export async function printHtml(
       await measurePrintStage("loadURL", options.onTiming, () =>
         withTimeout(
           window.loadURL(
-            `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+            `data:text/html;charset=utf-8,${encodeURIComponent(renderTicket(effective))}`,
           ),
           LOAD_URL_TIMEOUT_MS,
           "Tiempo de espera agotado al cargar el comprobante para imprimir.",
         ),
       );
       if (escPos) {
-        const ticket = await measurePrintStage("layout", options.onTiming, async () => {
-          // Preserve the same visible fields as the graphical receipt. Separate
-          // CSS grid/flex columns explicitly for the printer's fixed-width font.
-          const text: string = await withTimeout(
-            window.webContents.executeJavaScript(String.raw`(() => {
-              const rows = document.querySelectorAll(".row, .columns, .meta-line, .item-main, .product, .scheduled-datetime");
-              for (const row of Array.from(rows).reverse()) {
-                const display = getComputedStyle(row).display;
-                if (display !== "grid" && display !== "flex") continue;
-                const cells = Array.from(row.children, cell => cell.innerText.trim().replace(/\s+/g, " "));
-                row.textContent = cells.filter(Boolean).join(display === "grid" ? "\t" : " ");
-                row.style.display = "block";
-                row.style.whiteSpace = "pre-wrap";
-              }
-              return document.body.innerText;
-            })()`),
-            LAYOUT_TIMEOUT_MS,
-            "Tiempo de espera agotado al preparar el ticket térmico.",
-          );
-          return encodeEscPosTicket(text, profile);
-        });
+        const ticket = await measurePrintStage("layout", options.onTiming, () =>
+          withTimeout(
+            renderThermalTicket(window.webContents, effective),
+            SILENT_PRINT_TIMEOUT_MS,
+            "Tiempo de espera agotado al preparar la imagen del ticket. No se envió la impresión.",
+          ),
+        );
         await measurePrintStage("nativeprint", options.onTiming, () => printCupsRaw(target, ticket));
         return "PRINTED";
       }
-      const height = await measurePrintStage("layout", options.onTiming, () =>
-        contentHeightMicrons(window.webContents),
-      );
+      const settings = await printSettings(window.webContents, effective, options.onTiming);
       const result = await nativePrint(
         window.webContents,
-        { ...printSettings(profile, height), silent: true, deviceName: target },
+        { ...settings, silent: true, deviceName: target },
         options.onTiming,
       );
       if (!result.success) throw new Error(result.reason || "Falló la impresión directa.");

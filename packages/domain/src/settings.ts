@@ -1,4 +1,4 @@
-import type { AppSettingsDto } from "@gastronomy/contracts";
+import { isPrinterPaperWidth, PRINTER_PAPER_PRESETS, type AppSettingsDto } from "@gastronomy/contracts";
 
 export function assertAppSettings(settings: AppSettingsDto) {
   if (!settings.businessName.trim())
@@ -13,6 +13,12 @@ export function assertAppSettings(settings: AppSettingsDto) {
       "La configuración de mitad y mitad debe ser verdadera o falsa.",
     );
   for (const profile of [settings.printing.kitchen, settings.printing.bill]) {
+    if (profile.autoPaper !== undefined && typeof profile.autoPaper !== "boolean")
+      throw new Error("La selección automática de papel debe estar activada o desactivada.");
+    if (!isPrinterPaperWidth(profile.paperWidth))
+      throw new Error("Elegí un ancho de papel válido para cada perfil de impresión.");
+    if (profile.mode === "ESC_POS" && PRINTER_PAPER_PRESETS[profile.paperWidth].kind === "sheet")
+      throw new Error("El modo ESC/POS sólo admite rollos térmicos.");
     if (!profile.profileName.trim())
       throw new Error("Cada perfil de impresión necesita un nombre.");
     if (

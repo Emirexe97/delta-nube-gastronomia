@@ -4,6 +4,7 @@ import type {
   CashSessionReportPrintSections,
   CashSessionReportWaiterDto,
 } from "@gastronomy/contracts";
+import { getPrinterPaperPreset } from "@gastronomy/contracts";
 import {
   cashClosingTotals,
   cashOutflowGroups,
@@ -24,13 +25,15 @@ export function cashSessionReportHtml(
   report: CashSessionReportDto,
   settings: AppSettingsDto,
   sections?: CashSessionReportPrintSections,
+  profile = settings.printing.bill,
 ) {
   const session = report.session;
-  const profile = settings.printing.bill;
-  const paperMm = profile.paperWidth === "58mm" ? 58 : 72;
-  const marginMm = profile.paperWidth === "58mm" ? 2 : 1.5;
+  const paper = getPrinterPaperPreset(profile.paperWidth);
+  const sheet = paper.kind === "sheet";
+  const paperMm = paper.pageWidthMm;
+  const marginMm = paper.marginMm;
   const contentMm = paperMm - marginMm * 2;
-  const fontSizePx = profile.paperWidth === "58mm" ? 12.8 : 14.1;
+  const fontSizePx = sheet ? 14 : profile.paperWidth === "58mm" ? 12.8 : 14.1;
   const money = (value: unknown) => escapeHtml(formatMoney(Number(value) || 0));
   const date = (value: unknown) =>
     value
@@ -254,13 +257,14 @@ export function cashSessionReportHtml(
         : `<p class="hint">Sin egresos en efectivo registrados.</p>`;
 
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Informe de caja #${escapeHtml(session.number)}</title><style>
-    @page{size:${paperMm}mm auto;margin:${marginMm}mm}
-    *{box-sizing:border-box}body{font-family:Verdana,Arial,sans-serif;width:${contentMm}mm;margin:0;color:#000;background:#fff;font-size:${fontSizePx}px;font-weight:400;line-height:1.35;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+    @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}
+    *{box-sizing:border-box}body{font-family:Verdana,Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;background:#fff;font-size:${fontSizePx}px;font-weight:400;line-height:1.35;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
     h1,h2,h3,p{margin:0}.center{text-align:center}.title{font-size:18px;font-weight:900;line-height:1.15;text-transform:uppercase}.subtitle{font-size:14px;font-weight:700;margin:5px 0 3px}.terminal{font-size:12px}.state{display:inline-block;border:1px solid #000;padding:2px 6px;margin:7px 0;font-size:12px;font-weight:700;text-transform:uppercase}
     .metadata{padding:7px 0;border-top:1px solid #000}.meta-line{margin:3px 0;font-size:12px}.meta-line strong{font-weight:700}.section-title{font-size:12px;font-weight:900;text-transform:uppercase;letter-spacing:.5px;margin:12px 0 5px;padding-top:7px;border-top:1px solid #000;break-after:avoid}
     .row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:8px;margin:5px 0;line-height:1.3;break-inside:avoid}.row>span:first-child{min-width:0;overflow-wrap:anywhere}.row strong,.row>span:last-child:not(:first-child){font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}.total,.key-total{font-size:${profile.paperWidth === "58mm" ? 14 : 16}px;font-weight:900;border-top:1px solid #000;padding-top:6px;margin-top:7px}.difference{border-top:1px dashed #000;padding-top:5px;font-weight:700}
     .outflow-group .section-title{border:0;margin:7px 0 3px;padding:0;text-transform:none;letter-spacing:0}.outflow-item{margin:4px 0;break-inside:avoid}.outflow-reason{overflow-wrap:anywhere;word-break:break-word}.outflow-item .row{gap:4px;margin:0}.outflow-meta{font-size:11px;line-height:1.2;margin-top:1px}.delivery-summary{break-inside:avoid}
     .closing-result{border:2px solid #000;padding:8px 6px;margin:6px 0 10px}.closing-result .section-title{border:0;padding:0;margin:0 0 5px}.result-status{font-size:13px;text-transform:uppercase;font-weight:900;margin-bottom:6px}.hint{font-size:12px;margin-top:6px;line-height:1.3}.divider{border-top:1px dashed #000;margin:8px 0}.notice{border:1px dashed #000;padding:6px;font-size:12px;margin:6px 0}.printed-footer{font-size:12px;margin:10px 0 4px}.waiter-group{margin:8px 0;break-inside:avoid}.waiter-name-row{font-weight:900}.waiter-table-row{padding-left:8px}.waiter-total-row{border-top:1px dashed #000;padding-top:4px}
+    ${sheet ? `@media screen{body{width:min(100%,${contentMm}mm);margin:0 auto;padding:0}}.section-title{font-size:15px;margin-top:16px}.meta-line,.hint,.notice,.outflow-meta{font-size:13px}.row{margin:7px 0;break-inside:avoid;page-break-inside:avoid}.outflow-item,.waiter-group,.closing-result,.delivery-summary{break-inside:avoid;page-break-inside:avoid}.total,.key-total{font-size:18px}.closing-result{padding:12px;margin:10px 0 14px}.closing-result .section-title{font-size:15px}.result-status{font-size:17px}.sales-summary,.closing-result{break-inside:avoid;page-break-inside:avoid}` : ""}
   </style></head><body>
     <header class="center"><h1 class="title">${escapeHtml(settings.businessName)}</h1><h2 class="subtitle">INFORME DE CAJA #${escapeHtml(session.number)}</h2><p class="terminal">${escapeHtml(settings.printing.terminalLabel)}</p><p class="state">${closed ? "Cierre de caja" : "Informe provisorio"}</p></header>
     <section class="metadata"><p class="meta-line"><strong>Día comercial:</strong> ${escapeHtml(session.businessDate)}</p><p class="meta-line"><strong>Apertura:</strong> ${date(session.openedAt)}</p><p class="meta-line"><strong>Cierre:</strong> ${closed ? date(session.closedAt) : "En curso"}</p><p class="meta-line"><strong>Responsable:</strong> ${escapeHtml(session.openedByName)}</p></section>
@@ -272,6 +276,6 @@ export function cashSessionReportHtml(
     <section>${heading("Detalle de egresos en efectivo")}${outflowSection}</section>
     ${optionalSections}
     <footer class="center printed-footer"><div class="divider"></div><strong>Impreso:</strong> ${escapeHtml(new Date().toLocaleString("es-AR", { timeZone: "America/Buenos_Aires", hourCycle: "h23" }))}<p>Informe interno · No fiscal</p></footer>
-    <div aria-hidden="true" style="height:${Math.max(0, profile.feedLinesBeforeCut) * 3.5}mm"></div>
+    ${sheet ? "" : `<div data-cut-feed aria-hidden="true" style="height:${Math.max(0, profile.feedLinesBeforeCut) * 3.5}mm"></div>`}
   </body></html>`;
 }
