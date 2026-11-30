@@ -1,0 +1,16 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "../../apps/gastronomy-portal/public/portal-assets/site.css",
+        "../../apps/gastronomy-portal/public/portal-assets/simbolo.png",
+        "../../apps/gastronomy-portal/public/portal-assets/marca.png",
+        "../../apps/gastronomy-portal/public/portal-assets/inter-latin-variable.woff2",
+        "../../apps/gastronomy-portal/public/portal-assets/inter-OFL.txt"
+      ]
+    }
+  }
+}

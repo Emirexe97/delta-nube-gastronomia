@@ -4,6 +4,8 @@ const ACCOUNT_PASSWORD_MAX_LENGTH = 128;
 const status = document.querySelector("#status");
 if (status) status.tabIndex = -1;
 const form = document.querySelector("#form");
+const stepLabel = document.querySelector("#step-label");
+const completionNext = document.querySelector("#completion-next");
 const route = location.pathname;
 function message(text, error = false) {
   if (!status) return;
@@ -11,11 +13,21 @@ function message(text, error = false) {
   status.classList.toggle("error", error);
 }
 async function send(path, body) {
-  const response = await fetch(api + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch(api + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(
+      "No pudimos conectar. Revisá tu conexión e intentá de nuevo.",
+    );
+  }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     const error = new Error(
@@ -33,12 +45,15 @@ async function send(path, body) {
 }
 
 if (form) {
+  form.hidden = false;
   const isReset = route.includes("recuperar");
   let token = new URLSearchParams(location.hash.slice(1)).get("token");
   if (token)
     history.replaceState(null, "", location.pathname + location.search);
   const title = document.querySelector("#title");
   const intro = document.querySelector("#intro");
+  const initialTitle = title.textContent;
+  const initialIntro = intro.textContent;
   const email = form.elements.email;
   let requestBusy = false;
   let waitingForLink = false;
@@ -47,8 +62,23 @@ if (form) {
   let changeButton;
   let registrationEnabled = true;
   let viewRevision = 0;
+  function setStep(value) {
+    if (stepLabel) stepLabel.textContent = value;
+  }
+  function showNext(kind) {
+    if (!completionNext) return;
+    const anchor = completionNext.querySelector("a");
+    if (!anchor) return;
+    anchor.href = kind === "registration" ? "/descargas/" : "/";
+    anchor.textContent =
+      kind === "registration" ? "Descargar el programa" : "Volver al portal";
+    completionNext.hidden = false;
+  }
+  if (completionNext) completionNext.hidden = true;
+  setStep(token ? "Paso 2 de 2" : "Paso 1 de 2");
   if (email) email.maxLength = 254;
   function renderCompletionForm() {
+    if (completionNext) completionNext.hidden = true;
     form.hidden = false;
     title.textContent = isReset
       ? "Elegí una nueva contraseña"
@@ -111,19 +141,27 @@ if (form) {
     changeButton = undefined;
     waitingForLink = false;
     requestBusy = false;
+    message("");
     history.replaceState(null, "", location.pathname + location.search);
-    if (registrationEnabled) renderCompletionForm();
-    else {
+    if (registrationEnabled) {
+      renderCompletionForm();
+      setStep("Paso 2 de 2");
+      form.querySelector("input")?.focus();
+    } else {
       form.hidden = true;
-      title.textContent = "El registro todavía no está disponible";
-      intro.textContent =
-        "Volvé a consultar más adelante o descargá el programa.";
+      title.textContent = isReset
+        ? "La recuperación no está disponible"
+        : "El registro todavía no está disponible";
+      intro.textContent = isReset
+        ? "No podemos enviar enlaces para cambiar la contraseña en este momento. Volvé a la aplicación e intentá más tarde."
+        : "Volvé a consultar más adelante o descargá el programa.";
+      setStep("No disponible");
     }
   });
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (requestBusy || waitingForLink) return;
+    if (!registrationEnabled || requestBusy || waitingForLink) return;
     if (!form.reportValidity()) return;
     const button = form.querySelector('button[type="submit"]');
     const requestView = viewRevision;
@@ -153,6 +191,8 @@ if (form) {
           ? "Ya podés iniciar sesión en el programa de escritorio."
           : "Descargá el programa e iniciá sesión para empezar tu prueba. Los 30 días corridos comienzan con tu primer ingreso exitoso.";
         form.hidden = true;
+        setStep("Listo");
+        showNext(isReset ? "recovery" : "registration");
         message("Listo.");
         status.focus();
       } else {
@@ -166,6 +206,10 @@ if (form) {
           "Si el correo puede continuar el proceso, vas a recibir un mensaje. Revisá también correo no deseado.",
         );
         waitingForLink = true;
+        title.textContent = "Revisá tu correo";
+        intro.textContent = isReset
+          ? "Abrí el enlace del mensaje para elegir una contraseña nueva."
+          : "Abrí el enlace del mensaje para completar los datos de tu negocio.";
         emailInput.readOnly = true;
         button.hidden = true;
         let countdown = 60;
@@ -175,13 +219,19 @@ if (form) {
         changeButton.type = "button";
         changeButton.textContent = "Cambiar correo";
         changeButton.addEventListener("click", () => {
+          if (requestBusy) return;
           clearInterval(resendTimer);
           waitingForLink = false;
-          email.readOnly = false;
+          emailInput.readOnly = false;
           button.hidden = false;
           resendButton.remove();
           changeButton.remove();
           emailInput.focus();
+          title.textContent = initialTitle;
+          intro.textContent = initialIntro;
+          button.textContent = "Enviar enlace";
+          setStep("Paso 1 de 2");
+          message("");
         });
         const tick = () => {
           resendButton.disabled = countdown > 0;
@@ -199,6 +249,7 @@ if (form) {
           const resendView = viewRevision;
           requestBusy = true;
           resendButton.disabled = true;
+          changeButton.disabled = true;
           try {
             await send(
               isReset ? "password-reset/start" : "registration/start",
@@ -210,16 +261,23 @@ if (form) {
               "Si el correo puede continuar el proceso, vas a recibir un mensaje. Revisá también correo no deseado.",
             );
             tick();
+            clearInterval(resendTimer);
             resendTimer = setInterval(tick, 1000);
           } catch (error) {
             if (resendView !== viewRevision) return;
             message(error.message, true);
             resendButton.disabled = false;
           } finally {
-            if (resendView === viewRevision) requestBusy = false;
+            if (resendView === viewRevision) {
+              requestBusy = false;
+              changeButton.disabled = false;
+            }
           }
         });
         form.after(resendButton, changeButton);
+        resendButton.classList.add("secondary-action");
+        changeButton.classList.add("secondary-action");
+        setStep("Paso 2 de 2");
       }
     } catch (error) {
       if (requestView !== viewRevision) return;
@@ -230,7 +288,10 @@ if (form) {
       ) {
         token = null;
         title.textContent = "El enlace ya no es válido";
-        intro.textContent = "Podés solicitar un enlace nuevo para continuar.";
+        intro.textContent = isReset
+          ? "Solicitá un nuevo enlace para cambiar tu contraseña."
+          : "Podés solicitar un enlace nuevo para continuar.";
+        setStep("Paso 1 de 2");
         form.replaceChildren();
         const label = document.createElement("label");
         label.htmlFor = "email";
@@ -246,6 +307,7 @@ if (form) {
         submit.type = "submit";
         submit.textContent = "Solicitar otro enlace";
         form.append(label, input, submit);
+        input.focus();
       }
       message(error.message, true);
       status.focus();
@@ -266,10 +328,20 @@ if (form) {
       const config = await response.json();
       if (config.registrationEnabled === false) {
         registrationEnabled = false;
+        viewRevision += 1;
+        token = null;
+        clearInterval(resendTimer);
+        resendButton?.remove();
+        changeButton?.remove();
+        message("");
         form.hidden = true;
-        title.textContent = "El registro todavía no está disponible";
-        intro.textContent =
-          "Volvé a consultar más adelante o descargá el programa.";
+        title.textContent = isReset
+          ? "La recuperación no está disponible"
+          : "El registro todavía no está disponible";
+        intro.textContent = isReset
+          ? "No podemos enviar enlaces para cambiar la contraseña en este momento. Volvé a la aplicación e intentá más tarde."
+          : "Volvé a consultar más adelante o descargá el programa.";
+        setStep("No disponible");
       }
     } catch {
       // Do not block form use if only the optional public configuration is unavailable.
@@ -293,39 +365,56 @@ if (list) {
         ["macX64", "macOS (Intel)"],
       ];
       let any = false;
-      for (const [key, label] of entries) {
+      const unavailable = new Set();
+      list.replaceChildren();
+      for (const [key, platform] of entries) {
         const item = config.downloads?.[key];
         if (
           !item ||
           typeof item.url !== "string" ||
-          typeof item.label !== "string"
-        )
+          typeof item.label !== "string" ||
+          !item.url.trim() ||
+          !item.label.trim()
+        ) {
+          unavailable.add(platform);
           continue;
+        }
         let url;
         try {
           url = new URL(item.url, location.origin);
-          if (url.origin !== location.origin && url.protocol !== "https:")
+          if (url.origin !== location.origin && url.protocol !== "https:") {
+            unavailable.add(platform);
             continue;
+          }
         } catch {
+          unavailable.add(platform);
           continue;
         }
-        if (url.protocol !== "https:" && url.origin !== location.origin)
-          continue;
         const li = document.createElement("li");
+        li.className = "download-entry";
         const anchor = document.createElement("a");
         anchor.href = url.href;
         anchor.textContent = item.label;
         anchor.rel = "noopener";
-        li.append(document.createTextNode(`${label}: `), anchor);
+        anchor.className = "download-link";
+        li.append(anchor);
         list.append(li);
         any = true;
       }
+      if (unavailable.size) {
+        const li = document.createElement("li");
+        li.className = "download-unavailable";
+        li.textContent = `Aún no hay descarga disponible para: ${Array.from(unavailable).join(", ")}.`;
+        list.append(li);
+      }
       note.textContent = any
-        ? "Elegí tu versión para descargar."
-        : "Todavía no hay instaladores disponibles. Volvé a consultar más adelante.";
+        ? unavailable.size
+          ? "Elegí tu versión para descargar. Si falta la de tu equipo, solicitá asistencia oficial más abajo."
+          : "Elegí la versión que corresponde a tu equipo."
+        : "En este momento no hay enlaces de descarga publicados. Solicitá asistencia oficial más abajo para continuar.";
     } catch {
       note.textContent =
-        "No pudimos consultar las descargas. Probá de nuevo más tarde.";
+        "No pudimos consultar las descargas en este momento. Solicitá asistencia oficial más abajo para continuar.";
       note.classList.add("error");
     }
   })();

@@ -5,41 +5,113 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f5f7fa" />
     <title>Descargas — Delta Nube Gastronomía</title>
+    <link rel="icon" href="/portal-assets/simbolo.png" type="image/png" />
+    <link rel="stylesheet" href="/portal-assets/site.css" />
     <link rel="stylesheet" href="/public-assets/account.css" />
     <script src="/public-assets/account.js" defer></script>
   </head>
-  <body>
+  <body class="page-account">
     <a class="skip" href="#main">Saltar al contenido</a>
-    <header>
-      <a class="brand" href="/">DELTA NUBE <span>/ GASTRONOMÍA</span></a
-      ><a href="/registro/">Probar gratis</a>
+    <header class="wrap nav">
+      <a class="brand" href="/" aria-label="Delta Nube Gastronomía, inicio">
+        <img src="/portal-assets/simbolo.png" alt="" width="42" height="42" />
+        <img src="/portal-assets/marca.png" alt="" width="146" height="39" />
+      </a>
+      <nav class="navlinks account-nav" aria-label="Navegación principal">
+        <a href="/registro/">Crear cuenta</a>
+        <a href="/descargas/" aria-current="page">Descargas</a>
+        <a href="/recuperar/">Recuperar acceso</a>
+      </nav>
     </header>
-    <main id="main" class="shell">
-      <section class="intro">
-        <p class="eyebrow">DELTA NUBE PARA ESCRITORIO</p>
-        <h1>Descargá el programa.</h1>
-        <p>
-          Elegí la versión para tu equipo. Los enlaces disponibles se muestran
-          acá.
-        </p>
-      </section>
-      <section class="card">
-        <h2>Descargas disponibles</h2>
-        <p id="downloads-status" role="status" aria-live="polite">
-          Consultando versiones disponibles…
-        </p>
-        <ul id="downloads" class="downloads"></ul>
-        <p>
-          ¿Todavía no está disponible para tu equipo? Volvé a consultar más
-          adelante.
-        </p>
-        <a class="button" href="/registro/">Probar gratis 30 días</a>
+    <main id="main" class="wrap account-main">
+      <a class="back-link" href="/"
+        ><span aria-hidden="true">←</span> Volver al inicio</a
+      >
+      <div class="account-layout">
+        <div class="account-intro">
+          <span class="eyebrow">Programa de escritorio</span>
+          <h1>Descargá <span>el programa.</span></h1>
+          <p class="muted-lead">
+            Desde la computadora donde vas a trabajar, elegí el instalador de
+            Windows o Mac. Después te guiamos hasta el primer cobro.
+          </p>
+        </div>
+        <section class="account-card" aria-labelledby="devices">
+          <span class="panel-label">Instaladores oficiales</span>
+          <h2 id="devices">Elegí tu equipo</h2>
+          <p id="downloads-status" role="status">
+            Consultando versiones disponibles…
+          </p>
+          <ul id="downloads" class="downloads"></ul>
+          <noscript
+            ><p>
+              Para consultar los instaladores, activá JavaScript o solicitá
+              asistencia.
+            </p></noscript
+          >
+          <div class="card-foot">
+            ¿No encontrás tu versión?
+            <a href="https://deltanubeweb.com/gastronomia/#contacto"
+              >Solicitar asistencia oficial</a
+            >
+          </div>
+        </section>
+        <aside class="account-tip" aria-label="Recomendación">
+          <strong>Cómo elegir la versión</strong>
+          <p>
+            En Windows, usá un equipo x64. En Mac, abrí el menú Apple → Acerca
+            de esta Mac: si dice «Chip Apple», elegí Apple Silicon; si dice
+            «Procesador Intel», elegí Intel.
+          </p>
+        </aside>
+      </div>
+      <section class="install-guide" aria-labelledby="first-run">
+        <span class="eyebrow">Después de la descarga</span>
+        <h2 id="first-run">Instalación y primer inicio</h2>
+        <ol class="install-steps">
+          <li>
+            <h3>Instalá el POS</h3>
+            <p>
+              Abrí el archivo desde Descargas. En Windows, seguí el asistente.
+              En Mac, abrí el DMG y arrastrá la app a Aplicaciones. Si el
+              sistema impide abrirla, pedí asistencia.
+            </p>
+          </li>
+          <li>
+            <h3>Prepará el acceso local</h3>
+            <p>
+              En una instalación nueva, el PIN inicial de fábrica es
+              <strong>1234</strong>, salvo que te hayan indicado otro. Configurá
+              tu PIN personal de administrador.
+            </p>
+          </li>
+          <li>
+            <h3>Activá este equipo</h3>
+            <p>
+              Con Internet, abrí <strong>Configuración → Licencia</strong>. Usá
+              el correo y la contraseña del negocio y elegí
+              <strong>Ingresar y activar este equipo</strong>. ¿Todavía no los
+              tenés? <a href="/registro/">Creá tu cuenta</a>.
+            </p>
+          </li>
+          <li>
+            <h3>Cobrá tu primer pedido</h3>
+            <p>
+              Elegí <strong>Preparar mi local</strong>, cargá un producto con
+              precio, abrí caja y registrá el cobro. El tutorial es opcional: es
+              una práctica y no registra ventas.
+            </p>
+          </li>
+        </ol>
       </section>
     </main>
-    <footer>
-      <a href="/registro/">Crear cuenta</a
-      ><a href="/recuperar/">Recuperar contraseña</a
-      ><a href="/descargas/">Descargas</a><span>© Delta Nube Gastronomía</span>
+    <footer class="wrap footer">
+      <span>© Delta Nube Gastronomía</span>
+      <div class="footer-links">
+        <a href="/">Portal gastronómico</a>
+        <a href="/ayuda/">Ayuda</a>
+        <a href="/recuperar/">Recuperar contraseña</a>
+      </div>
     </footer>
   </body>
 </html>

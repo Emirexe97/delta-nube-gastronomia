@@ -16,6 +16,14 @@
 
 ## Habilitación: requisitos antes de producción
 
+### Del instalador al primer cobro
+
+En el primer inicio, configurá el PIN personal y activá la cuenta desde **Configuración → Licencia**. El tutorial automático se ofrece después de la activación y usa datos de práctica. En **Preparar mi local**, el Resumen muestra el siguiente paso con los datos reales: confirmar modalidades, crear o importar productos con precio, abrir caja, tomar un pedido y cobrarlo. El nombre del negocio y la prueba de impresora se pueden revisar sin bloquear la venta. Una venta registrada en la base retira la guía incluso después de cerrar el turno o reiniciar.
+
+La página de descargas explica cómo elegir Windows x64, Mac Apple Silicon o Mac Intel y cómo pedir instalación asistida si falta el archivo. En la regresión `tests/e2e/self-service-journey.spec.ts` el navegador descarga un archivo inofensivo de prueba; el POS usa Electron y SQLite en un perfil vacío, con activación local, cobro por interfaz y comprobación tras reiniciar offline. Esto no instala un binario comercial, no envía correo externo y no publica servicios.
+
+### Lista para autorizar la publicación
+
 No activar el registro sólo porque compilaron los servicios. Primero validar en staging separado:
 
 - [ ] Cliente nuevo compatible (`trialProtocol: 1`) y servicios de licencias/Pedidos de esta entrega. Clientes anteriores reciben «actualizar aplicación» sin consumir el trial. Un servicio Pedidos anterior podría ignorar la vigencia del ticket: no mezclar versiones.

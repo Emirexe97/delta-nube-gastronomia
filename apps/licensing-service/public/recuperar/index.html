@@ -5,48 +5,90 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f5f7fa" />
     <title>Recuperar acceso — Delta Nube Gastronomía</title>
+    <link rel="icon" href="/portal-assets/simbolo.png" type="image/png" />
+    <link rel="stylesheet" href="/portal-assets/site.css" />
     <link rel="stylesheet" href="/public-assets/account.css" />
     <script src="/public-assets/account.js" defer></script>
   </head>
-  <body>
+  <body class="page-account">
     <a class="skip" href="#main">Saltar al contenido</a>
-    <header>
-      <a class="brand" href="/">DELTA NUBE <span>/ GASTRONOMÍA</span></a
-      ><a href="/registro/">Crear cuenta</a>
+    <header class="wrap nav">
+      <a class="brand" href="/" aria-label="Delta Nube Gastronomía, inicio">
+        <img src="/portal-assets/simbolo.png" alt="" width="42" height="42" />
+        <img src="/portal-assets/marca.png" alt="" width="146" height="39" />
+      </a>
+      <nav class="navlinks account-nav" aria-label="Navegación principal">
+        <a href="/registro/">Crear cuenta</a>
+        <a href="/descargas/">Descargas</a>
+        <a href="/recuperar/" aria-current="page">Recuperar acceso</a>
+      </nav>
     </header>
-    <main id="main" class="shell">
-      <section class="intro">
-        <p class="eyebrow">VOLVÉ A ENTRAR</p>
-        <h1>Recuperá tu acceso.</h1>
-        <p>
-          Te enviamos un enlace seguro a tu correo para que elijas una nueva
-          contraseña.
-        </p>
-      </section>
-      <section class="card">
-        <h2 id="title">Restablecer contraseña</h2>
-        <p id="intro">Ingresá el correo asociado a tu cuenta.</p>
-        <form id="form" novalidate>
-          <label for="email">Correo electrónico</label
-          ><input
-            id="email"
-            name="email"
-            type="email"
-            autocomplete="email"
-            required
-          /><button type="submit">Enviar enlace</button>
-        </form>
-        <p id="status" role="status" aria-live="polite"></p>
-        <nav>
-          <a href="/registro/">Crear cuenta</a
-          ><a href="/descargas/">Descargar el programa</a>
-        </nav>
-      </section>
+    <main id="main" class="wrap account-main">
+      <a class="back-link" href="/"
+        ><span aria-hidden="true">←</span> Volver al inicio</a
+      >
+      <div class="account-layout">
+        <div class="account-intro">
+          <span class="eyebrow">Acceso al negocio</span>
+          <h1>Recuperá <span>tu acceso.</span></h1>
+          <p class="muted-lead">
+            Pedí un enlace para elegir una contraseña nueva. Después, volvé al
+            programa de escritorio e ingresá con tu correo.
+          </p>
+        </div>
+        <section class="account-card" aria-labelledby="title">
+          <span id="step-label" class="panel-label">Paso 1 de 2</span>
+          <h2 id="title">Restablecer contraseña</h2>
+          <p id="intro">
+            Ingresá el correo asociado a tu cuenta para solicitar el enlace.
+          </p>
+          <form id="form" method="post" novalidate hidden>
+            <label for="email">Correo electrónico</label>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              placeholder="nombre@tulocal.com"
+              autocomplete="email"
+              maxlength="254"
+              required
+            />
+            <button type="submit">Enviar enlace</button>
+          </form>
+          <p id="status" role="status" aria-live="polite"></p>
+          <div id="completion-next" hidden>
+            <a class="button primary" href="/">Volver al portal</a>
+          </div>
+          <noscript
+            ><p>
+              Para usar el formulario, activá JavaScript o solicitá asistencia
+              oficial.
+            </p></noscript
+          >
+          <div class="card-foot">
+            ¿No llega el mensaje? Revisá el correo no deseado. Si ya pediste
+            varios enlaces, usá el más reciente.
+          </div>
+        </section>
+        <aside class="account-tip" aria-label="Recomendación">
+          <strong>¿Te pide un PIN al abrir el POS?</strong>
+          <p>
+            El PIN desbloquea un usuario en esa computadora. Cambiar la
+            contraseña de tu cuenta no cambia ese PIN. Si no lo recordás,
+            consultá al administrador de tu local.
+          </p>
+        </aside>
+      </div>
     </main>
-    <footer>
-      <a href="/registro/">Crear cuenta</a
-      ><a href="/recuperar/">Recuperar contraseña</a
-      ><a href="/descargas/">Descargas</a><span>© Delta Nube Gastronomía</span>
+    <footer class="wrap footer">
+      <span>© Delta Nube Gastronomía</span>
+      <div class="footer-links">
+        <a href="/">Portal gastronómico</a>
+        <a href="/ayuda/">Ayuda</a>
+        <a href="https://deltanubeweb.com/gastronomia/#contacto"
+          >Solicitar asistencia oficial</a
+        >
+      </div>
     </footer>
   </body>
 </html>

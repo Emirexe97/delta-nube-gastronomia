@@ -1,14 +1,17 @@
 # Portada pública y carta del comercio: dos destinos distintos
 
-**Cambio local — 14/11/2026:** la portada del repositorio incorpora CTA a `/registro/` y `/descargas/`, servidos por la autoridad de licencias. No se publicó este cambio. [Habilitación y límites del registro sin tarjeta](REGISTRO_Y_PRUEBA_GRATUITA.md). El estado público documentado a continuación corresponde a la publicación anterior.
+**Cambio local — 30/11/2026:** la portada conecta el registro, la descarga y la recuperación. Las páginas de cuenta conservan la marca, la tipografía y la navegación del portal; los formularios y sus API siguen en el servicio de licencias. No se publicó este cambio. [Habilitación y límites del registro sin tarjeta](REGISTRO_Y_PRUEBA_GRATUITA.md). La sección de producción más abajo es histórica.
 
-`gastronomia.deltanubeweb.com` presenta Delta Nube, una carta de demostración ficticia y ayuda operativa. No registra comercios ni acepta pedidos. El local solicita **su propia web** desde la PC ya autorizada; sus clientes van al subdominio del comercio, no a la portada.
+La portada no acepta pedidos ni crea una carta al registrar una cuenta. El local solicita **su propia web** desde la PC ya autorizada; sus clientes van al subdominio del comercio, no a la portada.
 
 | Dirección | Contenido |
 |---|---|
-| `/` | Portada con accesos a la carta de ejemplo y a la ayuda |
+| `/` | Capturas del POS, accesos de cuenta, carta de ejemplo y ayuda |
 | `/carta-de-ejemplo/` | Carta ilustrativa, sin carrito, pagos, datos personales ni pedidos |
 | `/ayuda/` | Cómo solicitar la web, publicar productos, revisar pedidos y compartir |
+| `/registro/` | Verificar el correo, crear cuenta del negocio y seguir a Descargas. La prueba empieza al activar el programa, no al pedir el correo. |
+| `/descargas/` | Instaladores configurados por plataforma, selección de arquitectura, instalación, activación y primer cobro. Asistencia oficial si la versión no está publicada. |
+| `/recuperar/` | Solicitar enlace, elegir nueva contraseña y volver al POS. No cambia el PIN de un usuario local. |
 
 ## Marca compartida con el programa
 
@@ -17,6 +20,8 @@ La barra lateral expandida usa el símbolo a la izquierda y la marca a la derech
 Los originales son `simbolo.png` y `marca.png` en `apps/gastronomy-portal/public/portal-assets/`. Después de reemplazarlos, ejecutar desde la raíz `node apps/desktop-shell/scripts/generate-brand-assets.mjs` para actualizar las copias del renderer y los tres recursos nativos (PNG, ICO e ICNS). Comprobar con `node --test apps/desktop-shell/scripts/brand-assets.test.mjs`. Esto no crea una versión ni un instalador.
 
 ## Desde el POS
+
+Las tres capturas ampliables de Salón, Pedidos y Caja se toman del renderer en **modo demostración**, nunca de un perfil de cliente. Para renovarlas, iniciar `pnpm --filter @gastronomy/web dev:demo --port 5178 --strictPort` en una terminal. En otra, ejecutar `node scripts/capture-portal-pos.mjs` (requiere Chromium de Playwright y FFmpeg). Revisar los tres WebP resultantes y detener el servidor. El empaquetado de licencias copia sólo los recursos compartidos de marca; las capturas se sirven desde el portal.
 
 1. Entrar a **Configuración → Página web**. Elegir el nombre de la web y el WhatsApp, y tocar **Solicitar página web**. En el primer registro también se puede pedir desde **Configuración → Licencia**. No hace falta emparejar con un código ni crear una cuenta aparte. El alta respeta la aprobación existente y la disponibilidad del nombre. [Alta y operación del servicio](WEB_SITES_REGISTRATION.md).
 2. Cuando la página esté **Activa**, **Abrir carta** usa el navegador predeterminado; **Copiar enlace** copia sólo la dirección pública; **Descargar QR** abre «Guardar como» para elegir dónde guardar la imagen PNG. Si se cancela, no se escribe nada. Funciona con diseño estándar o exclusivo.
@@ -30,7 +35,13 @@ Desde la raíz del repositorio, por ejemplo con Python en Windows:
 py -m http.server 8080 --bind 127.0.0.1 --directory apps/gastronomy-portal/public
 ```
 
-Abrir `http://127.0.0.1:8080/`. No requiere licencia, credenciales ni conexión a la base. Detener con Ctrl+C.
+Abrir `http://127.0.0.1:8080/`. Esto previsualiza **sólo el sitio estático**; las rutas de cuenta requieren el servicio de licencias. Para probar la navegación completa sin publicar, ejecutar `pnpm exec playwright test tests/e2e/gastronomy-portal.spec.ts tests/e2e/public-registration.spec.ts`. Detener el servidor de previsualización con Ctrl+C.
+
+## Recomendación antes de publicar los accesos
+
+1. Verificar en staging y en el mismo dominio que las tres páginas, su CSS, marca, fuente y API de configuración respondan. Mantener la instalación asistida si falta una parte del recorrido.
+2. Con un buzón de prueba real, completar alta y recuperación; comprobar entrega, enlace vencido y reenvío. Nunca incorporar correos, contraseñas ni enlaces de un solo uso en capturas o métricas.
+3. Descargar e instalar cada versión ofrecida en un equipo limpio de esa arquitectura. Desde el instalador distribuido, activar y cobrar un pedido en una caja de prueba. Las pruebas locales usan descargas inertes y no reemplazan esa comprobación.
 
 ## Estado de producción — 4 de noviembre de 2026
 

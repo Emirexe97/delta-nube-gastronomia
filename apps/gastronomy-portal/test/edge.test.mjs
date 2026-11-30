@@ -145,6 +145,11 @@ test(
     for (const [method, path] of [
       ["GET", "/health"],
       ["GET", "/manage/"],
+      ["GET", "/registro/"],
+      ["GET", "/descargas/"],
+      ["GET", "/recuperar/"],
+      ["GET", "/public-assets/account.js"],
+      ["GET", "/public/api/config"],
       ["POST", "/manage/api/login"],
       ["POST", "/v1/activate"],
       ["POST", "/v1/verify"],
@@ -179,6 +184,9 @@ test(
       ["/portal-assets/simbolo.png", "image/png"],
       ["/portal-assets/marca.png", "image/png"],
       ["/portal-assets/mesa.webp", "image/webp"],
+      ["/portal-assets/pos-salon.webp", "image/webp"],
+      ["/portal-assets/pos-pedido.webp", "image/webp"],
+      ["/portal-assets/pos-caja.webp", "image/webp"],
       ["/portal-assets/inter-latin-variable.woff2", "font/woff2"],
     ]) {
       const page = await visit(after, path);

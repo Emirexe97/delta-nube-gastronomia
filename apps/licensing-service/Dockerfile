@@ -10,7 +10,9 @@ COPY packages/web-orders/src ./packages/web-orders/src
 COPY apps/licensing-service/package.json apps/licensing-service/tsconfig.json ./apps/licensing-service/
 COPY apps/licensing-service/src ./apps/licensing-service/src
 COPY apps/licensing-service/panel ./apps/licensing-service/panel
+COPY apps/licensing-service/public ./apps/licensing-service/public
 COPY apps/licensing-service/scripts ./apps/licensing-service/scripts
+COPY apps/gastronomy-portal/public/portal-assets ./apps/gastronomy-portal/public/portal-assets
 RUN pnpm install --ignore-scripts --frozen-lockfile
 RUN pnpm --filter @gastronomy/licensing-service... build
 
@@ -25,6 +27,7 @@ COPY --from=build --chown=node:node /repo/packages/web-orders/package.json /app/
 COPY --from=build --chown=node:node /repo/packages/web-orders/dist /app/node_modules/@gastronomy/web-orders/dist
 COPY --from=build --chown=node:node /repo/apps/licensing-service/package.json /app/apps/licensing-service/package.json
 COPY --from=build --chown=node:node /repo/apps/licensing-service/dist /app/apps/licensing-service/dist
+COPY --from=build --chown=node:node /repo/node_modules/.pnpm/nodemailer@10.5.0/node_modules/nodemailer /app/apps/licensing-service/node_modules/nodemailer
 USER node
 EXPOSE 8097
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

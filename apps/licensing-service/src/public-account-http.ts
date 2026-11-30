@@ -20,7 +20,7 @@ const headers = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
 };
 const assets: Record<string, [string, string]> = {
@@ -34,6 +34,20 @@ const assets: Record<string, [string, string]> = {
   "/public-assets/account.css": [
     "public-assets/account.css",
     "text/css; charset=utf-8",
+  ],
+  "/portal-assets/site.css": [
+    "portal-assets/site.css",
+    "text/css; charset=utf-8",
+  ],
+  "/portal-assets/simbolo.png": ["portal-assets/simbolo.png", "image/png"],
+  "/portal-assets/marca.png": ["portal-assets/marca.png", "image/png"],
+  "/portal-assets/inter-latin-variable.woff2": [
+    "portal-assets/inter-latin-variable.woff2",
+    "font/woff2",
+  ],
+  "/portal-assets/inter-OFL.txt": [
+    "portal-assets/inter-OFL.txt",
+    "text/plain; charset=utf-8",
   ],
 };
 function respond(res: ServerResponse, status: number, value: unknown) {
