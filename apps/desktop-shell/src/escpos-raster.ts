@@ -3,7 +3,11 @@ import type { PrinterProfileDto } from "@gastronomy/contracts";
 const ESC = 0x1b;
 const GS = 0x1d;
 export const MAX_RASTER_HEIGHT_DOTS = 24_000;
-const MAX_BAND_ROWS = 128;
+const RASTER_HEADER_BYTES = 8;
+// Bound the complete ESC/POS command, not the CUPS job or USB writes.
+// At 80 mm, the previous 128-row command was over 9 KB. Smaller commands
+// avoid requiring large raster blocks on thermal printers with modest buffers.
+const MAX_RASTER_FRAME_BYTES = 4 * 1024;
 // Ordered halftone keeps light CSS rules (e.g. #999 dotted item separators)
 // visible on one-bit paper, without ever speckling the white background.
 const INK_THRESHOLDS = [
@@ -27,6 +31,9 @@ export function encodeEscPosRaster(
 ): Buffer {
   const width = thermalRasterWidth(profile);
   const rowBytes = width >>> 3;
+  const rowsPerFrame = Math.floor(
+    (MAX_RASTER_FRAME_BYTES - RASTER_HEADER_BYTES) / rowBytes,
+  );
   let totalHeight = 0;
   for (const stripe of stripes) {
     if (!Number.isSafeInteger(stripe.height) || stripe.height <= 0) {
@@ -69,17 +76,17 @@ export function encodeEscPosRaster(
   let hasInk = false;
   let stripeY = 0;
   for (const stripe of stripes) {
-    for (let top = 0; top < stripe.height; top += MAX_BAND_ROWS) {
-      const rows = Math.min(MAX_BAND_ROWS, stripe.height - top);
+    for (let top = 0; top < stripe.height; top += rowsPerFrame) {
+      const rows = Math.min(rowsPerFrame, stripe.height - top);
       const dataLength = rowBytes * rows;
-      const packet = Buffer.allocUnsafe(8 + dataLength);
+      const packet = Buffer.allocUnsafe(RASTER_HEADER_BYTES + dataLength);
       packet[0] = GS;
       packet[1] = 0x76; // GS v 0, raster bit image
       packet[2] = 0x30;
       packet[3] = 0; // m = normal density (not part of the width).
       packet.writeUInt16LE(rowBytes, 4);
       packet.writeUInt16LE(rows, 6);
-      let out = 8;
+      let out = RASTER_HEADER_BYTES;
       const sourceStart = top * width * 4;
       for (let y = 0; y < rows; y += 1) {
         const sourceRow = sourceStart + y * width * 4;

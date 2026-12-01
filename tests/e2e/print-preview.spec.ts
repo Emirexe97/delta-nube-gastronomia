@@ -484,7 +484,7 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
   });
 
   const decodeRaster = (bytes: number[]) => {
-    const frames: { width: number; height: number; data: number[] }[] = [];
+    const frames: { width: number; height: number; frameBytes: number; data: number[] }[] = [];
     const cuts: number[] = [];
     const feeds: number[] = [];
     expect(bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
@@ -496,7 +496,7 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
         const length = widthBytes * height;
         const data = bytes.slice(i + 8, i + 8 + length);
         expect(data).toHaveLength(length);
-        frames.push({ width: widthBytes * 8, height, data });
+        frames.push({ width: widthBytes * 8, height, frameBytes: 8 + length, data });
         i += 8 + length;
       } else if (bytes[i] === 0x1d && bytes[i + 1] === 0x56) {
         cuts.push(bytes[i + 2]);
@@ -511,10 +511,13 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
     return { frames, cuts, feeds };
   };
   try {
-    const diagnostic = await page.evaluate(() => window.gastronomy.testPrinter({ kind: "KITCHEN_ORDER" }));
+    const diagnostic = await page.evaluate(() => window.gastronomy.testPrinter({ kind: "CUSTOMER_BILL" }));
     expect(diagnostic.printed).toBe(true);
-    expect((await page.evaluate((orderId) => window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId)).status).toBe("PRINTED");
-    expect((await page.evaluate((orderId) => window.gastronomy.printOrder({ orderId, kind: "CUSTOMER_BILL" }), orderId)).status).toBe("PRINTED");
+    const jobs = ["KITCHEN_ORDER", "CUSTOMER_BILL", "CUSTOMER_BILL"] as const;
+    // Repeat the POS80 account after other tickets. Each call must remain a
+    // separate raw spool submission; this test does not use a physical printer.
+    for (const kind of jobs)
+      expect((await page.evaluate(({ orderId, kind }) => window.gastronomy.printOrder({ orderId, kind }), { orderId, kind })).status).toBe("PRINTED");
     expect((await page.evaluate((cashSessionId) =>
       window.gastronomy.printCashSessionReport({ filters: { cashSessionId } }), cashSessionId)).printed).toBe(true);
 
@@ -522,7 +525,7 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       captures: (app as any).__escPosCaptures, graphicCalls: (app as any).__printCount,
     }));
     expect(graphicCalls).toBe(0);
-    expect(captures).toHaveLength(4);
+    expect(captures).toHaveLength(5);
     await Promise.all([
       writeFile(test.info().outputPath("diagnostico-corto.bin"), Buffer.from(captures[0].bytes)),
       writeFile(test.info().outputPath("comanda-58mm.bin"), Buffer.from(captures[1].bytes)),
@@ -534,20 +537,23 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       const ticketHtml = decodeURIComponent(capture.html.split(",").slice(1).join(","));
       if (index === 0) {
         expect(ticketHtml).toContain("PRUEBA DE IMPRESIÓN");
-      } else if (index === 3) {
+      } else if (index === 4) {
         expect(ticketHtml).toContain("INFORME DE CAJA");
       } else {
         expect(ticketHtml).toContain('<section class="meta">');
-        expect(ticketHtml).toMatch(index === 2 ? /SALÓN · MESA 63|TOTAL/ : /SALÓN · MESA 63|COMANDA/);
+        expect(ticketHtml).toMatch(index === 1 ? /COMANDA/ : /TOTAL/);
       }
       expect(Buffer.from(capture.bytes).toString("latin1")).not.toMatch(/%!PS-Adobe|%PDF|<!doctype|<body>/i);
       expect(capture.bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
       const { frames, cuts, feeds } = decodeRaster(capture.bytes);
       expect(frames.length).toBeGreaterThan(0);
-      const expectedWidth = index >= 2 ? 576 : 384;
+      const expectedWidth = index === 1 ? 384 : 576;
       const width = frames[0].width;
       expect(width).toBe(expectedWidth);
-      expect(frames.every((frame) => frame.height > 0 && frame.height <= 128 && frame.width === width)).toBe(true);
+      // Independently bound the complete GS v 0 packet (8-byte header + raster
+      // payload) to 4096 bytes; no production-derived constant is imported.
+      const maxRows = width === 576 ? 56 : 85;
+      expect(frames.every((frame) => frame.height > 0 && frame.height <= maxRows && frame.width === width && frame.frameBytes <= 4096)).toBe(true);
       expect(frames.some((frame) => frame.data.some((byte) => byte !== 0))).toBe(true);
       expect(cuts).toEqual(index === 0 ? [1] : [1, 1]);
       expect(feeds).toHaveLength(index === 0 ? 2 : 16);
@@ -556,7 +562,12 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       const { frames } = decodeRaster(capture.bytes);
       const copy = frames.slice(0, frames.length / 2);
       expect(copy.reduce((sum, frame) => sum + frame.height, 0)).toBeGreaterThan(512);
-      expect(copy.slice(4).some((frame) => frame.data.some((byte) => byte !== 0))).toBe(true);
+      let rowsSeen = 0;
+      expect(copy.some((frame) => {
+        const startsInLaterCapture = rowsSeen >= 512;
+        rowsSeen += frame.height;
+        return startsInLaterCapture && frame.data.some((byte) => byte !== 0);
+      })).toBe(true);
       expect(frames.slice(frames.length / 2)).toEqual(copy);
     }
     const kitchenText = decodeURIComponent(captures[1].html.split(",").slice(1).join(","));
@@ -575,7 +586,7 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       });
     });
     await expect(page.evaluate(() => window.gastronomy.testPrinter({ kind: "KITCHEN_ORDER" }))).rejects.toThrow(/Captura interrumpida/);
-    expect(await app.evaluate(({ app }) => [(app as any).__escPosCaptures.length, (app as any).__printCount])).toEqual([4, 0]);
+    expect(await app.evaluate(({ app }) => [(app as any).__escPosCaptures.length, (app as any).__printCount])).toEqual([5, 0]);
   } finally {
     await app.evaluate(({ app }) => (app as any).__restoreCups());
   }

@@ -139,11 +139,20 @@ se conservan columnas, tamaños, negritas, separadores y textos personalizados.
 No cambies el perfil de una PC Windows que ya imprime bien. En la Mac, **Térmica
 ESC/POS (Mac)** requiere una impresora compatible con imágenes raster ESC/POS
 (`GS v 0`); se envían franjas monocromáticas a la cola elegida, no un documento
-PostScript. En este modo el ancho del papel determina el diseño; **Caracteres
+PostScript. Cada comando raster se limita a 4 KiB incluida la cabecera (hasta
+56 filas para 80 mm y 85 para 58 mm), sin cambiar los píxeles ni dividir el
+trabajo de CUPS. No es un límite de los paquetes USB ni una confirmación de
+impresión física. En este modo el ancho del papel determina el diseño; **Caracteres
 por línea** no se aplica. Cada equipo conserva su propia selección de impresora.
 Si la prueba no sale completa y legible, no sigas enviando trabajos: verificá
 el modelo, el ancho y la compatibilidad con raster o usá el controlador del modelo.
 La respuesta de CUPS confirma la recepción del trabajo, no la salida en papel.
+Para comprobar la compatibilidad en el local, verificá una prueba corta y
+cuentas/comandas seguidas en una ventana de prueba, sin recobrar pedidos.
+Si los símbolos reaparecen con un hub multipuerto, probá la misma cola y perfil
+con un adaptador USB-C a USB-A de datos directo, sin otros periféricos en el
+medio. No cambies simultáneamente el controlador y el adaptador: el resultado
+no permitiría aislar el origen.
 En macOS, la vista previa gráfica comprueba la impresora seleccionada antes de
 enviar el trabajo: bloquea colas RAW y también PostScript genérico cuando
 detecta una térmica de tickets. Para impresión gráfica, usá una cola

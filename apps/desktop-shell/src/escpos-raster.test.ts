@@ -51,27 +51,58 @@ test("packs BGRA black pixels MSB-first and composites transparency as white", (
   assert.equal(output.length, 10 + 48);
 });
 
-test("splits tall output into at-most-128-row raster packets and preserves copies/cut/feed", () => {
-  const image = stripe(384, 129, () => [0, 0, 0, 255]);
-  const output = encodeEscPosRaster([image], {
-    ...profile,
-    copies: 2,
-    cutter: true,
-    cutMode: "FULL",
-    feedLinesBeforeCut: 2,
+for (const [paperWidth, width, expectedHeights] of [
+  ["58mm", 384, [85, 43, 13]],
+  ["80mm", 576, [56, 56, 16, 13]],
+] as const) {
+  test(`${paperWidth} limits each full raster frame to 4 KiB and preserves rows, copies and finish commands`, () => {
+    const white: [number, number, number, number] = [255, 255, 255, 255];
+    const black: [number, number, number, number] = [0, 0, 0, 255];
+    const mark = (row: number) => (row * 13) % width;
+    const image = [0, 128].map((start) =>
+      stripe(width, start === 0 ? 128 : 13, (x, y) =>
+        x === mark(start + y) ? black : white,
+      ),
+    );
+    const output = encodeEscPosRaster(image, {
+      ...profile,
+      paperWidth,
+      copies: 2,
+      cutter: true,
+      cutMode: "FULL",
+      feedLinesBeforeCut: 2,
+    });
+    assert.deepEqual([...output.subarray(0, 2)], [0x1b, 0x40]);
+    const rowBytes = width / 8;
+    let cursor = 2;
+    for (let copy = 0; copy < 2; copy += 1) {
+      let row = 0;
+      for (const height of expectedHeights) {
+        assert.deepEqual(
+          [...output.subarray(cursor, cursor + 8)],
+          [0x1d, 0x76, 0x30, 0, rowBytes, 0, height, 0],
+        );
+        const frameBytes = 8 + rowBytes * height;
+        assert.ok(frameBytes <= 4096);
+        cursor += 8;
+        for (let bandRow = 0; bandRow < height; bandRow += 1, row += 1) {
+          const expectedRow = Buffer.alloc(rowBytes);
+          const x = mark(row);
+          expectedRow[x >>> 3] = 0x80 >>> (x % 8);
+          assert.deepEqual(output.subarray(cursor, cursor + rowBytes), expectedRow);
+          cursor += rowBytes;
+        }
+      }
+      assert.equal(row, 141);
+      assert.deepEqual(
+        [...output.subarray(cursor, cursor + 5)],
+        [0x0a, 0x0a, 0x1d, 0x56, 0],
+      );
+      cursor += 5;
+    }
+    assert.equal(cursor, output.length);
   });
-  assert.deepEqual(
-    [...output.subarray(2, 10)],
-    [0x1d, 0x76, 0x30, 0, 48, 0, 128, 0],
-  );
-  const secondBand = 2 + 8 + 48 * 128;
-  assert.deepEqual(
-    [...output.subarray(secondBand, secondBand + 8)],
-    [0x1d, 0x76, 0x30, 0, 48, 0, 1, 0],
-  );
-  assert.equal(output.filter((byte) => byte === 0x56).length, 2);
-  assert.equal(output.filter((byte) => byte === 0x0a).length, 4);
-});
+}
 
 test("encodes short test strips and rejects malformed or excessive input", () => {
   const short = stripe(576, 2, () => [0, 0, 0, 255]);
