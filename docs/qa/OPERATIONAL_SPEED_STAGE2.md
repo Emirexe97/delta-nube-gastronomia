@@ -93,6 +93,15 @@ No se atribuye una mejora de milisegundos a esta etapa sin medir operadores y
 flujos completos: el resultado esperado es menos navegación y menos campos
 innecesarios, manteniendo validación explícita antes de confirmar.
 
+## Búsqueda automática en Cuenta corriente (2026-12-05)
+
+Dentro de **Cobrar → Cuenta corriente**, se buscan fichas activas al escribir por nombre o teléfono, sin pulsar «Buscar». El modal de cobro reutiliza la espera de 100 ms, la coincidencia sin tildes y el límite de ocho sugerencias del selector de clientes de Pedidos. No consulta con el campo vacío o con una ficha ya asociada, y descarta respuestas que llegan después de cambiar el texto o cerrar el selector.
+
+El operador debe seleccionar la ficha antes de confirmar. Las pruebas de Salón, Retiro y Envío verifican que la deuda se siga imputando al cliente correcto sin sumar efectivo por la parte cargada a cuenta.
+
+- `pnpm exec playwright test tests/e2e/customer-account-orders.spec.ts tests/e2e/customer-accent-search.spec.ts tests/e2e/operational-speed-stage2.spec.ts`: 14/14. El caso de Retiro falló con el renderer anterior porque aún mostraba «Buscar».
+- `pnpm --filter @gastronomy/web test`: 561/561. `pnpm typecheck` y `pnpm build`: 11/11 paquetes cada uno.
+
 ## Rollback por unidad
 
 1. Inline: retirar integración del editor y volver a invocar `onEditDraft` para

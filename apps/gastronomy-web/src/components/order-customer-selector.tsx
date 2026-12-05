@@ -5,6 +5,7 @@ import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
 import { useApiMutation } from "../api";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
+import { rankCustomerSuggestions } from "../customer-suggestions";
 import { formatMoney, humanError, parseMoneyInput } from "../lib";
 
 type Props = {
@@ -44,37 +45,6 @@ export function OrderCustomerSelector(props: Props) {
   const searchFocusedRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
-
-  const sortSuggestions = useCallback(
-    (results: CustomerDto[], query: string) => {
-      const normalized = query
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .trim()
-        .toLocaleLowerCase("es-AR");
-      const digits = query.replace(/\D/g, "");
-      const hasLetters = /[a-záéíóúñ]/i.test(query);
-      return results
-        .filter((customer) => {
-          const text = `${customer.name} ${customer.phone} ${customer.addresses
-            .map((address) => `${address.address} ${address.notes ?? ""}`)
-            .join(" ")}`
-            .normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "")
-            .toLocaleLowerCase("es-AR");
-          if (hasLetters) return text.includes(normalized);
-          if (digits) return customer.phone.replace(/\D/g, "").includes(digits);
-          return !normalized || text.includes(normalized);
-        })
-        .sort((left, right) =>
-          left.name.localeCompare(right.name, "es-AR", {
-            sensitivity: "base",
-          }),
-        )
-        .slice(0, 8);
-    },
-    [],
-  );
 
   useEffect(() => {
     // A modality change resets transient search state, not customer identity.
@@ -143,7 +113,7 @@ export function OrderCustomerSelector(props: Props) {
       try {
         const results = await window.gastronomy.searchCustomers(value);
         if (request !== searchRequestRef.current) return null;
-        const sorted = sortSuggestions(results, value);
+        const sorted = rankCustomerSuggestions(results, value);
         setSuggestions(sorted);
         setActiveIndex(0);
         setListOpen(searchFocusedRef.current);
@@ -158,7 +128,7 @@ export function OrderCustomerSelector(props: Props) {
         if (request === searchRequestRef.current) setSearching(false);
       }
     },
-    [sortSuggestions],
+    [],
   );
 
   useEffect(() => {

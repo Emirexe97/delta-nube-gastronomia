@@ -58,9 +58,11 @@ for (const type of ["TAKEAWAY", "DELIVERY"] as const) {
     await expect(modal.getByLabel("Cuenta corriente", { exact: true })).toHaveValue(String(setup.total / 100));
     await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeDisabled();
     await expect(modal.getByLabel("Nombre del cliente nuevo")).toHaveValue("Cliente cuenta E2E");
+    await expect(modal.getByRole("button", { name: "Buscar", exact: true })).toHaveCount(0);
     await modal.getByLabel("Buscar cliente para cuenta corriente").fill("Cliente cuenta E2E");
-    await modal.getByRole("button", { name: "Buscar", exact: true }).click();
-    await modal.getByRole("button", { name: /Cliente cuenta E2E ·/ }).click();
+    const customerResult = modal.getByRole("button", { name: /Cliente cuenta E2E ·/ });
+    await expect(customerResult).toBeVisible();
+    await customerResult.click();
     await modal.getByRole("button", { name: "Confirmar cobro" }).click();
     await expect(modal).not.toBeVisible();
     const result = await page.evaluate(async ({ id, sessionId }) => ({
@@ -98,6 +100,52 @@ test("Envío: efectivo intencional + cuenta permite cobrar y entregar; recibo no
   expect(result.after.session.expectedAmountMinor).toBe(1_000_000 + setup.total);
   expect(result.before.totals.salesMinor).toBe(setup.total);
   expect(result.after.totals.salesMinor).toBe(setup.total);
+});
+
+test("Salón: autocomplete normaliza nombre, permite selección manual y no cobra sin cliente", async () => {
+  const setup = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const session = await api.openCashSession({ openingAmountMinor: 1_000_000 });
+    const bootstrap = await api.bootstrap();
+    const customer = await api.createCustomer({ name: "José Salón E2E", phone: "1155550246" });
+    const table = await api.ensureTable({ number: 73 });
+    const order = await api.createOrder({
+      type: "DINE_IN", tableId: table.id, waiterUserId: bootstrap.currentUser.id,
+    });
+    await api.addOrderItem({ orderId: order.id, productId: bootstrap.products[0]!.id });
+    const confirmed = await api.confirmOrder({ orderId: order.id });
+    return { customerId: customer.id, orderId: order.id, total: confirmed.totalMinor, sessionId: session.id };
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
+  await page.getByRole("button", { name: "Abrir pedido de mesa 73", exact: true }).click();
+  await page.getByRole("button", { name: /Cobrar.*F8/ }).click();
+  const modal = page.getByRole("dialog", { name: "Cobrar pedido", exact: true });
+  await modal.getByRole("button", { name: "Cargar saldo completo a cuenta corriente", exact: true }).click();
+  const search = modal.getByLabel("Buscar cliente para cuenta corriente");
+  const result = modal.getByRole("button", { name: /José Salón E2E · 1155550246/ });
+  await search.fill("Jose Salon");
+  await expect(result).toBeVisible();
+  await search.fill("");
+  await expect(result).toHaveCount(0);
+  await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeDisabled();
+  await search.fill("1155550246");
+  await expect(result).toBeVisible();
+  await search.press("Enter");
+  await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeDisabled();
+  await result.click();
+  await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeEnabled();
+  await expect(modal.getByLabel("Efectivo", { exact: true })).toHaveCount(0);
+  await expect(modal.getByLabel("Cuenta corriente", { exact: true })).toHaveValue(String(setup.total / 100));
+  await modal.getByRole("button", { name: "Confirmar cobro" }).click();
+  await expect(modal).not.toBeVisible();
+  const { order, report } = await page.evaluate(async ({ orderId, sessionId }) => ({
+    order: await window.gastronomy.getOrder({ orderId }),
+    report: await window.gastronomy.getCashSessionReport({ cashSessionId: sessionId }),
+  }), setup);
+  expect(order.customerId).toBe(setup.customerId);
+  expect(order.payments.map((payment) => payment.methodCode)).toEqual(["ACCOUNT"]);
+  expect(report.session.expectedAmountMinor).toBe(1_000_000);
 });
 
 test("Ingresar cuenta limpia sólo efectivo automático y explica exceso sin ofrecer vuelto", async () => {

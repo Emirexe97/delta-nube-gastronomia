@@ -1,11 +1,18 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BootstrapDto, CustomerDto, OrderDto } from "@gastronomy/contracts";
 import { CreditCard, Receipt } from "@phosphor-icons/react";
 import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
 import "./payment-workspace.css";
 import { useOrderDispatchMutation } from "../api";
+import { rankCustomerSuggestions } from "../customer-suggestions";
+import { useDebouncedValue } from "../hooks/use-debounced-value";
 import { formatMoney, moneyInputValue, humanError, parseMoneyInput, typeLabels } from "../lib";
+
+type CustomerLookup =
+  | { query: string; matches: CustomerDto[] }
+  | { query: string; error: string };
+
 export function PaymentModal({
   open,
   order,
@@ -26,9 +33,12 @@ export function PaymentModal({
   const remaining = Math.max(0, order.totalMinor - order.paidMinor);
   const [values, setValues] = useState<Record<string, string>>({});
   const [references, setReferences] = useState<Record<string, string>>({});
-  const [customerId, setCustomerId] = useState<string | null>(order.customerId);
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerDto | null>(null);
+  const customerId = order.customerId ?? selectedCustomer?.id ?? null;
   const [customerQuery, setCustomerQuery] = useState("");
-  const [customerResults, setCustomerResults] = useState<CustomerDto[]>([]);
+  const [customerLookup, setCustomerLookup] = useState<CustomerLookup | null>(null);
+  const trimmedCustomerQuery = customerQuery.trim();
+  const debouncedCustomerQuery = useDebouncedValue(trimmedCustomerQuery);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const activeDeliveryDrivers = data.users.filter(
@@ -96,11 +106,11 @@ export function PaymentModal({
     setSelectedPaymentMethod(initialPaymentMethodCode);
     setMixedPaymentExpanded(false);
     defaultCashUntouched.current = true;
-    setCustomerId(order.customerId);
+    setSelectedCustomer(null);
     setCustomerQuery(
       order.customerNameSnapshot ?? order.customerPhoneSnapshot ?? "",
     );
-    setCustomerResults([]);
+    setCustomerLookup(null);
     setCustomerName(order.customerNameSnapshot ?? "");
     setCustomerPhone(order.customerPhoneSnapshot ?? "");
     setDriverUserId(initialDriverUserId);
@@ -185,6 +195,37 @@ export function PaymentModal({
   );
   const accountAmount =
     payments.find((item) => item.methodCode === "ACCOUNT")?.amountMinor ?? 0;
+  const lookingUpCustomer = open && accountAmount > 0 && !customerId && trimmedCustomerQuery !== "";
+  const visibleCustomerLookup =
+    lookingUpCustomer && customerLookup?.query === trimmedCustomerQuery
+      ? customerLookup
+      : null;
+  const customerMatches = visibleCustomerLookup && "matches" in visibleCustomerLookup
+    ? visibleCustomerLookup.matches
+    : null;
+  const customerSearchError = visibleCustomerLookup && "error" in visibleCustomerLookup
+    ? visibleCustomerLookup.error
+    : null;
+
+  useEffect(() => {
+    setCustomerLookup(null);
+    if (!lookingUpCustomer || trimmedCustomerQuery !== debouncedCustomerQuery) return;
+    let current = true;
+    void window.gastronomy.searchCustomers(debouncedCustomerQuery)
+      .then((customers) => {
+        if (!current) return;
+        const matches = rankCustomerSuggestions(
+          customers.filter((customer) => customer.active),
+          debouncedCustomerQuery,
+        );
+        setCustomerLookup({ query: debouncedCustomerQuery, matches });
+      })
+      .catch((error) => {
+        if (current) setCustomerLookup({ query: debouncedCustomerQuery, error: humanError(error) });
+      });
+    return () => { current = false; };
+  }, [lookingUpCustomer, trimmedCustomerQuery, debouncedCustomerQuery, order.id]);
+
   const changeDue = Math.max(0, allocated - remaining);
 
   const selectedChangeMethod = data.paymentMethods.find(
@@ -579,9 +620,7 @@ export function PaymentModal({
             {customerId ? (
               <div className="flex items-center gap-2 text-xs">
                 <span className="font-bold">
-                  {customerResults.find(
-                    (customer) => customer.id === customerId,
-                  )?.name ??
+                  {selectedCustomer?.name ??
                     order.customerNameSnapshot ??
                     customerName ??
                     "Cliente seleccionado"}
@@ -590,7 +629,7 @@ export function PaymentModal({
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => setCustomerId(null)}
+                    onClick={() => setSelectedCustomer(null)}
                   >
                     Cambiar
                   </Button>
@@ -598,40 +637,30 @@ export function PaymentModal({
               </div>
             ) : (
               <>
-                <div className="flex gap-2">
-                  <Input
-                    aria-label="Buscar cliente para cuenta corriente"
-                    value={customerQuery}
-                    onChange={(event) => setCustomerQuery(event.target.value)}
-                    placeholder="Nombre o teléfono"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={async () => {
-                      try {
-                        setCustomerResults(
-                          (
-                            await window.gastronomy.searchCustomers(
-                              customerQuery,
-                            )
-                          ).filter((customer) => customer.active),
-                        );
-                        setLocalError(null);
-                      } catch (error) {
-                        setLocalError(humanError(error));
-                      }
-                    }}
-                  >
-                    Buscar
-                  </Button>
-                </div>
-                {customerResults.map((customer) => (
+                <Input
+                  aria-label="Buscar cliente para cuenta corriente"
+                  value={customerQuery}
+                  onChange={(event) => setCustomerQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.preventDefault();
+                  }}
+                  placeholder="Nombre o teléfono"
+                />
+                {lookingUpCustomer && !visibleCustomerLookup ? (
+                  <p role="status" className="text-xs text-indigo-700">Buscando clientes…</p>
+                ) : null}
+                {customerSearchError ? (
+                  <p role="alert" className="text-xs text-rose-700">{customerSearchError}</p>
+                ) : null}
+                {customerMatches?.length === 0 ? (
+                  <p role="status" className="text-xs text-indigo-700">No se encontraron clientes activos.</p>
+                ) : null}
+                {customerMatches?.map((customer) => (
                   <button
                     type="button"
                     key={customer.id}
                     className="block w-full rounded-lg bg-white p-2 text-left text-xs hover:bg-indigo-100"
-                    onClick={() => setCustomerId(customer.id)}
+                    onClick={() => setSelectedCustomer(customer)}
                   >
                     {customer.name} · {customer.phone}
                   </button>
@@ -660,8 +689,7 @@ export function PaymentModal({
                         name: customerName.trim(),
                         phone: customerPhone.trim(),
                       });
-                      setCustomerId(customer.id);
-                      setCustomerResults([customer]);
+                      setSelectedCustomer(customer);
                       setLocalError(null);
                     } catch (error) {
                       setLocalError(humanError(error));
