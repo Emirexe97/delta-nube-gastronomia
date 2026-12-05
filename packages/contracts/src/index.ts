@@ -60,6 +60,8 @@ export const AUDIT_FILTER_ACTIONS = [
   "ORDER_DISCOUNT_APPLIED",
   "ORDER_DEPOSIT_APPLIED",
   "PAYMENT_REFUNDED",
+  "ORDER_PAYMENT_VOIDED",
+  "ORDER_REOPENED",
   "ORDER_CANCELLED",
   "ORDER_SERVED",
   "ORDER_TABLE_CHANGED",
@@ -123,6 +125,7 @@ export type CashSessionStatus = "OPEN" | "CLOSED";
 export type CashMovementType =
   | "OPENING"
   | "SALE"
+  | "SALE_VOID"
   | "INCOME"
   | "EXPENSE"
   | "WITHDRAWAL"
@@ -595,6 +598,8 @@ export type KitchenPrintScope = "FULL" | "ADDED";
 export interface OrderDto {
   /** SQLite order revision. Absent in older snapshots and non-native clients. */
   version?: number;
+  /** Session that authorized reopening a closed local order. */
+  reopenedInCashSessionId?: Id | null;
   /** Quantities in the last successful kitchen snapshot; null for legacy prints. */
   kitchenPrintedQuantities?: Record<Id, number> | null;
   /** Present on an immutable kitchen print ticket. */
@@ -1241,6 +1246,14 @@ export interface RefundPaymentInput extends IdempotentRequest {
   reverseDeliverySettlement?: boolean;
 }
 
+export interface ReopenOrderInput extends IdempotentRequest {
+  orderId: Id;
+  expectedVersion: number;
+  undoPayment?: boolean;
+  reason: string;
+  authorizerPin: string;
+}
+
 export interface PrinterDeviceDto {
   name: string;
   displayName: string;
@@ -1666,6 +1679,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   }): Promise<OrderDto>;
   payOrder(input: PayOrderInput): Promise<OrderDto>;
   refundPayment(input: RefundPaymentInput): Promise<OrderDto>;
+  reopenOrder(input: ReopenOrderInput): Promise<OrderDto>;
   completeOrder(input: CompleteOrderInput): Promise<OrderDto>;
   cancelOrder(input: CancelOrderInput): Promise<OrderDto>;
   changeOrderTable(input: ChangeOrderTableInput): Promise<OrderDto>;

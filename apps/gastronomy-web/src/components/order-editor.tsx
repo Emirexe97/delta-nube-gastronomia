@@ -138,6 +138,8 @@ export function OrderEditor({
   const [halfOpen, setHalfOpen] = useState(false);
   const [halfFirstId, setHalfFirstId] = useState<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [reopenMode, setReopenMode] = useState<null | "reopen" | "undo-payment">(null);
+  const [reopenError, setReopenError] = useState<string | null>(null);
   const [changeTableOpen, setChangeTableOpen] = useState(false);
   const [modifierItemId, setModifierItemId] = useState<string | null>(null);
   const [notesItemId, setNotesItemId] = useState<string | null>(null);
@@ -452,6 +454,21 @@ export function OrderEditor({
       },
     },
   );
+  const reopenOrder = useApiMutation(
+    (input: Parameters<typeof window.gastronomy.reopenOrder>[0]) =>
+      window.gastronomy.reopenOrder(input),
+    {
+      onSuccess: async (saved) => {
+        setReopenMode(null);
+        setReopenError(null);
+        const historyKey = [...bootstrapKey, "historical-editor", saved.id] as const;
+        await queryClient.cancelQueries({ queryKey: historyKey, exact: true });
+        queryClient.setQueryData<{ order: OrderDto; ledger?: unknown[] }>(historyKey, (current) => current ? { ...current, order: saved } : current);
+        await queryClient.invalidateQueries({ queryKey: historyKey, exact: true });
+      },
+      onError: (value) => setReopenError(humanError(value)),
+    },
+  );
   const runPrint = (input: OrderPrintRequest) => {
     let confirmed = false;
     return orderPrintCoordinator.run(input, () => {
@@ -658,6 +675,7 @@ export function OrderEditor({
     assignDriver.isPending ||
     confirm.isPending ||
     discard.isPending ||
+    reopenOrder.isPending ||
     orderPrint?.status === "PREPARING";
   const advancedStatuses = data.settings.modules.advancedStatuses;
   const nextOperationalStatus: OrderOperationalStatus =
@@ -1523,6 +1541,20 @@ export function OrderEditor({
                   ? "Actualizando…"
                   : nextOperationalLabel}
               </Button>
+              {order.operationalStatus === "DELIVERED" &&
+              (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
+              data.cashSession?.id === order.cashSessionCreatedId ? (
+                <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("reopen"); }}>
+                  <ArrowCounterClockwise size={16} /> Deshacer cierre
+                </Button>
+              ) : null}
+              {order.operationalStatus !== "DELIVERED" && order.operationalStatus !== "CANCELLED" &&
+              (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
+              order.paidMinor > 0 && order.reopenedInCashSessionId === data.cashSession?.id ? (
+                <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("undo-payment"); }}>
+                  <ArrowCounterClockwise size={16} /> Deshacer cobro
+                </Button>
+              ) : null}
             </div>
             {order.type !== "DINE_IN" && (order.paidMinor === 0 || onEditDraft) && !locked ? (
               <Button
@@ -1748,6 +1780,15 @@ export function OrderEditor({
         onClose={() => setCancelOpen(false)}
         onCancelled={onClose}
         onError={setError}
+      />
+      <ReopenOrderModal
+        open={reopenMode !== null}
+        order={order}
+        mode={reopenMode}
+        error={reopenError}
+        onClose={() => setReopenMode(null)}
+        onSubmit={(input) => { setReopenError(null); reopenOrder.mutate(input); }}
+        pending={reopenOrder.isPending}
       />
       {changeTableOpen && <ChangeTableModal
         open
@@ -3170,6 +3211,84 @@ function HalfAndHalfModal({
           </Button>
         </OperationFooter>
       </div>
+    </OperationDialog>
+  );
+}
+
+function ReopenOrderModal({
+  open, order, mode, error, onClose, onSubmit, pending,
+}: {
+  open: boolean;
+  order: OrderDto;
+  mode: null | "reopen" | "undo-payment";
+  error: string | null;
+  onClose(): void;
+  onSubmit(input: Parameters<typeof window.gastronomy.reopenOrder>[0]): void;
+  pending: boolean;
+}) {
+  const [reason, setReason] = useState("");
+  const [pin, setPin] = useState("");
+  const [undoPayment, setUndoPayment] = useState(false);
+  const submitLock = useRef(false);
+  const undoPaymentOnly = mode === "undo-payment";
+  const willUndoPayment = undoPaymentOnly || undoPayment;
+  const version = order.version ?? (isDemoMode ? 0 : undefined);
+  useEffect(() => {
+    if (!open) return;
+    setReason("");
+    setPin("");
+    setUndoPayment(false);
+    submitLock.current = false;
+  }, [open, order.id, undoPaymentOnly]);
+  useEffect(() => { if (!pending && open) submitLock.current = false; }, [pending, open]);
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!reason.trim() || pin.length < 4 || version == null ||
+      !Number.isSafeInteger(version) || pending || submitLock.current || !mode) return;
+    submitLock.current = true;
+    onSubmit({
+      orderId: order.id,
+      expectedVersion: version,
+      reason: reason.trim(),
+      authorizerPin: pin,
+      ...(willUndoPayment ? { undoPayment: true } : {}),
+    });
+  };
+  return (
+    <OperationDialog area="Pedidos" crumb={undoPaymentOnly ? "Cobros" : "Cierre"} width={560} open={open}
+      onClose={onClose} closeDisabled={pending} title={undoPaymentOnly ? "Deshacer cobro" : "Deshacer cierre"}>
+      <form className="grid gap-4" onSubmit={submit}>
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          {undoPaymentOnly ? "Se anulará el cobro en el POS." : "Se reabrirá el mismo pedido."}
+          {willUndoPayment
+            ? " Esto no devuelve dinero. Si el cliente ya pagó, no vuelvas a cobrarle: registrá el pago correcto."
+            : " El cobro no cambia."}
+          {order.paidMinor > 0 && !undoPaymentOnly && !undoPayment
+            ? " Si conservás el cobro, la edición normal de productos seguirá protegida."
+            : null}
+        </p>
+        <Field label="Motivo">
+          <Textarea autoFocus={!undoPaymentOnly} value={reason} maxLength={500} disabled={pending}
+            onChange={e => setReason(e.target.value)} placeholder={undoPaymentOnly ? "Ej.: cobro registrado por error" : "Ej.: cierre accidental"} />
+        </Field>
+        {!undoPaymentOnly && order.paidMinor > 0 ? (
+          <label className="flex items-start gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={undoPayment} disabled={pending} onChange={e => setUndoPayment(e.target.checked)} />
+            <span>Deshacer también el cobro registrado</span>
+          </label>
+        ) : null}
+        <Field label="PIN de autorización">
+          <Input autoFocus={undoPaymentOnly} type="password" inputMode="numeric" maxLength={8} value={pin} disabled={pending}
+            onChange={e => setPin(e.target.value.replace(/\D/g, ""))} placeholder="••••" />
+        </Field>
+        {error ? <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{error}</p> : null}
+        <OperationFooter>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={pending}>Volver</Button>
+          <Button type="submit" disabled={!reason.trim() || pin.length < 4 || !Number.isSafeInteger(version) || pending}>
+            <ArrowCounterClockwise size={16} />{pending ? "Procesando…" : undoPaymentOnly ? "Deshacer cobro" : "Confirmar reapertura"}
+          </Button>
+        </OperationFooter>
+      </form>
     </OperationDialog>
   );
 }

@@ -94,7 +94,7 @@ export function readFinanceBookSources(
     .prepare(
       `SELECT p.id, p.order_id AS orderId, COALESCE(o.shift_number,o.number) AS orderNumber,
       p.created_at AS occurredAt, p.amount_minor AS amountMinor, pm.code AS method,
-      COALESCE(r.total,0) AS refundedMinor, o.operational_status = 'CANCELLED' AS voided
+      COALESCE(r.total,0) AS refundedMinor, (o.operational_status = 'CANCELLED' OR p.voided_at IS NOT NULL) AS voided
     FROM payments p JOIN orders o ON o.id=p.order_id JOIN payment_methods pm ON pm.id=p.payment_method_id
     LEFT JOIN (SELECT payment_id,SUM(amount_minor) AS total FROM payment_refunds GROUP BY payment_id) r ON r.payment_id=p.id
     WHERE pm.affects_cash=0 AND pm.code NOT IN ('ACCOUNT','CASH') ORDER BY p.created_at,p.rowid`,

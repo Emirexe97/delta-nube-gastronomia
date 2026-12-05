@@ -61,11 +61,12 @@ export function captureShiftOrders(
 
 type Scope = { session: string } | { order: string };
 type Money = ShiftAuditEvent & { collected: number; kind: string };
-const signedOut = new Set(["EXPENSE", "WITHDRAWAL", "REFUND"]);
+const signedOut = new Set(["EXPENSE", "WITHDRAWAL", "REFUND", "SALE_VOID"]);
 const kinds: Record<string, string> = {
   OPENING: "Apertura",
   CLOSING: "Cierre",
   SALE: "Cobro",
+  SALE_VOID: "Cobro deshecho",
   INCOME: "Ingreso",
   EXPENSE: "Egreso",
   WITHDRAWAL: "Retiro",
@@ -164,7 +165,7 @@ function moneyRows(db: Db, scope: Scope): Money[] {
       reference: str(record?.reference ?? r.receipt_reference),
       kind,
       collected:
-        (kind === "SALE" || kind === "REFUND" || r.receipt_id) &&
+        (kind === "SALE" || kind === "SALE_VOID" || kind === "REFUND" || r.receipt_id) &&
         r.method_code !== "ACCOUNT"
           ? amount
           : 0,
@@ -175,6 +176,8 @@ const operational: Record<string, string> = {
   OrderCreated: "Creado",
   OrderConfirmed: "Confirmado",
   OrderPaid: "Cobro registrado",
+  OrderPaymentVoided: "Cobro deshecho",
+  OrderReopened: "Cierre deshecho",
   OrderUpdated: "Pedido modificado",
   OrderCancelled: "Anulado",
   OrderTableChanged: "Cambio de mesa",
@@ -194,6 +197,7 @@ const states: Record<string, string> = {
 };
 function operationLabel(row: Row) {
   const payload = JSON.parse(String(row.payload_json)) as Row;
+  if (row.event_type === "OrderReopened") return operational.OrderReopened!;
   if (payload.operationalStatus)
     return (
       states[String(payload.operationalStatus)] ??

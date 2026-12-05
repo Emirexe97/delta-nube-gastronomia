@@ -87,6 +87,7 @@ const api: DesktopApi = {
   assignDeliveryDriver: (input) => invoke("assignDeliveryDriver", input),
   payOrder: (input) => invoke("payOrder", input),
   refundPayment: (input) => invoke("refundPayment", input),
+  reopenOrder: (input) => invoke("reopenOrder", input),
   completeOrder: (input) => invoke("completeOrder", input),
   cancelOrder: (input) => invoke("cancelOrder", input),
   changeOrderTable: (input) => invoke("changeOrderTable", input),

@@ -71,6 +71,7 @@ import type {
   SavePriceBookInput,
   AssignPriceBooksInput,
   RefundPaymentInput,
+  ReopenOrderInput,
   RepeatOrderInput,
   CreatePurchaseInput,
   CorrectPurchaseItemCostInput,
@@ -1549,7 +1550,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       e.cash_session_id, cs.business_date, e.payment_method_id,
       pm.code AS method_code, pm.name AS method_name, pm.sort_order AS method_sort_order,
       SUM(e.net_minor) AS net_minor, SUM(e.refunded_minor) AS refunded_minor,
-      (SELECT COUNT(DISTINCT p.cash_session_id) FROM payments p WHERE p.order_id = o.id) AS payment_session_count
+      (SELECT COUNT(DISTINCT p.cash_session_id) FROM payments p WHERE p.order_id = o.id AND p.voided_at IS NULL) AS payment_session_count
       FROM (
         SELECT p.order_id, p.cash_session_id, p.payment_method_id,
           p.amount_minor - p.refunded_minor AS net_minor,
@@ -1559,7 +1560,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             COALESCE((SELECT SUM(pr.amount_minor) FROM payment_refunds pr WHERE pr.payment_id = p.id), 0) AS refunded_minor
           FROM payments p
           ${hasDate ? "JOIN cash_sessions cs_p ON cs_p.id = p.cash_session_id" : ""}
-          ${pWhere.length ? "WHERE " + pWhere.join(" AND ") : ""}
+          WHERE p.voided_at IS NULL${pWhere.length ? " AND " + pWhere.join(" AND ") : ""}
         ) p
         UNION ALL
         SELECT cm.order_id, cm.cash_session_id, cm.payment_method_id, -cm.amount_minor, 0
@@ -1687,7 +1688,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         row.float_difference_minor == null
           ? null
           : Number(row.float_difference_minor),
-      cashSalesMinor: movementTotal("SALE"),
+      cashSalesMinor: movementTotal("SALE") - movementTotal("SALE_VOID"),
       cashIncomeMinor: movementTotal("INCOME"),
       cashExpenseMinor: movementTotal("EXPENSE"),
       cashWithdrawalMinor: movementTotal("WITHDRAWAL"),
@@ -1740,7 +1741,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       JOIN cash_sessions cs ON cs.id = cm.cash_session_id
       JOIN orders o ON o.id = cm.order_id
       WHERE cm.cash_session_id IN (${ids.map(() => "?").join(",")})
-        AND cm.type IN ('SALE','REFUND')
+        AND cm.type IN ('SALE','REFUND','SALE_VOID')
         AND NOT (o.cash_session_created_id = cs.id AND o.cancelled_at IS NOT NULL
           AND (cs.closed_at IS NULL OR o.cancelled_at <= cs.closed_at))
       GROUP BY cm.cash_session_id
@@ -3260,7 +3261,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         `SELECT p.*, pm.code AS method_code, pm.name AS method_name,
            COALESCE((SELECT SUM(pr.amount_minor) FROM payment_refunds pr WHERE pr.payment_id = p.id), 0) AS refunded_minor
          FROM payments p JOIN payment_methods pm ON pm.id = p.payment_method_id
-         WHERE p.order_id IN (${placeholders}) ORDER BY p.created_at`,
+         WHERE p.order_id IN (${placeholders}) AND p.voided_at IS NULL ORDER BY p.created_at`,
       ).all(...ids) as Row[], "order_id");
       for (const job of this.db.prepare(
         `SELECT order_id, kitchen_snapshot_json FROM print_jobs WHERE rowid IN (
@@ -3356,6 +3357,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           row.lifecycle_status ?? "CONFIRMED",
         ) as OrderDto["lifecycleStatus"],
         cashSessionCreatedId: String(row.cash_session_created_id),
+        ...(row.reopened_in_cash_session_id == null ? {} : {
+          reopenedInCashSessionId: String(row.reopened_in_cash_session_id),
+        }),
         cashSessionPaidId:
           row.cash_session_paid_id == null
             ? null
@@ -4243,7 +4247,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
                 `SELECT COALESCE(SUM(p.amount_minor - COALESCE(r.refunded_minor,0)),0) AS amount
           FROM payments p JOIN payment_methods pm ON pm.id = p.payment_method_id AND pm.code = 'CASH'
           LEFT JOIN (SELECT payment_id, SUM(amount_minor) refunded_minor FROM payment_refunds GROUP BY payment_id) r ON r.payment_id = p.id
-          WHERE p.order_id = ?`,
+          WHERE p.order_id = ? AND p.voided_at IS NULL`,
               )
               .get(input.orderId) as Row;
             const amount = Number(retainedDriverCash.amount);
@@ -6033,7 +6037,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         .prepare(
           `SELECT p.*, pm.code AS method_code, pm.affects_cash,
       COALESCE((SELECT SUM(pr.amount_minor) FROM payment_refunds pr WHERE pr.payment_id = p.id), 0) AS refunded_minor
-      FROM payments p JOIN payment_methods pm ON pm.id = p.payment_method_id WHERE p.id = ? AND p.order_id = ?`,
+      FROM payments p JOIN payment_methods pm ON pm.id = p.payment_method_id
+      WHERE p.id = ? AND p.order_id = ? AND p.voided_at IS NULL`,
         )
         .get(input.paymentId, input.orderId) as Row | undefined,
       "El pago no existe o no pertenece al pedido.",
@@ -6154,7 +6159,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             `SELECT COALESCE(SUM(p.amount_minor - COALESCE(r.refunded_minor,0)),0) AS amount
           FROM payments p JOIN payment_methods pm ON pm.id = p.payment_method_id AND pm.code = 'CASH'
           LEFT JOIN (SELECT payment_id, SUM(amount_minor) refunded_minor FROM payment_refunds GROUP BY payment_id) r ON r.payment_id = p.id
-          WHERE p.order_id = ?`,
+          WHERE p.order_id = ? AND p.voided_at IS NULL`,
           )
           .get(input.orderId) as Row;
         const cashRemaining = Math.max(0, Number(cashRow.amount));
@@ -6268,6 +6273,120 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         return run();
       },
     );
+  }
+
+  reopenOrder(input: ReopenOrderInput): OrderDto {
+    const permissions = this.currentUser().permissions;
+    if (!permissions.includes("*")) assertPermission(permissions, "orders.edit");
+    const sessionId = String(this.requireOpenCashSessionRow().id);
+    if (input.cashSessionId !== undefined && input.cashSessionId !== sessionId)
+      throw new Error("El turno de caja cambió. Actualizá el pedido antes de corregirlo.");
+    const initial = this.getOrder(input.orderId);
+    if (initial.cashSessionCreatedId !== sessionId)
+      throw new Error("Sólo podés deshacer el cierre o el cobro en el turno original abierto.");
+    // Use the existing sensitive-payments authorization; never persist the PIN
+    // in the command receipt or in the audit trail.
+    const authorizerId = String(this.authorizePin(input.authorizerPin, "payments.refund").id);
+    const undoPayment = input.undoPayment === true;
+    return this.idempotentTransaction(
+      input.idempotencyKey,
+      input.terminalId,
+      "reopenOrder",
+      sessionId,
+      { operation: "reopenOrder", sessionId, authorizerId, orderId: input.orderId,
+        expectedVersion: input.expectedVersion, undoPayment, reason: input.reason },
+      () => {
+        if (String(this.requireOpenCashSessionRow().id) !== sessionId)
+          throw new Error("El turno original ya no está abierto.");
+        const order = this.getOrder(input.orderId);
+        if (order.version !== input.expectedVersion)
+          throw new Error("El pedido cambió. Volvé a abrirlo antes de confirmar.");
+        const closed = order.operationalStatus === "DELIVERED";
+        if (
+          !["DINE_IN", "TAKEAWAY"].includes(order.type) ||
+          order.lifecycleStatus !== "CONFIRMED" ||
+          order.operationalStatus === "CANCELLED" ||
+          (!closed && !(undoPayment && order.reopenedInCashSessionId === sessionId))
+        ) throw new Error("Sólo se puede reabrir una mesa o un retiro finalizado, o deshacer el cobro de un pedido ya reabierto.");
+        if (order.type === "DINE_IN") {
+          const table = this.db.prepare("SELECT active FROM restaurant_tables WHERE id=?").get(order.tableId) as Row | undefined;
+          if (!table || !flag(table.active)) throw new Error("La mesa original ya no está disponible.");
+          if (this.db.prepare(`SELECT 1 FROM orders WHERE table_id=? AND id<>?
+            AND operational_status NOT IN ('DELIVERED','CANCELLED')`).get(order.tableId, order.id))
+            throw new Error("La mesa ya tiene otro pedido abierto. No se puede reabrir el anterior.");
+        }
+
+        const timestamp = nowIso();
+        if (undoPayment) this.voidReopenedOrderPayments(order, sessionId, authorizerId, input.reason, timestamp);
+        const status = closed ? "IN_PREPARATION" : order.operationalStatus;
+        const edited = this.db.prepare(`UPDATE orders SET operational_status=?, reopened_in_cash_session_id=?,
+          paid_minor=?, payment_status=?, cash_session_paid_id=?,
+          version=version+1, updated_at=? WHERE id=? AND version=?`)
+          .run(status, sessionId, undoPayment ? 0 : order.paidMinor,
+            undoPayment ? "UNPAID" : order.paymentStatus, undoPayment ? null : order.cashSessionPaidId,
+            timestamp, order.id, input.expectedVersion);
+        if (!edited.changes) throw new Error("El pedido cambió. Volvé a abrirlo antes de confirmar.");
+        if (closed) {
+          this.audit({
+            entityType: "ORDER", entityId: order.id, action: "ORDER_REOPENED",
+            permission: "payments.refund", reason: input.reason, authorizerUserId: authorizerId,
+            before: { operationalStatus: order.operationalStatus, paidMinor: order.paidMinor },
+            after: { operationalStatus: status, paidMinor: undoPayment ? 0 : order.paidMinor, cashSessionId: sessionId },
+          });
+          this.event("Order", order.id, "OrderReopened", { operationalStatus: status, reason: input.reason });
+        }
+        return this.getOrder(order.id);
+      },
+    );
+  }
+
+  private voidReopenedOrderPayments(
+    order: OrderDto, sessionId: string, authorizerId: string, reason: string, timestamp: string,
+  ) {
+    if (order.paidMinor <= 0)
+      throw new Error("El pedido no tiene cobros vigentes para deshacer.");
+    if (order.depositMinor > 0 || (order.changeAmountMinor ?? 0) > 0 ||
+      this.db.prepare(`SELECT 1 FROM cash_movements WHERE order_id=? AND type='REFUND'
+        AND reason LIKE 'Vuelto cobro pedido #%'`).get(order.id))
+      throw new Error("No se puede deshacer desde acá un cobro con seña o vuelto registrado.");
+    if (this.db.prepare("SELECT 1 FROM payment_refunds WHERE order_id=?").get(order.id))
+      throw new Error("No se puede deshacer desde acá un cobro con devoluciones registradas.");
+    const payments = this.db.prepare(`SELECT p.*, pm.code AS method_code FROM payments p
+      JOIN payment_methods pm ON pm.id=p.payment_method_id
+      WHERE p.order_id=? AND p.voided_at IS NULL ORDER BY p.rowid`).all(order.id) as Row[];
+    if (payments.some((p) => p.received_minor != null && Number(p.received_minor) !== Number(p.amount_minor)))
+      throw new Error("No se puede deshacer desde acá un cobro con vuelto registrado.");
+    if (payments.some((p) => p.cash_session_id !== sessionId || p.method_code === "ACCOUNT") ||
+      payments.reduce((sum, p) => sum + Number(p.amount_minor), 0) !== order.paidMinor)
+      throw new Error("Este cobro incluye cuenta corriente, pagos de otro turno o importes que no coinciden.");
+    const findSale = this.db.prepare(`SELECT cm.id, cm.affects_cash FROM cash_movements cm
+      WHERE cm.type='SALE' AND cm.cash_session_id=? AND cm.order_id=?
+        AND cm.payment_method_id=? AND cm.amount_minor=? AND cm.created_at=?
+        AND NOT EXISTS (SELECT 1 FROM cash_movements rev WHERE rev.reference_id=cm.id)
+      ORDER BY cm.rowid LIMIT 1`);
+    const insertVoid = this.db.prepare(`INSERT INTO cash_movements
+      (id, cash_session_id, type, amount_minor, affects_cash, payment_method_id,
+       order_id, user_id, reason, created_at, reference_id)
+      VALUES (?, ?, 'SALE_VOID', ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const markVoided = this.db.prepare("UPDATE payments SET voided_at=? WHERE id=? AND voided_at IS NULL");
+    const register = payments.map((payment) => {
+      const original = requireRow(findSale.get(sessionId, order.id, payment.payment_method_id,
+        payment.amount_minor, payment.created_at) as Row | undefined,
+        "No se pudo identificar el movimiento original. No se deshizo ningún cobro.");
+      const movementId = randomUUID();
+      insertVoid.run(movementId, sessionId, payment.amount_minor, original.affects_cash,
+        payment.payment_method_id, order.id, this.adminUserId, reason, timestamp, original.id);
+      markVoided.run(timestamp, payment.id);
+      return { paymentId: String(payment.id), amountMinor: Number(payment.amount_minor),
+        methodCode: String(payment.method_code), movementId, originalMovementId: String(original.id) };
+    });
+    this.audit({
+      entityType: "ORDER", entityId: order.id, action: "ORDER_PAYMENT_VOIDED",
+      permission: "payments.refund", reason, authorizerUserId: authorizerId,
+      before: { paidMinor: order.paidMinor, paymentStatus: order.paymentStatus },
+      after: { paidMinor: 0, cashSessionId: sessionId, payments: register },
+    });
+    this.event("Order", order.id, "OrderPaymentVoided", { amountMinor: order.paidMinor, reason, payments: register });
   }
 
   completeOrder(input: PayOrderInput & { finalStatus: "DELIVERED" }): OrderDto {
@@ -7483,7 +7602,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
          FROM payments p
          JOIN payment_methods pm ON pm.id = p.payment_method_id
          JOIN orders o ON o.id = p.order_id
-         WHERE o.customer_id = ?
+         WHERE o.customer_id = ? AND p.voided_at IS NULL
          GROUP BY pm.id, pm.code, pm.name
          ORDER BY uses DESC, net_minor DESC, pm.name COLLATE NOCASE
          LIMIT 1`,
@@ -9215,7 +9334,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           cs.business_date, pm.code AS method_code, pm.name AS method_name, p.reference AS reason
         FROM payments p JOIN cash_sessions cs ON cs.id=p.cash_session_id
           JOIN payment_methods pm ON pm.id=p.payment_method_id
-        WHERE p.order_id IN (SELECT value FROM json_each(?))
+        WHERE p.order_id IN (SELECT value FROM json_each(?)) AND p.voided_at IS NULL
         UNION ALL
         SELECT r.id, r.order_id, 'REFUND', r.amount_minor, r.created_at,
           cs.business_date, pm.code, pm.name, r.reason
@@ -11264,6 +11383,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             originalType === "OPENING" ||
             originalType === "CLOSING" ||
             originalType === "SALE" ||
+            originalType === "SALE_VOID" ||
             originalType === "REFUND"
           ) {
             throw new Error(
@@ -12437,7 +12557,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           COALESCE(cs.expected_amount_minor, cs.opening_amount_minor + COALESCE(SUM(
             CASE WHEN cm.affects_cash = 0 THEN 0
               WHEN cm.type IN ('SALE', 'INCOME', 'ADJUSTMENT') THEN cm.amount_minor
-              WHEN cm.type IN ('EXPENSE', 'WITHDRAWAL', 'REFUND') THEN -cm.amount_minor
+              WHEN cm.type IN ('EXPENSE', 'WITHDRAWAL', 'REFUND', 'SALE_VOID') THEN -cm.amount_minor
               ELSE 0 END
           ), 0)) AS expected_amount_minor,
           cs.counted_amount_minor, cs.difference_minor

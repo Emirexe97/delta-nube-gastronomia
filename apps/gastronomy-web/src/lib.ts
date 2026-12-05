@@ -66,6 +66,8 @@ const auditLabels: Record<string, string> = {
   ORDER_CREATED: "Pedido creado",
   ORDER_PAID: "Pedido cobrado",
   PAYMENT_REFUNDED: "Pago devuelto",
+  ORDER_PAYMENT_VOIDED: "Cobro deshecho",
+  ORDER_REOPENED: "Cierre deshecho",
   PAGO_DEVUELTO: "Pago devuelto",
   ORDER_SERVED: "Pedido servido en mesa",
   ORDER_CANCELLED: "Pedido cancelado",

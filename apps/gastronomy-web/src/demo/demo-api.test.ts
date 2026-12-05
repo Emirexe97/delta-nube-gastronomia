@@ -20,6 +20,32 @@ class MemoryStorage implements DemoStorage {
 }
 
 describe("API de demostración", () => {
+  it("reabre un pedido y deshace el cobro como anulación contable, no devolución", async () => {
+    const storage = new MemoryStorage();
+    const api = createDemoApi(storage);
+    const product = (await api.bootstrap()).products.find((item) => item.active)!;
+    const customer = await api.createCustomer({ name: "Cliente Reapertura", phone: "11 4444-4444" });
+    const draft = await api.createOrder({ type: "TAKEAWAY", customerId: customer.id, customerName: customer.name, customerPhone: customer.phone });
+    const populated = await api.addOrderItem({ orderId: draft.id, productId: product.id });
+    await api.confirmOrder({ orderId: draft.id });
+    const paid = await api.payOrder({ orderId: draft.id, payments: [{ methodCode: "CASH", amountMinor: populated.totalMinor, receivedMinor: populated.totalMinor }] });
+    await api.updateOrderStatus({ orderId: paid.id, status: "DELIVERED" });
+    const stateBefore = await api.bootstrap();
+    const result = await api.reopenOrder({ orderId: paid.id, expectedVersion: paid.version ?? 0, undoPayment: true, reason: "Error de cierre", authorizerPin: "1234", idempotencyKey: "reopen-demo-test" });
+    const after = await api.bootstrap();
+    const stored = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
+    expect(result.operationalStatus).toBe("IN_PREPARATION");
+    expect(result.paidMinor).toBe(0);
+    expect(result.reopenedInCashSessionId).toBe(stateBefore.cashSession?.id);
+    expect(after.cashSession?.expectedAmountMinor).toBe(stateBefore.cashSession!.expectedAmountMinor - populated.totalMinor);
+    expect(after.cashSession?.cashRefundMinor).toBe(stateBefore.cashSession?.cashRefundMinor);
+    expect(stored.movements).toEqual(expect.arrayContaining([expect.objectContaining({ type: "SALE_VOID", amountMinor: populated.totalMinor })]));
+    expect(stored.movements.some((movement: { orderId: string; type: string }) => movement.orderId === paid.id && movement.type === "REFUND")).toBe(false);
+    expect(stored.orderReopenReceipts["reopen-demo-test"].fingerprint).not.toContain("1234");
+    const audit = await api.getShiftAudit({ cashSessionId: stateBefore.cashSession!.id, section: "movements" });
+    expect(audit.movements).toEqual(expect.arrayContaining([expect.objectContaining({ label: "Anulación de cobro", amountMinor: -populated.totalMinor })]));
+  });
+
   it("busca clientes con o sin tildes en nombre, dirección y observación antes de paginar", async () => {
     const api = createDemoApi(new MemoryStorage());
     const accented = await api.createCustomer({ name: "HÉCTOR Pérez", phone: "11 5555-1001",

@@ -46,6 +46,7 @@ import type {
   PayOrderInput,
   ProductDto,
   RefundPaymentInput,
+  ReopenOrderInput,
   ReportFilters,
   CashSessionHistoryItemDto,
   CashSessionHistoryPageDto,
@@ -249,6 +250,7 @@ export interface GastronomyRepository {
   }): OrderDto;
   payOrder(input: PayOrderInput): OrderDto;
   refundPayment(input: RefundPaymentInput): OrderDto;
+  reopenOrder(input: ReopenOrderInput): OrderDto;
   completeOrder(input: PayOrderInput & { finalStatus: "DELIVERED" }): OrderDto;
   cancelOrder(input: CancelOrderInput): OrderDto;
   changeOrderTable(input: ChangeOrderTableInput): OrderDto;
@@ -757,6 +759,19 @@ export class GastronomyApplication {
       ...input,
       reason: input.reason.trim(),
     });
+  }
+
+  reopenOrder(input: ReopenOrderInput) {
+    if (!input || typeof input.orderId !== "string" || !input.orderId.trim() ||
+      !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0 ||
+      (input.undoPayment !== undefined && typeof input.undoPayment !== "boolean"))
+      throw new Error("El pedido o su versión no son válidos.");
+    const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+    if (!reason || reason.length > 500)
+      throw new Error("Ingresá un motivo de hasta 500 caracteres.");
+    if (typeof input.authorizerPin !== "string" || !/^\d{4,8}$/.test(input.authorizerPin))
+      throw new Error("El PIN de autorización no es válido.");
+    return this.repository.reopenOrder({ ...input, reason });
   }
 
   completeOrder(input: PayOrderInput & { finalStatus: "DELIVERED" }) {

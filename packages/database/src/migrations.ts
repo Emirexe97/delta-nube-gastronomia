@@ -1402,4 +1402,12 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id = 1; END;
       CREATE INDEX IF NOT EXISTS customer_account_allocations_order_idx ON customer_account_allocations(order_id);
     `,
   },
+  {
+    version: 62,
+    name: "same_shift_order_reopening",
+    sql: `
+      ALTER TABLE orders ADD COLUMN reopened_in_cash_session_id TEXT REFERENCES cash_sessions(id);
+      ALTER TABLE payments ADD COLUMN voided_at TEXT;
+    `,
+  },
 ];

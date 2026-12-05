@@ -1,5 +1,14 @@
 # Caja: cobro, historial e informe del turno
 
+## Deshacer cierre y cobro de Salón o Retiro
+
+- Desde **Salón → Historial de mesas cerradas** o **Pedidos → Pedidos finalizados**, abrir el pedido y elegir **Deshacer cierre**. Requiere motivo y PIN de autorización, el mismo turno original abierto y, en Salón, que la mesa esté disponible.
+- El pedido vuelve a estar abierto con el mismo número, productos, stock y antecedentes de impresión. **Deshacer también el cobro** es independiente y se ofrece al reabrir o después, una vez reabierto. Si se conserva el pago, la edición normal del consumo sigue protegida.
+- Deshacer el cobro anula su registro local; no ordena una devolución ni vuelve a cobrar al cliente. El movimiento compensatorio queda vinculado al original y no entra en devoluciones. Un cobro posterior debe registrar sólo lo que realmente se recibió. Cuenta corriente, vuelto, señas y devoluciones existentes requieren el flujo correspondiente y no se anulan por esta vía.
+- La API rechaza turno cerrado, otro turno, versión vieja, PIN inválido, mesa con otro pedido o cobros no conciliables; no quedan cambios parciales.
+
+Validación: `pnpm typecheck` y `pnpm build` (11/11 paquetes cada uno); Vitest web (559/559); dominio (78/78); SQLite nativo en Electron, specs de reapertura, caja y auditoría (9/9). En Playwright, `reopen-closed-order`, `cash-split-shift-sales`, `open-table-dialog` y `modal-workspace-chrome` pasaron 13/13. Además se reforzó y ejecutó el caso de reapertura desde el historial real de Salón: al cerrar el editor, la mesa vuelve a quedar ocupada por el mismo pedido.
+
 ## Regresión: un pedido cobrado en dos turnos
 
 En **Caja → Ventas** y **Resumen → Últimos pedidos con pago**, el importe y los medios de cada fila corresponden al turno, no al acumulado del pedido. La proyección usa la misma atribución de pagos, reintegros y vuelto que el total; no modifica movimientos.

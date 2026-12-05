@@ -49,6 +49,7 @@ const names: Record<string, string> = {
   INCOME: "Ingreso",
   EXPENSE: "Egreso",
   SALE: "Cobro",
+  SALE_VOID: "Anulación de cobro",
   REFUND: "Devolución",
   ADJUSTMENT: "Ajuste",
   WITHDRAWAL: "Retiro",
@@ -101,7 +102,7 @@ function moneyRows(s: State, scope: { session: string } | { order: string }) {
     const id = a?.orderId ?? m.orderId;
     const val =
       (a?.amountMinor ?? m.amountMinor) *
-      (["EXPENSE", "WITHDRAWAL", "REFUND"].includes(m.type) ? -1 : 1);
+      (["EXPENSE", "WITHDRAWAL", "REFUND", "SALE_VOID"].includes(m.type) ? -1 : 1);
     const label = receipt
       ? "Cobro de cuenta corriente"
       : m.reason?.startsWith("Vuelto cobro pedido #")
@@ -130,7 +131,7 @@ function moneyRows(s: State, scope: { session: string } | { order: string }) {
       reference: m.reference ?? receipt?.reference,
       collected:
         m.paymentMethodCode !== "ACCOUNT" &&
-        (m.type === "SALE" || m.type === "REFUND" || receipt)
+        (m.type === "SALE" || m.type === "REFUND" || m.type === "SALE_VOID" || receipt)
           ? val
           : 0,
     });
@@ -258,7 +259,7 @@ export function getShiftAudit(s: State, input: ShiftAuditInput): ShiftAuditDto {
   const sales = money.filter(
     (m) =>
       m.orderId &&
-      ["Cobro", "Venta a cuenta corriente", "Devolución", "Vuelto"].includes(
+      ["Cobro", "Anulación de cobro", "Venta a cuenta corriente", "Devolución", "Vuelto"].includes(
         m.label,
       ),
   );

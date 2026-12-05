@@ -106,6 +106,7 @@ const SENSITIVE_DEMO_AUDIT_ACTIONS = new Set([
   "FINANCE_BOOK_ENTRY",
   "PEDIDO_CANCELADO",
   "ORDER_SERVED",
+  "ORDER_REOPENED",
   "CUSTOMER_ARCHIVED",
   "CUSTOMER_ACCOUNT_ADJUSTED",
   "CUSTOMER_MERGED",
@@ -160,6 +161,8 @@ interface DemoState {
   historicalSessions: CashSessionDto[];
   summaryOnlyCashSessionIds: string[];
   orderEvents?: import("./shift-audit").DemoOrderEvent[];
+  orderReopenReceipts?: Record<string, { fingerprint: string; result: OrderDto }>;
+  orderReopenEvents?: Array<{ id: string; orderId: string; sessionId: string; paymentIds: string[]; amountMinor: number; reason: string; createdAt: string }>;
   settlementAtClose?: Record<string,Record<string,string>>;
   orderCloseSnapshots?: Record<string, Record<string, OrderDto>>;
   movements: Array<{
@@ -3472,6 +3475,88 @@ export function createDemoApi(
       );
       save();
       return output(order);
+    },
+
+    async reopenOrder(input) {
+      const beforeState = clone(state);
+      try {
+        const receiptKey = input.idempotencyKey?.trim() || null;
+        const fingerprint = JSON.stringify({ ...input, authorizerPin: undefined, idempotencyKey: undefined });
+        const order = orderById(input.orderId);
+        const cash = state.data.cashSession;
+        requirePin(input.authorizerPin);
+        if (!cash || cash.status !== "OPEN") throw new Error("Abrí una caja antes de reabrir el pedido.");
+        if (input.cashSessionId && input.cashSessionId !== cash.id) throw new Error("La caja activa cambió. Actualizá e intentá nuevamente.");
+        if (order.cashSessionCreatedId !== cash.id) throw new Error("El pedido no pertenece a la caja activa.");
+        if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0)
+          throw new Error("La versión del pedido no es válida.");
+        const prior = receiptKey ? state.orderReopenReceipts?.[receiptKey] : undefined;
+        if (prior) {
+          if (prior.fingerprint !== fingerprint)
+            throw new Error("La clave de idempotencia fue reutilizada con datos diferentes.");
+          return output(prior.result);
+        }
+        const reason = input.reason.trim();
+        if (!reason || reason.length > 500) throw new Error("El motivo debe tener entre 1 y 500 caracteres.");
+        if (!state.data.currentUser.permissions.includes("orders.edit") && !state.data.currentUser.permissions.includes("*"))
+          throw new Error("No tenés permiso para editar pedidos.");
+        if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0 || input.expectedVersion !== (order.version ?? 0))
+          throw new Error("El pedido cambió. Actualizá la pantalla e intentá nuevamente.");
+        if (!["DINE_IN", "TAKEAWAY"].includes(order.type) || order.lifecycleStatus !== "CONFIRMED")
+          throw new Error("Solo se pueden reabrir pedidos confirmados de salón o para retirar.");
+        const alreadyReopened = order.reopenedInCashSessionId === cash.id;
+        if (order.operationalStatus === "CANCELLED" || (order.operationalStatus !== "DELIVERED" && (!alreadyReopened || !input.undoPayment)))
+          throw new Error("El pedido no es elegible para reabrirse en esta caja.");
+        if (order.tableId) {
+          const table = state.data.tables.find((candidate) => candidate.id === order.tableId && candidate.active);
+          if (!table) throw new Error("La mesa del pedido ya no existe o está inactiva.");
+          const occupied = state.data.orders.some((candidate) => candidate.id !== order.id && candidate.tableId === order.tableId && !["DELIVERED", "CANCELLED"].includes(candidate.operationalStatus));
+          if (occupied || (table.currentOrderId && table.currentOrderId !== order.id))
+            throw new Error("La mesa ya está ocupada por otro pedido.");
+        }
+        if (input.undoPayment) {
+          if ((order.depositMinor ?? 0) > 0 || (order.changeAmountMinor ?? 0) > 0 || order.payments.some((payment) => payment.refundedMinor > 0 || payment.status === "PARTIALLY_REFUNDED" || payment.status === "REFUNDED") || state.movements.some((movement) => movement.orderId === order.id && /^Vuelto cobro pedido #/.test(movement.reason ?? "")))
+            throw new Error("No se puede deshacer el cobro de un pedido con seña o vuelto.");
+          const paymentSessions = resolvePaymentSessionAssignments(state);
+          const active = order.payments.filter((payment) => payment.status === "ACTIVE" && payment.amountMinor - payment.refundedMinor > 0);
+          if (!active.length || active.some((payment) => payment.methodCode === "ACCOUNT" || payment.refundedMinor > 0 || paymentSessions.get(payment.id) !== cash.id))
+            throw new Error("Solo se pueden deshacer cobros simples positivos de esta caja, sin cuenta corriente ni devoluciones previas.");
+          const usedMovementIds = new Set<string>();
+          const originals = active.map((payment) => {
+            const movement = state.movements.find((candidate) => candidate.type === "SALE" && candidate.orderId === order.id && candidate.sessionId === cash.id && candidate.paymentMethodCode === payment.methodCode && candidate.amountMinor === payment.amountMinor && !usedMovementIds.has(candidate.id) && !state.movements.some((voided) => voided.type === "SALE_VOID" && voided.referenceId === candidate.id));
+            if (movement) usedMovementIds.add(movement.id);
+            return movement;
+          });
+          if (originals.some((movement) => !movement || !movement.amountMinor || movement.amountMinor < 0 || movement.receivedMinor != null && movement.receivedMinor !== movement.amountMinor))
+            throw new Error("No se encontraron cobros simples y verificables de esta caja para deshacer.");
+          const total = active.reduce((sum, payment) => sum + payment.amountMinor, 0);
+          const cashVoid = originals.reduce((sum, movement) => sum + (movement?.affectsCash ? movement.amountMinor : 0), 0);
+          if (total !== order.paidMinor) throw new Error("El saldo activo de pagos no coincide con el total cobrado del pedido.");
+          order.payments = order.payments.filter((payment) => !active.some((candidate) => candidate.id === payment.id));
+          for (const movement of originals) {
+            if (!movement) continue;
+            state.movements.push({ id: uid("movement", state), sessionId: cash.id, type: "SALE_VOID", amountMinor: movement.amountMinor, affectsCash: movement.affectsCash, paymentMethodCode: movement.paymentMethodCode, orderId: order.id, referenceId: movement.id, userId: state.data.currentUser.id, reason: `Anulación contable de cobro: ${input.reason.trim()}`, createdAt: now() });
+            if (movement.affectsCash) cash.expectedAmountMinor -= movement.amountMinor;
+          }
+          cash.cashSalesMinor = (cash.cashSalesMinor ?? 0) - cashVoid;
+          (state.orderReopenEvents ??= []).push({ id: uid("reopen", state), orderId: order.id, sessionId: cash.id, paymentIds: active.map((payment) => payment.id), amountMinor: total, reason: input.reason.trim(), createdAt: now() });
+          refreshOrder(order);
+          order.cashSessionPaidId = null;
+          order.collectedByDriver = false;
+        }
+        if (order.operationalStatus === "DELIVERED") order.operationalStatus = "IN_PREPARATION";
+        order.reopenedInCashSessionId = cash.id;
+        order.version = (order.version ?? 0) + 1;
+        order.updatedAt = now();
+        refreshTables(state.data);
+        audit(state, "ORDER", order.id, "ORDER_REOPENED", input.reason.trim(), "orders.edit");
+        const entry = state.audit[0];
+        if (entry?.entityId === order.id && entry.action === "ORDER_REOPENED") { entry.beforeJson = JSON.stringify(beforeState.data.orders.find((candidate) => candidate.id === order.id)); entry.afterJson = JSON.stringify(order); }
+        const result = output(order);
+        if (receiptKey) (state.orderReopenReceipts ??= {})[receiptKey] = { fingerprint, result };
+        save();
+        return result;
+      } catch (error) { restore(beforeState); throw error; }
     },
 
     async payOrder(input) {

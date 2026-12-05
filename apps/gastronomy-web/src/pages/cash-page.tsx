@@ -1152,6 +1152,8 @@ function movementTypeLabel(type: CashMovementType): string {
       return "Cierre";
     case "SALE":
       return "Venta";
+    case "SALE_VOID":
+      return "Cobro deshecho";
     case "INCOME":
       return "Ingreso";
     case "EXPENSE":
@@ -1175,6 +1177,7 @@ function movementTone(
     case "WITHDRAWAL":
       return "rose";
     case "ADJUSTMENT":
+    case "SALE_VOID":
       return "amber";
     default:
       return "slate";

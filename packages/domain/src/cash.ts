@@ -205,6 +205,7 @@ export function calculateExpectedCash(
       case "EXPENSE":
       case "WITHDRAWAL":
       case "REFUND":
+      case "SALE_VOID":
         expected -= movement.amountMinor;
         break;
       case "ADJUSTMENT":
