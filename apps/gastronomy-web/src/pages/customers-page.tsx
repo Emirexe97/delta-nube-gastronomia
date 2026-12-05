@@ -214,12 +214,7 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
   const pagination = { page, pageCount, busy: waiting || searching, onPageChange: setPage };
 
   return (
-    <div
-      className="panel-enter"
-      data-customer-directory-active={
-        !createdDraft && !editingRepeatedOrder && !repeatSource ? "" : undefined
-      }
-    >
+    <div className="panel-enter">
       <CustomerDirectoryBoard
         rows={visibleResults.map((customer) => {
           const stats = orderStats.get(customer.id);

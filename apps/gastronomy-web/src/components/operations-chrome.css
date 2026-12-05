@@ -1,17 +1,17 @@
-/* Use the compact operational shell only while the corresponding board is visible. */
+/* Chrome follows the route and workspace tab, not the dialogs above them. */
 .dn-app[data-summary-chrome],
 .dn-app[data-cash-chrome],
 .dn-app[data-finance-chrome],
 .dn-app[data-reports-chrome],
 .dn-app[data-audit-chrome],
 .dn-app[data-purchases-chrome],
-.dn-app[data-customers-chrome]:has([data-customer-directory-active]),
+.dn-app[data-customers-chrome],
 .dn-app[data-users-chrome],
 .dn-app[data-drivers-chrome],
 .dn-app[data-catalog-chrome],
 .dn-app[data-settings-chrome],
-.dn-app[data-salon-chrome]:not(:has(.salon-workspace[data-editor-open])),
-.dn-app[data-dispatch-chrome]:has(.dispatch-workspace[data-board-active]) {
+.dn-app[data-salon-chrome],
+.dn-app[data-dispatch-chrome]:has(.dispatch-workspace[data-pos-board-visible]) {
   --salon-bar: #22303c;
   --app-header-min-height: 55px;
   & .dn-app-header,
@@ -71,16 +71,14 @@
   .dn-app[data-reports-chrome="expanded"],
   .dn-app[data-audit-chrome="expanded"],
   .dn-app[data-purchases-chrome="expanded"],
-  .dn-app[data-customers-chrome="expanded"]:has([data-customer-directory-active]),
+  .dn-app[data-customers-chrome="expanded"],
   .dn-app[data-users-chrome="expanded"],
   .dn-app[data-drivers-chrome="expanded"],
   .dn-app[data-catalog-chrome="expanded"],
   .dn-app[data-settings-chrome="expanded"],
-  .dn-app[data-salon-chrome="expanded"]:not(
-      :has(.salon-workspace[data-editor-open])
-    ),
+  .dn-app[data-salon-chrome="expanded"],
   .dn-app[data-dispatch-chrome="expanded"]:has(
-      .dispatch-workspace[data-board-active]
+      .dispatch-workspace[data-pos-board-visible]
     ) {
     --app-navigation-width: 165px;
     & .dn-sidebar {

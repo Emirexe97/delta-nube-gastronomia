@@ -37,3 +37,15 @@ Se auditó la interfaz con cuatro subagentes en áreas independientes y se corri
 
 - Correcciones visuales solicitadas: completas.
 - Commit, push, cambio de versión e instalador: no realizados.
+
+## Regresión al abrir modales (2026-12-05)
+
+En Electron, abrir un pedido de Salón, iniciar un retiro en Pedidos o elegir «Repetir» en la ficha de un cliente cambiaba la cabecera de oscura a blanca y ensanchaba la barra lateral de 165 a 214 px en una ventana de 1350 px. El fondo base conservaba su color; el salto venía del cambio de dimensiones y estilos de la pantalla detrás del modal. Abrir mesa, Administrar mesas, Abrir caja y Nuevo usuario no mostraron ese salto en la reproducción.
+
+La cabecera y la barra lateral ahora dependen de la sección y, en Pedidos, de si se está en el tablero del POS o en Pedidos web. No dependen de qué modal está abierto. Se conserva la capa de oscurecimiento, la pila de diálogos y el manejo de foco.
+
+`tests/e2e/modal-workspace-chrome.spec.ts` compara color, posición y dimensiones del escritorio antes, durante y después de abrir los diálogos; en Salón también cubre el cobro anidado y la restauración del foco al cerrar el pedido.
+
+- `pnpm exec playwright test tests/e2e/modal-workspace-chrome.spec.ts tests/e2e/salon-redesign.spec.ts tests/e2e/open-table-dialog.spec.ts tests/e2e/dispatch-redesign.spec.ts tests/e2e/app-header-brand.spec.ts`: 12/12.
+- `pnpm --filter @gastronomy/web test`: 558/558.
+- `pnpm typecheck` y `pnpm build`: 11/11 paquetes en ambos.

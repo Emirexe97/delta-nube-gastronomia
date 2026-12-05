@@ -297,7 +297,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     `Mesa ${table.number} ${table.name ?? ""}`.toLocaleLowerCase().includes(manageSearch.trim().toLocaleLowerCase())) : [];
 
   return (
-    <div ref={pageRef} data-editor-open={selectedOrderId ? true : undefined} className="salon-workspace panel-enter mx-auto max-w-[1500px]">
+    <div ref={pageRef} className="salon-workspace panel-enter mx-auto max-w-[1500px]">
       <header className="salon-heading">
         <div>
           <p className="salon-kicker">Operación &nbsp;/&nbsp; Servicio de mesas</p>

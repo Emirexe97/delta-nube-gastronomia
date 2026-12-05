@@ -122,18 +122,18 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     setParams(next, { replace: true });
   }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder]);
   const index = useMemo(() => dispatchIndex(data.orders), [data.orders]);
-  const boardActive =
-    active &&
-    ordersTab === "POS" &&
+  const posBoardVisible = active && ordersTab === "POS";
+  const shouldUpdateBoardClock =
+    posBoardVisible &&
     !newType &&
     !selectedOrder &&
     !editingDraftOrderId;
   useEffect(() => {
-    if (!boardActive) return;
+    if (!shouldUpdateBoardClock) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, [boardActive]);
+  }, [shouldUpdateBoardClock]);
   const { open, history, counts } = useMemo(
     () => dispatchResults(index, filter, query, now),
     [index, filter, query, now],
@@ -165,7 +165,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     <div className="panel-enter mx-auto max-w-[1500px]">
       <div
         className="dispatch-workspace"
-        data-board-active={boardActive || undefined}
+        data-pos-board-visible={posBoardVisible || undefined}
       >
         <header className="dispatch-heading">
           <div>
