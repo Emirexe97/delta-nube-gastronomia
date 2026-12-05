@@ -38,6 +38,7 @@ async function mount() {
   const clean: BootstrapDto = {
     ...original,
     cashSession: session,
+    settings: { ...original.settings, allowCloseWithPendingOrders: true },
     orders: [],
     deliveryLedger: [],
   };

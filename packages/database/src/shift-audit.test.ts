@@ -23,6 +23,7 @@ test("auditoría de turno conserva snapshot al cierre y no mezcla el turno sigui
       orderId: confirmed.id,
       payments: [{ methodCode: "CASH", amountMinor: confirmed.totalMinor }],
     });
+    repo.updateOrderStatus(confirmed.id, "DELIVERED");
     const beforeClose = repo.getOrder(confirmed.id);
     repo.closeCashSession({
       countedAmountMinor: beforeClose.totalMinor,

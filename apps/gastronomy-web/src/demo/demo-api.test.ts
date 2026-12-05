@@ -5,6 +5,7 @@ import {
   resetDemoData,
   type DemoStorage,
 } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   private values = new Map<string, string>();
@@ -605,6 +606,7 @@ describe("API de demostración", () => {
     });
     expect(fullReport.byWaiter.length).toBeGreaterThan(0);
     expect(Array.isArray(fullReport.byWaiter[0]!.tables)).toBe(true);
+    await resolvePendingOrdersForTest(api);
     await api.closeCashSession({
       countedAmountMinor: current.expectedAmountMinor,
       force: true,
@@ -686,6 +688,7 @@ describe("API de demostración", () => {
     const session = (await api.bootstrap()).cashSession!;
     const { orders, totals } = await api.getCashSessionReport({ cashSessionId: session.id });
     expect(orders.length).toBeGreaterThan(0);
+    await resolvePendingOrdersForTest(api);
     await api.closeCashSession({
       countedAmountMinor: session.expectedAmountMinor, force: true, reason: "Cierre de prueba", authorizerPin: "1234",
     });
@@ -1351,6 +1354,7 @@ describe("API de demostración", () => {
 
   it("cierra la caja demo separando arqueo, cambio final y retiro", async () => {
     const api = createDemoApi(new MemoryStorage());
+    await resolvePendingOrdersForTest(api);
     const closed = await api.closeCashSession({
       countedAmountMinor: 7_350_000,
       closingFloatAmountMinor: 3_000_000,
@@ -1370,6 +1374,7 @@ describe("API de demostración", () => {
 
   it("informa las diferencias de caja separadas por turno", async () => {
     const api = createDemoApi(new MemoryStorage());
+    await resolvePendingOrdersForTest(api);
     const closed = await api.closeCashSession({
       countedAmountMinor: 8_000_000,
       closingFloatAmountMinor: 5_000_000,
@@ -2978,6 +2983,7 @@ describe("API de demostración", () => {
 
   it("no bloquea al repartidor por pedidos pendientes de una caja cerrada", async () => {
     const api = createDemoApi(new MemoryStorage());
+    await resolvePendingOrdersForTest(api);
     const driver = await api.createDriver({
       fullName: "Repartidor histórico demo",
       authorizerPin: "1234",
@@ -2992,6 +2998,8 @@ describe("API de demostración", () => {
     });
     await api.addOrderItem({ orderId: order.id, productId: "prod-muzza" });
     await api.confirmOrder({ orderId: order.id });
+    await expect(api.closeCashSession({ countedAmountMinor: 7_350_000, force: true, reason: "No cerrar con pedido activo", authorizerPin: "1234" })).rejects.toThrow(/pedidos pendientes/i);
+    await api.cancelOrder({ orderId: order.id, reason: "Pedido cancelado", authorizerPin: "1234" });
     await api.closeCashSession({
       countedAmountMinor: 7_350_000,
       force: true,
@@ -3457,6 +3465,7 @@ describe("API de demostración", () => {
 
   it("permite pagar al repartidor en el momento al cobrar en demo", async () => {
     const api = createDemoApi(new MemoryStorage());
+    await resolvePendingOrdersForTest(api);
     const bootstrap = await api.bootstrap();
     const driver = bootstrap.users.find(
       (u) => u.roleCode === "DELIVERY_DRIVER",
@@ -3481,6 +3490,7 @@ describe("API de demostración", () => {
       payDriverNow: true,
       payments: [{ methodCode: "TRANSFER", amountMinor: populated.totalMinor }],
     });
+    await api.updateOrderStatus({ orderId: order.id, status: "DELIVERED" });
 
     const after = await api.bootstrap();
     const ledger = after.deliveryLedger.find((l) => l.orderId === order.id);

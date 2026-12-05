@@ -75,9 +75,14 @@ test("bootstrap maps mixed orders exactly like getOrder, with refunds, halves, e
   const historicalOrder = repo.db.prepare("SELECT * FROM orders WHERE id = ?").get(draft.id) as Row;
   insertRow(repo, "orders", { ...historicalOrder, id: "outside-shift", number: 90001, shift_number: 90001, cash_session_created_id: "historical-cash", cash_session_paid_id: "historical-cash" });
   insertRow(repo, "orders", { ...historicalOrder, id: "paid-this-shift", number: 90002, shift_number: 90002, cash_session_created_id: "historical-cash", cash_session_paid_id: cash.id });
+  repo.db.prepare("UPDATE orders SET operational_status='DELIVERED' WHERE id IN ('outside-shift','paid-this-shift')").run();
+  const legacyRow = repo.db.prepare("SELECT * FROM orders WHERE id = ?").get(legacy.id) as Row;
+  insertRow(repo, "orders", { ...legacyRow, id: "legacy-open", number: 90003, shift_number: 90003, cash_session_created_id: "historical-cash", cash_session_paid_id: null });
   const orders = repo.bootstrap().orders;
-  assert.equal(orders.length, 4);
+  assert.equal(orders.length, 5);
   assert.ok(!orders.some((order) => order.id === "outside-shift"));
+  assert.ok(orders.some((order) => order.id === "paid-this-shift"));
+  assert.ok(orders.some((order) => order.id === "legacy-open"));
   for (const order of orders) assert.deepEqual(order, repo.getOrder(order.id));
   const actual = orders.find((order) => order.id === draft.id)!;
   assert.equal(actual.items[0]!.halves.length, 2);

@@ -344,7 +344,6 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
               ["stockEnabled", "Control de stock"],
               ["touchProductPanelEnabled", "Panel táctil de productos"],
               ["deliverySettlementEnabled", "Liquidación de repartidores"],
-              ["allowCloseWithPendingOrders", "Permitir cierre con pendientes"],
             ] as const
           ).map(([key, label]) => (
             <label

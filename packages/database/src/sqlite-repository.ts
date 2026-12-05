@@ -221,6 +221,7 @@ function webInboxEntry(row: Row): WebInboxEntry {
 }
 
 const SENSITIVE_AUDIT_ACTIONS = new Set<string>([...AUDIT_FILTER_ACTIONS, "WAITER_BATCH_CONFIRMED", "WAITER_BATCH_REJECTED"]);
+const ACTIVE_ORDER_STATES_SQL = "'PENDING','IN_PREPARATION','READY','OUT_FOR_DELIVERY'";
 
 const ROLE_LABELS: Record<string, string> = {
   ADMIN: "Administrador",
@@ -2248,20 +2249,32 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               "El cambio final no puede superar el efectivo contado.",
             );
           const session = this.requireOpenCashSessionRow();
-          const settings = this.getSettings();
+          // The same active orders are visible in the POS bootstrap, including
+          // legacy orders left open by a previous shift. Forcing an unsettled
+          // delivery balance is not permission to close with open orders.
+          const pending = this.db
+            .prepare(
+              `SELECT COALESCE(o.shift_number, o.number) AS display_number,
+                t.number AS table_number, COUNT(*) OVER() AS total
+              FROM orders o LEFT JOIN restaurant_tables t ON t.id = o.table_id
+              WHERE o.operational_status IN (${ACTIVE_ORDER_STATES_SQL})
+              ORDER BY o.number LIMIT 10`,
+            )
+            .all() as Row[];
+          if (pending.length) {
+            const examples = pending.map((order) => order.table_number == null
+              ? `#${order.display_number}`
+              : `mesa ${order.table_number} (#${order.display_number})`).join(", ");
+            const total = Number(pending[0]!.total);
+            throw new Error(
+              `No se puede cerrar la caja: hay ${total} pedido(s) pendiente(s). Cerrá o cancelá todas las mesas y pedidos abiertos. Revisá ${examples}${total > pending.length ? "…" : ""}.`,
+            );
+          }
           if (input.force && !input.reason?.trim())
             throw new Error("El cierre forzado requiere un motivo.");
           const authorizer = input.force
             ? this.authorizePin(input.authorizerPin ?? "", "cash.close")
             : null;
-          const pending = this.db
-            .prepare(
-              `SELECT id, COALESCE(shift_number, number) AS display_number FROM orders
-           WHERE operational_status NOT IN ('DELIVERED','CANCELLED')
-             AND (cash_session_created_id = ? OR cash_session_paid_id = ?)
-           ORDER BY number`,
-            )
-            .all(session.id, session.id) as Row[];
           const pendingDeliveryLedger = this.db
             .prepare(
               `SELECT COUNT(*) AS count,
@@ -2294,17 +2307,6 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
            ORDER BY dl.created_at, dl.id`,
             )
             .all(session.id) as Row[];
-          if (
-            pending.length &&
-            !settings.allowCloseWithPendingOrders &&
-            !input.force
-          ) {
-            const pendingNumbers = pending.slice(0, 10)
-              .map((order) => `#${order.display_number}`).join(", ");
-            throw new Error(
-              `No se puede cerrar la caja: hay ${pending.length} pedido(s) pendiente(s) del turno actual. Revisá ${pendingNumbers}${pending.length > 10 ? "…" : ""}.`,
-            );
-          }
           if (Number(pendingDeliveryLedger.count) > 0 && !input.force) {
             throw new Error(
               `No se puede cerrar la caja: hay ${Number(pendingDeliveryLedger.count)} rendición(es) de delivery pendiente(s) del turno actual. Liquidá los saldos o usá un cierre forzado.`,
@@ -2380,11 +2382,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               closingFloatAmountMinor,
               cashRemovedAmountMinor,
               floatDifferenceMinor,
-              pending: pending.length,
-              pendingOrders: pending.map((order) => ({
-                id: String(order.id),
-                number: Number(order.display_number),
-              })),
+              pending: 0,
+              pendingOrders: [],
               pendingDeliverySettlements: Number(pendingDeliveryLedger.count),
               pendingDeliveryDetails: pendingDeliveryDetails.map((entry) => ({
                 id: String(entry.id),
@@ -3137,7 +3136,11 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
 
   private listBootstrapOrders(cashSessionId: string): OrderDto[] {
     return this.loadOrderDtos(this.db.prepare(
-      this.orderRowsSql(`o.cash_session_created_id = ? OR o.cash_session_paid_id = ?`) +
+      this.orderRowsSql(`o.id IN (
+        SELECT id FROM orders WHERE cash_session_created_id = ?
+        UNION SELECT id FROM orders WHERE cash_session_paid_id = ?
+        UNION SELECT id FROM orders WHERE operational_status IN (${ACTIVE_ORDER_STATES_SQL})
+      )`) +
       " ORDER BY o.created_at DESC",
     ).all(cashSessionId, cashSessionId) as Row[]);
   }

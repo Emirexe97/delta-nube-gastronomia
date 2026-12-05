@@ -83,7 +83,9 @@ for (const mode of ["direct", "accumulated", "driver-retained", "reversed-remitt
     const fixture = await page.evaluate(async (mode) => {
       const api = window.gastronomy;
       const data = await api.bootstrap();
-      await api.saveSettings({ ...data.settings, deliverySettlementEnabled: true, deliveryFeeBelongsToDriver: true, deliveryDriverPaymentMode: "ACCUMULATED", printing: { ...data.settings.printing, bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG" } } });
+      // Exercise the existing mocked native print call, without asking the
+      // automatic paper picker to resolve a real printer in this fixture.
+      await api.saveSettings({ ...data.settings, deliverySettlementEnabled: true, deliveryFeeBelongsToDriver: true, deliveryDriverPaymentMode: "ACCUMULATED", printing: { ...data.settings.printing, bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false } } });
       const session = await api.openCashSession({ openingAmountMinor: 1_000_000 });
       await api.registerCashMovement({ authorizerPin: "748259", type: "EXPENSE", amountMinor: 20_000, paymentMethodCode: "CASH", reason: "Pago de envío a repartidor: Pedido #manual no vinculado" });
       const driver = await api.createDriver({ fullName: "Repartidor informe", authorizerPin: "748259" });

@@ -1,5 +1,13 @@
 # Caja: cobro, historial e informe del turno
 
+## Cerrar caja sin pedidos abiertos
+
+Antes del arqueo definitivo, el POS exige finalizar o cancelar todas las mesas, retiros y envíos abiertos, incluidos los borradores y los pendientes que hayan quedado de turnos anteriores. Una mesa pagada pero no cerrada todavía bloquea el cierre. El modal permite volver a **Salón** o **Pedidos** para resolverlos y el repositorio aplica la misma regla de forma transaccional.
+
+El ajuste antiguo «Permitir cierre con pendientes» dejó de ser aplicable. El cierre forzado con PIN no salta este bloqueo: se conserva sólo como vía operativa para una **rendición pendiente de un envío ya finalizado**. Recuperar un pendiente anterior no vuelve a abrir su turno ni modifica la atribución de sus cobros.
+
+Verificado en 19 escenarios E2E distintos: validación y carreras de cierre, pendientes heredados, reapertura, numeración por turno, reintegros entre cajas y rendiciones. Se reprodujo el bypass de cierre forzado en el renderer anterior; el recheck del flujo de pendientes, incluida la navegación al pedido heredado en Salón, pasó 2/2. Vitest web: 561/561. Chequeo de tipos y compilación: 11/11 paquetes cada uno.
+
 ## Deshacer cierre y cobro de Salón o Retiro
 
 - Desde **Salón → Historial de mesas cerradas** o **Pedidos → Pedidos finalizados**, abrir el pedido y elegir **Deshacer cierre**. Requiere motivo y PIN de autorización, el mismo turno original abierto y, en Salón, que la mesa esté disponible.

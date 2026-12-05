@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDemoApi, DEMO_STORAGE_KEY, type DemoStorage } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   values = new Map<string, string>();
@@ -11,6 +12,7 @@ class MemoryStorage implements DemoStorage {
 async function setup(method = "CASH") {
   const storage = new MemoryStorage();
   const api = createDemoApi(storage);
+  await resolvePendingOrdersForTest(api);
   const bootstrap = await api.bootstrap();
   const expense = await api.createFinanceExpense({
     authorizerPin: "1234",

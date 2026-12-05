@@ -1920,7 +1920,7 @@ export function createDemoApi(
         product.imageDataUrl ? { ...product, imageDataUrl: null, hasImage: true } : product) });
       data.orders = data.cashSession
         ? data.orders.filter(
-            (order) => order.cashSessionCreatedId === data.cashSession?.id || order.cashSessionPaidId === data.cashSession?.id,
+            (order) => order.cashSessionCreatedId === data.cashSession?.id || order.cashSessionPaidId === data.cashSession?.id || !["DELIVERED", "CANCELLED"].includes(order.operationalStatus),
           )
         : [];
       if (options?.deliveryScope === "OPERATIONAL") {
@@ -2308,17 +2308,11 @@ export function createDemoApi(
       if (!cash || cash.status !== "OPEN")
         throw new Error("No hay una caja abierta.");
       const pending = state.data.orders.some(
-        (order) =>
-          (order.cashSessionCreatedId === cash.id || order.cashSessionPaidId === cash.id) &&
-          !["DELIVERED", "CANCELLED"].includes(order.operationalStatus),
+        (order) => !["DELIVERED", "CANCELLED"].includes(order.operationalStatus),
       );
-      if (
-        pending &&
-        !input.force &&
-        !state.data.settings.allowCloseWithPendingOrders
-      )
+      if (pending)
         throw new Error(
-          "Hay pedidos pendientes. Revisalos o usá el cierre forzado.",
+          "Hay pedidos pendientes. Finalizalos o cancelalos antes de cerrar la caja.",
         );
       const pendingSettlements = state.data.deliveryLedger.filter(
         (ledger) =>

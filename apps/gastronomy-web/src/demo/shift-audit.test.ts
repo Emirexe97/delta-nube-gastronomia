@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDemoApi, DEMO_STORAGE_KEY, type DemoStorage } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   private values = new Map<string, string>();
@@ -18,6 +19,7 @@ describe("auditoría de turnos delivery demo", () => {
   it("conserva venta legacy del turno activo aunque haya sesiones históricas y muestra movimientos antes de vender", async () => {
     const storage = new MemoryStorage();
     const api = createDemoApi(storage);
+    await resolvePendingOrdersForTest(api);
     const initial = (await api.bootstrap()).cashSession!;
     await api.registerCashMovement({ type: "INCOME", amountMinor: 1200, paymentMethodCode: "CASH", reason: "Ingreso antes de venta" });
     const withMovement = (await api.bootstrap()).cashSession!;
@@ -166,6 +168,7 @@ describe("auditoría de turnos delivery demo", () => {
       })
     ).items.find((item) => item.orderId === order.id)!;
     expect(ledgerA.driverRemunerationMinor).toBe(200_000);
+    await resolvePendingOrdersForTest(api);
     await api.closeCashSession({
       countedAmountMinor: (await api.bootstrap()).cashSession!
         .expectedAmountMinor,

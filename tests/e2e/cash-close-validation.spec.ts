@@ -81,7 +81,9 @@ test("a variance without pending orders needs a reason and no forced closure", a
 }) => {
   const dialog = await openCash(page);
   await expect(
-    dialog.getByRole("checkbox", { name: /Forzar cierre/ }),
+    dialog.getByRole("checkbox", {
+      name: /Forzar cierre con rendiciones pendientes/,
+    }),
   ).toHaveCount(0);
   await expect(
     dialog.getByText(/No hay pedidos ni rendiciones pendientes/),
@@ -134,39 +136,58 @@ test("missing or invalid amounts remain blocked and a matching count needs no re
   await expect(dialog.getByLabel("Motivo de la diferencia")).toHaveCount(0);
 });
 
-test("forcing remains explicit and previous authorization is cleared when pending orders disappear", async ({
+test("pending orders block review and cannot be overridden in the close dialog", async ({
   page,
 }) => {
   const dialog = await openCash(page, true);
   await dialog.getByLabel("Total contado en caja").fill("100,00");
-  await dialog.getByLabel("Cambio final para la próxima caja").fill("10,00");
-  const force = dialog.getByRole("checkbox", { name: /Forzar cierre/ });
-  await force.check();
+  await dialog.getByLabel("Cambio final para la próxima caja").fill("0,00");
+  await expect(
+    dialog.getByText(/No se puede cerrar la caja: hay 1 pedido/),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("checkbox", {
+      name: /Forzar cierre con rendiciones pendientes/,
+    }),
+  ).toHaveCount(0);
+  await expect(dialog.getByLabel("Motivo del cierre forzado")).toHaveCount(0);
+  await expect(dialog.getByLabel("PIN de autorización")).toHaveCount(0);
   await expect(
     dialog.getByRole("button", { name: "Revisar cierre" }),
   ).toBeDisabled();
-  await dialog
-    .getByLabel("Motivo del cierre forzado")
-    .fill("Prueba de autorización");
-  await dialog.getByLabel("PIN de autorización").fill("1234");
   await expect(
-    dialog.getByRole("button", { name: "Revisar cierre" }),
-  ).toBeEnabled();
-  await page.evaluate(() => window.__cashCloseTest.setPending(false));
-  await expect(force).toHaveCount(0);
-  await expect(dialog.getByLabel("PIN de autorización")).toHaveCount(0);
-  await expect(dialog.getByLabel("Total contado en caja")).toHaveValue(
-    "100,00",
-  );
-  await expect(
-    dialog.getByRole("button", { name: "Revisar cierre" }),
-  ).toBeEnabled();
+    page.getByRole("dialog", { name: "Confirmar cierre definitivo" }),
+  ).toHaveCount(0);
   await page.evaluate(() => window.__cashCloseTest.setPending(true));
-  await expect(force).not.toBeChecked();
-  await force.check();
-  await expect(dialog.getByLabel("PIN de autorización")).toHaveValue("");
   await expect(
     dialog.getByRole("button", { name: "Revisar cierre" }),
+  ).toBeDisabled();
+  expect(await page.evaluate(() => window.__cashCloseTest.calls)).toBe(0);
+});
+
+test("a pending order arriving during final confirmation returns closure to the blocked review", async ({
+  page,
+}) => {
+  const dialog = await openCash(page);
+  await dialog.getByLabel("Total contado en caja").fill("100,00");
+  await dialog.getByLabel("Cambio final para la próxima caja").fill("0,00");
+  await dialog.getByRole("button", { name: "Revisar cierre" }).click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Confirmar cierre definitivo",
+  });
+  await expect(confirmation).toBeVisible();
+
+  await page.evaluate(() => window.__cashCloseTest.setPending(true));
+  await expect(confirmation).toHaveCount(0);
+  const blockedDialog = page.getByRole("dialog", {
+    name: "Conciliar y cerrar caja",
+  });
+  await expect(blockedDialog).toBeVisible();
+  await expect(
+    blockedDialog.getByText(/No se puede cerrar la caja: hay 1 pedido/),
+  ).toBeVisible();
+  await expect(
+    blockedDialog.getByRole("button", { name: "Revisar cierre" }),
   ).toBeDisabled();
   expect(await page.evaluate(() => window.__cashCloseTest.calls)).toBe(0);
 });

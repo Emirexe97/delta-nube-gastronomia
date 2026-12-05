@@ -26,7 +26,7 @@ function addItem(repo: SqliteGastronomyRepository, orderId: string) {
   return repo.addOrderItem({ orderId, productId: product.id });
 }
 
-test("cierre forzado de A conserva impagos históricos y mesa pagada; B los consulta y libera sin alterar caja", () => fixture((repo, db) => {
+test("pendientes legacy de A siguen visibles y bloquean B hasta resolverlos", () => fixture((repo, db) => {
   const sessionA = repo.openCashSession({ openingAmountMinor: 50000 });
   const takeaway = repo.createOrder({ type: "TAKEAWAY", customerName: "Pendiente A", customerPhone: "1155550001" });
   addItem(repo, takeaway.id);
@@ -44,10 +44,12 @@ test("cierre forzado de A conserva impagos históricos y mesa pagada; B los cons
   const paymentsBefore = db.prepare("SELECT p.order_id, p.amount_minor, m.code AS method_code, p.cash_session_id FROM payments p JOIN payment_methods m ON m.id=p.payment_method_id WHERE p.order_id IN (?, ?, ?) ORDER BY p.order_id").all(takeaway.id, delivery.id, dineIn.id);
   const cashBeforeA = repo.bootstrap().cashSession!.expectedAmountMinor;
 
-  repo.closeCashSession({ countedAmountMinor: cashBeforeA, force: true, reason: "Cambio de turno con pendientes documentados", authorizerPin: "2468" });
+  // Simulate a legacy database: older versions allowed the prior shift to close
+  // while these orders were still active. Do not use the current close API.
+  db.prepare("UPDATE cash_sessions SET status='CLOSED', closed_at=datetime('now'), expected_amount_minor=?, counted_amount_minor=? WHERE id=?").run(cashBeforeA, cashBeforeA, sessionA.id);
   const sessionB = repo.openCashSession({ openingAmountMinor: 10000 });
   const bootB = repo.bootstrap();
-  assert.deepEqual(bootB.orders, []);
+  assert.deepEqual(bootB.orders.map((row) => row.id).sort(), [takeaway.id, delivery.id, dineIn.id].sort());
   assert.equal(bootB.tables.find((row) => row.id === table.id)?.currentOrderId, dineIn.id);
   assert.equal(bootB.tables.find((row) => row.id === table.id)?.currentTotalMinor, tableFilled.totalMinor);
   const historical = repo.getOrder(dineIn.id);
@@ -59,9 +61,7 @@ test("cierre forzado de A conserva impagos históricos y mesa pagada; B los cons
   const afterCloseTable = { cashA: db.prepare("SELECT expected_amount_minor,status FROM cash_sessions WHERE id=?").get(sessionA.id),
     cashB: db.prepare("SELECT expected_amount_minor,status FROM cash_sessions WHERE id=?").get(sessionB.id), payments: db.prepare("SELECT p.order_id, p.amount_minor, m.code AS method_code, p.cash_session_id FROM payments p JOIN payment_methods m ON m.id=p.payment_method_id WHERE p.order_id IN (?, ?, ?) ORDER BY p.order_id").all(takeaway.id, delivery.id, dineIn.id) };
   assert.deepEqual(afterCloseTable, beforeCloseTable);
-  const bClosed = repo.closeCashSession({ countedAmountMinor: repo.bootstrap().cashSession!.expectedAmountMinor });
-  assert.equal(bClosed.status, "CLOSED");
-  const sessionC = repo.openCashSession({ openingAmountMinor: 0 });
+  assert.throws(() => repo.closeCashSession({ countedAmountMinor: repo.bootstrap().cashSession!.expectedAmountMinor, force: true, reason: "No debe exceptuar pedidos activos", authorizerPin: "2468" }), /pedido|pendiente/i);
   const reused = repo.createOrder({ type: "DINE_IN", tableId: table.id, waiterUserId: "user-admin" });
   assert.equal(reused.tableId, table.id);
   assert.equal(repo.getOrder(takeaway.id).operationalStatus, "IN_PREPARATION");
@@ -71,15 +71,16 @@ test("cierre forzado de A conserva impagos históricos y mesa pagada; B los cons
   assert.equal(repo.getOrder(dineIn.id).paidMinor, originalOrders[2]!.paidMinor);
   assert.deepEqual(repo.getOrder(dineIn.id).payments, originalOrders[2]!.payments);
   assert.deepEqual(paymentsBefore, afterCloseTable.payments);
-  assert.equal(repo.bootstrap().cashSession!.id, sessionC.id);
+  assert.equal(repo.bootstrap().cashSession!.id, sessionB.id);
 }));
 
-test("B cierra normalmente aunque A conserve pedidos pendientes; los históricos siguen intactos", () => fixture((repo, db) => {
+test("pedidos pendientes legacy de A bloquean B aunque se fuerce; los históricos siguen intactos", () => fixture((repo, db) => {
   const sessionA = repo.openCashSession({ openingAmountMinor: 0 });
   const takeaway = repo.createOrder({ type: "TAKEAWAY", customerName: "Pendiente histórico", customerPhone: "1155550010" });
   addItem(repo, takeaway.id);
   repo.confirmOrder({ orderId: takeaway.id });
-  repo.closeCashSession({ countedAmountMinor: 0, force: true, reason: "Se deja el pendiente al nuevo turno", authorizerPin: "2468" });
+  // Reproduce a closed session created by an older version that permitted this.
+  db.prepare("UPDATE cash_sessions SET status='CLOSED', closed_at=datetime('now'), expected_amount_minor=0, counted_amount_minor=0 WHERE id=?").run(sessionA.id);
   const historicalBefore = repo.getOrder(takeaway.id);
   const sessionB = repo.openCashSession({ openingAmountMinor: 7000 });
   const current = repo.createOrder({ type: "TAKEAWAY", customerName: "Venta turno B", customerPhone: "1155550011" });
@@ -90,8 +91,7 @@ test("B cierra normalmente aunque A conserve pedidos pendientes; los históricos
   repo.updateOrderStatus(current.id, "DELIVERED");
   const bExpected = repo.bootstrap().cashSession!.expectedAmountMinor;
   const pendingGlobal = db.prepare("SELECT id, operational_status, payment_status FROM orders WHERE id=?").get(takeaway.id);
-  const bClose = repo.closeCashSession({ countedAmountMinor: bExpected });
-  assert.equal(bClose.status, "CLOSED");
+  assert.throws(() => repo.closeCashSession({ countedAmountMinor: bExpected, force: true, reason: "No debe exceptuar legado", authorizerPin: "2468" }), /pedido|pendiente/i);
   assert.equal(repo.getOrder(takeaway.id).operationalStatus, historicalBefore.operationalStatus);
   assert.equal(repo.getOrder(takeaway.id).paymentStatus, historicalBefore.paymentStatus);
   assert.deepEqual(db.prepare("SELECT id, operational_status, payment_status FROM orders WHERE id=?").get(takeaway.id), pendingGlobal);
@@ -99,7 +99,7 @@ test("B cierra normalmente aunque A conserve pedidos pendientes; los históricos
   assert.equal((db.prepare("SELECT COUNT(*) n FROM payments WHERE order_id=?").get(takeaway.id) as any).n, 0);
   assert.ok((db.prepare("SELECT COUNT(*) n FROM payments WHERE order_id=?").get(current.id) as any).n > 0);
   assert.equal((db.prepare("SELECT status FROM cash_sessions WHERE id=?").get(sessionA.id) as any).status, "CLOSED");
-  assert.equal((db.prepare("SELECT status FROM cash_sessions WHERE id=?").get(sessionB.id) as any).status, "CLOSED");
+  assert.equal((db.prepare("SELECT status FROM cash_sessions WHERE id=?").get(sessionB.id) as any).status, "OPEN");
 }));
 
 test("un pedido antiguo cobrado en B queda visible y bloquea B hasta finalizarlo", () => fixture((repo) => {
@@ -107,7 +107,7 @@ test("un pedido antiguo cobrado en B queda visible y bloquea B hasta finalizarlo
   const order = repo.createOrder({ type: "TAKEAWAY", customerName: "Cobro posterior", customerPhone: "1155550040" });
   const filled = addItem(repo, order.id);
   repo.confirmOrder({ orderId: order.id });
-  repo.closeCashSession({ countedAmountMinor: 0, force: true, reason: "Pendiente del turno A", authorizerPin: "2468" });
+  repo.db.prepare("UPDATE cash_sessions SET status='CLOSED', closed_at=datetime('now'), expected_amount_minor=0, counted_amount_minor=0 WHERE id=?").run(repo.bootstrap().cashSession!.id);
   const b = repo.openCashSession({ openingAmountMinor: 0 });
   repo.payOrder({ orderId: order.id, payments: [{ methodCode: "CASH", amountMinor: filled.totalMinor }] });
   assert.equal(repo.getOrder(order.id).cashSessionPaidId, b.id);

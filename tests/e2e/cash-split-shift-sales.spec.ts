@@ -60,6 +60,9 @@ test("separa reintegro y recobro entre turnos en informes y Ventas de Caja", asy
       orderId: order.id,
       payments: [{ methodCode: "CASH", amountMinor: 450_000 }],
     });
+    // A handed-over order can receive a later refund without becoming an
+    // operationally open order or preventing drawer close.
+    await api.updateOrderStatus({ orderId: order.id, status: "DELIVERED" });
     const paid = await api.getOrder({ orderId: order.id });
     await api.refundPayment({
       orderId: order.id,
@@ -70,9 +73,6 @@ test("separa reintegro y recobro entre turnos en informes y Ventas de Caja", asy
     });
     await api.closeCashSession({
       countedAmountMinor: (await api.bootstrap()).cashSession!.expectedAmountMinor,
-      force: true,
-      reason: "Cierre forzado de prueba entre turnos",
-      authorizerPin: "748259",
     });
     const sessionB = await api.openCashSession({ openingAmountMinor: 0 });
     await api.payOrder({

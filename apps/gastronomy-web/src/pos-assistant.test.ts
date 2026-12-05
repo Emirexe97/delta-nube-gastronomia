@@ -128,9 +128,9 @@ describe("POS assistant", () => {
     });
   });
 
-  it("uses the shared POS count semantics for orders associated with the current cash session", async () => {
+  it("counts open orders from this and earlier shifts, including drafts, when guiding cash close", async () => {
     const result = await answerPosQuestion("ops-pending", { data: makeData() });
-    expect(result.answer).toContain("2 pedidos");
+    expect(result.answer).toContain("3 pedidos");
   });
 
   it("summarizes closed cash sessions as short, over or exact", async () => {

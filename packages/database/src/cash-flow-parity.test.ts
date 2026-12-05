@@ -21,12 +21,14 @@ function exercise(Repo: typeof SqliteGastronomyRepository, verifyMigration = fal
     repo.addOrderItem({ orderId: first.id, productId: "starter-gaseosa", quantity: 2 });
     const confirmed = repo.confirmOrder({ orderId: first.id });
     const paid = repo.payOrder({ orderId: first.id, payments: [{ methodCode: "CASH", amountMinor: confirmed.totalMinor + 500, receivedMinor: confirmed.totalMinor + 500 }], change: { methodCode: "TRANSFER", amountMinor: 500 } });
+    repo.updateOrderStatus(first.id, "DELIVERED");
     repo.refundPayment({ orderId: first.id, paymentId: paid.payments[0]!.id, amountMinor: 100, reason: "Paridad parcial", authorizerPin: "2468" });
 
     const second = repo.createOrder({ type: "TAKEAWAY", customerName: "Parity B", customerPhone: "1100000002" });
     repo.addOrderItem({ orderId: second.id, productId: "starter-gaseosa", quantity: 1 });
     const secondConfirmed = repo.confirmOrder({ orderId: second.id });
     const secondPaid = repo.payOrder({ orderId: second.id, payments: [{ methodCode: "CASH", amountMinor: secondConfirmed.totalMinor }] });
+    repo.updateOrderStatus(second.id, "DELIVERED");
     repo.refundPayment({ orderId: second.id, paymentId: secondPaid.payments[0]!.id, amountMinor: secondConfirmed.totalMinor, reason: "Paridad total", authorizerPin: "2468" });
     const updated = repo.registerCashMovement({ type: "INCOME", amountMinor: 777, reason: "Parity manual income", paymentMethodCode: "CASH" });
     const movement = updated.movements!.find(m => m.reason === "Parity manual income")!;
@@ -115,12 +117,12 @@ test("one order paid across two shifts appears once in each report with only tha
     repo.addOrderItem({ orderId: draft.id, productId: "starter-gaseosa" });
     const price = repo.confirmOrder({ orderId: draft.id }).totalMinor;
     const paid = repo.payOrder({ orderId: draft.id, payments: [{ methodCode: "CASH", amountMinor: price }] });
+    repo.updateOrderStatus(draft.id, "DELIVERED");
     repo.refundPayment({ orderId: draft.id, paymentId: paid.payments[0]!.id, amountMinor: price / 2,
       reason: "Reintegrar parte para cambiar el medio de pago", authorizerPin: "2468" });
     repo.closeCashSession({ countedAmountMinor: price / 2, force: true, reason: "Cambio de turno", authorizerPin: "2468" });
     const second = repo.openCashSession({ openingAmountMinor: 0 });
     repo.payOrder({ orderId: draft.id, payments: [{ methodCode: "TRANSFER", amountMinor: price / 2 }] });
-    repo.updateOrderStatus(draft.id, "DELIVERED");
     repo.closeCashSession({ countedAmountMinor: 0 });
     for (const [session, method] of [[first, "CASH"], [second, "TRANSFER"]] as const) {
       const report = repo.getCashSessionReport({ cashSessionId: session.id, paymentMethodCode: method });

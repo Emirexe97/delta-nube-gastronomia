@@ -90,7 +90,7 @@ export async function answerPosQuestion(
     const count = countPendingCashOrders(data.orders, session?.id);
     return result(
       session
-        ? `Hay ${orderLabel(count)} ${count === 1 ? "abierto" : "abiertos"} en la caja actual.`
+        ? `Hay ${orderLabel(count)} ${count === 1 ? "abierto" : "abiertos"} por resolver antes de cerrar la caja.`
         : "No hay una caja abierta actualmente.",
       question.id,
       "local",
@@ -98,7 +98,7 @@ export async function answerPosQuestion(
   }
   if (question.id === "guide-close") {
     return result(
-      "En Caja, contá todo el efectivo, incluido el cambio que vas a dejar. Ingresá el total contado y el cambio final. Si hay una diferencia, indicá el motivo. Revisá el resumen y elegí «Confirmar cierre definitivo». Si el sistema solicita autorización, necesitás el PIN.",
+      "Primero cerrá o cancelá todas las mesas y pedidos abiertos. En Caja, contá todo el efectivo, incluido el cambio que vas a dejar. Ingresá el total contado y el cambio final. Si hay una diferencia, indicá el motivo. Revisá el resumen y elegí «Confirmar cierre definitivo».",
       question.id,
       "guide",
     );

@@ -2820,18 +2820,34 @@ test("la persistencia rechaza importes de caja inválidos aun sin la capa de apl
   });
 });
 
-test("cierre bloquea pedidos pendientes por defecto", () => {
+test("cierre bloquea borradores y pedidos activos aunque el ajuste permita cerrar", () => {
   withRepository((repository) => {
     repository.openCashSession({ openingAmountMinor: 0 });
     repository.createOrder(takeawayOrder());
+    repository.saveSettings({ ...repository.bootstrap().settings, allowCloseWithPendingOrders: true });
     assert.throws(
       () => repository.closeCashSession({ countedAmountMinor: 0 }),
       /pedido\(s\) pendiente/,
     );
+    assert.throws(() => repository.closeCashSession({ countedAmountMinor: 0, force: true, reason: "Ignorar pedidos", authorizerPin: "2468" }), /pedido|pendiente/i);
   });
 });
 
-test("cierre forzado exige PIN con permiso y audita al autorizante", () => {
+test("un pedido pagado pero no finalizado también bloquea el cierre", () => {
+  withRepository((repository) => {
+    repository.openCashSession({ openingAmountMinor: 0 });
+    const order = repository.createOrder(takeawayOrder());
+    const filled = repository.addOrderItem({ orderId: order.id, productId: "starter-muzza-grande" });
+    repository.confirmOrder({ orderId: order.id });
+    repository.payOrder({ orderId: order.id, payments: [{ methodCode: "CASH", amountMinor: filled.totalMinor }] });
+    assert.equal(repository.getOrder(order.id).paymentStatus, "PAID");
+    assert.throws(() => repository.closeCashSession({ countedAmountMinor: filled.totalMinor, force: true, reason: "Ignorar pedido pagado", authorizerPin: "2468" }), /pedido|pendiente/i);
+    repository.updateOrderStatus(order.id, "DELIVERED");
+    assert.equal(repository.closeCashSession({ countedAmountMinor: filled.totalMinor }).status, "CLOSED");
+  });
+});
+
+test("cierre no permite forzar pedidos activos, aun con PIN válido", () => {
   withRepository((repository) => {
     repository.openCashSession({ openingAmountMinor: 0 });
     const pendingOrder = repository.createOrder(takeawayOrder());
@@ -2843,31 +2859,13 @@ test("cierre forzado exige PIN con permiso y audita al autorizante", () => {
           reason: "Fin de turno",
           authorizerPin: "0000",
         }),
-      /PIN|permiso/i,
+      /pedido|pendiente/i,
     );
-    const closed = repository.closeCashSession({
-      countedAmountMinor: 0,
-      force: true,
-      reason: "Fin de turno",
-      authorizerPin: "2468",
-    });
-    assert.equal(closed.status, "CLOSED");
-    const audit = repository.getAuditLog({ action: "CASH_FORCE_CLOSED" })[0];
-    assert.equal(audit?.authorizerName, "Administrador");
-    assert.equal(audit?.reason, "Fin de turno");
-    const after = JSON.parse(audit?.afterJson ?? "{}") as {
-      pending: number;
-      pendingOrders: Array<{ id: string; number: number }>;
-    };
-    assert.equal(after.pending, 1);
-    assert.deepEqual(after.pendingOrders, [
-      { id: pendingOrder.id, number: pendingOrder.number },
-    ]);
-    repository.openCashSession({ openingAmountMinor: 0 });
-    assert.equal(
-      repository.closeCashSession({ countedAmountMinor: 0 }).status,
-      "CLOSED",
-    );
+    assert.throws(() => repository.closeCashSession({
+      countedAmountMinor: 0, force: true, reason: "Fin de turno", authorizerPin: "2468",
+    }), /pedido|pendiente/i);
+    assert.equal(repository.getAuditLog({ action: "CASH_FORCE_CLOSED" }).length, 0);
+    assert.throws(() => repository.closeCashSession({ countedAmountMinor: 0, force: true, reason: "Forzado", authorizerPin: "2468" }), /pedido|pendiente/i);
     assert.equal(repository.getOrder(pendingOrder.id).operationalStatus, pendingOrder.operationalStatus);
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import type {
   BootstrapDto,
   CashMovementDto,
@@ -71,6 +71,7 @@ const cashTabs = [
 
 export function CashPage({ data }: { data: BootstrapDto }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [openModal, setOpenModal] = useState(false);
   const [movementOpen, setMovementOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
@@ -418,6 +419,7 @@ export function CashPage({ data }: { data: BootstrapDto }) {
           pendingDeliveryCount={pendingDeliveryLedger.length}
           pendingDriverOwesMinor={pendingDriverOwesMinor}
           pendingBusinessOwesMinor={pendingBusinessOwesMinor}
+          onGoTo={(path) => { setCloseOpen(false); navigate(path); }}
           onClose={() => setCloseOpen(false)}
           onReport={() => {
             setReportSessionId(session.id);
@@ -735,6 +737,7 @@ function CloseCashModal({
   pendingDeliveryCount,
   pendingDriverOwesMinor,
   pendingBusinessOwesMinor,
+  onGoTo,
   onClose,
   onReport,
   onClosed,
@@ -746,6 +749,7 @@ function CloseCashModal({
   pendingDeliveryCount: number;
   pendingDriverOwesMinor: number;
   pendingBusinessOwesMinor: number;
+  onGoTo(path: "/salon" | "/pedidos"): void;
   onClose(): void;
   onReport(): void;
   onClosed(closed: CashSessionDto): void;
@@ -757,8 +761,8 @@ function CloseCashModal({
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
-  const hasPendingOperations =
-    pendingOrderCount > 0 || pendingDeliveryCount > 0;
+  const hasPendingOrders = pendingOrderCount > 0;
+  const canForceForDeliveries = pendingDeliveryCount > 0 && !hasPendingOrders;
   useLayoutEffect(() => {
     if (!open) return;
     setCounted("");
@@ -770,10 +774,13 @@ function CloseCashModal({
     setReviewing(false);
   }, [open, session.id, session.openingAmountMinor]);
   useEffect(() => {
-    if (hasPendingOperations) return;
+    if (canForceForDeliveries) return;
     setForce(false);
     setPin("");
-  }, [hasPendingOperations]);
+  }, [canForceForDeliveries]);
+  useEffect(() => {
+    if (hasPendingOrders) setReviewing(false);
+  }, [hasPendingOrders]);
 
   // An untouched count is pending, not a known zero. Keep this distinction
   // local to cash close so explicit "0" still participates in shortage checks.
@@ -800,6 +807,7 @@ function CloseCashModal({
     countedMinor != null &&
     closingFloatMinor != null &&
     closingFloatMinor > countedMinor;
+  const effectiveForce = force && canForceForDeliveries;
   const valid =
     countedMinor != null &&
     countedMinor >= 0 &&
@@ -807,9 +815,8 @@ function CloseCashModal({
     closingFloatMinor >= 0 &&
     !invalidFloat &&
     (!needsReason || Boolean(reason.trim())) &&
-    (!(force && hasPendingOperations) ||
-      (Boolean(reason.trim()) && pin.length >= 4));
-  const effectiveForce = force && hasPendingOperations;
+    !hasPendingOrders &&
+    (!effectiveForce || (Boolean(reason.trim()) && pin.length >= 4));
   const mutation = useApiMutation(
     (input: CloseCashSessionInput) => window.gastronomy.closeCashSession(input),
     {
@@ -818,7 +825,7 @@ function CloseCashModal({
     },
   );
   const submit = () => {
-    if (countedMinor == null || closingFloatMinor == null) return;
+    if (!valid || mutation.isPending || countedMinor == null || closingFloatMinor == null) return;
     mutation.mutate({
       countedAmountMinor: countedMinor,
       closingFloatAmountMinor: closingFloatMinor,
@@ -887,7 +894,7 @@ function CloseCashModal({
             <Button
               type="button"
               variant="danger"
-              disabled={mutation.isPending}
+              disabled={mutation.isPending || hasPendingOrders}
               onClick={submit}
             >
               <Lock /> Confirmar cierre definitivo
@@ -908,6 +915,16 @@ function CloseCashModal({
               closingFloatMinor={closingFloatMinor ?? session.openingAmountMinor}
             />
           </OperationSection>
+          {hasPendingOrders ? (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+              <p className="font-bold">No se puede cerrar la caja: hay {pendingOrderCount} pedido(s) o mesa(s) abiertos.</p>
+              <p className="mt-1 text-xs leading-5">Cerrá o cancelá todos los pedidos abiertos, incluso los iniciados en turnos anteriores. El cierre forzado no permite saltear este bloqueo.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" onClick={() => onGoTo("/salon")}>Ir a Salón</Button>
+                <Button type="button" variant="secondary" onClick={() => onGoTo("/pedidos")}>Ir a Pedidos</Button>
+              </div>
+            </div>
+          ) : null}
           {pendingDeliveryCount ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <p className="font-bold">
@@ -915,8 +932,7 @@ function CloseCashModal({
               </p>
               <p className="mt-1 text-xs leading-5">
                 Repartidores deben {formatMoney(pendingDriverOwesMinor)} · el negocio debe{" "}
-                {formatMoney(pendingBusinessOwesMinor)}. El cierre normal de este turno
-                será rechazado hasta conciliarlas.
+                {formatMoney(pendingBusinessOwesMinor)}. {hasPendingOrders ? "Las rendiciones podrán resolverse luego de cerrar los pedidos abiertos." : "El cierre normal será rechazado hasta conciliarlas; podés forzar sólo estas rendiciones con motivo y PIN."}
               </p>
             </div>
           ) : null}
@@ -1003,7 +1019,7 @@ function CloseCashModal({
               <PaymentMethodSummary items={methodItems} />
             </OperationSection>
           ) : null}
-          {hasPendingOperations ? (
+          {canForceForDeliveries ? (
             <label className="flex items-start gap-2 text-xs text-slate-600">
               <input
                 type="checkbox"
@@ -1014,15 +1030,14 @@ function CloseCashModal({
                 }}
                 className="mt-0.5 accent-brand-600"
               />
-              Forzar cierre con pedidos o rendiciones pendientes (requiere motivo y
-              autorización).
+              Forzar cierre con rendiciones pendientes (requiere motivo y autorización).
             </label>
-          ) : (
+          ) : !hasPendingOrders ? (
             <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
               No hay pedidos ni rendiciones pendientes. El cierre será normal; si hay
               diferencia de arqueo, su motivo no requiere cierre forzado.
             </p>
-          )}
+          ) : null}
           {!valid ? (
             <p className="text-xs text-slate-600" role="status">
               {countedMinor == null

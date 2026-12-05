@@ -48,13 +48,12 @@ test("reinicia pedidos de retiro, delivery y salón por turno sin cambiar identi
     });
     const table = await api.ensureTable({ number: 7 });
     const c = await api.createOrder({ type: "DINE_IN", tableId: table.id });
+    await api.discardDraftOrder({ orderId: b.id });
+    await api.discardDraftOrder({ orderId: c.id });
     await api.closeCashSession({
       countedAmountMinor: (await api.bootstrap()).cashSession!
         .expectedAmountMinor,
       closingFloatAmountMinor: 0,
-      force: true,
-      reason: "Prueba aislada de numeración",
-      authorizerPin: "748259",
     });
     const second = await api.openCashSession({ openingAmountMinor: 0 });
     const d = await api.createOrder({

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDemoApi, DEMO_STORAGE_KEY, type DemoStorage } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   private values = new Map<string, string>();
@@ -157,6 +158,7 @@ describe("guardas demo al anular movimientos de caja", () => {
 
   it("rechaza reversión manual cuando la caja está cerrada", async () => {
     const api = createDemoApi(new MemoryStorage());
+    await resolvePendingOrdersForTest(api);
     const cash = (await api.bootstrap()).cashSession!;
     await api.registerCashMovement({
       type: "INCOME",

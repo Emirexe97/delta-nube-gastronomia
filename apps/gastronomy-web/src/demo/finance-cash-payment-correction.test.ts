@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDemoApi, DEMO_STORAGE_KEY, type DemoStorage } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   values = new Map<string, string>();
@@ -17,6 +18,7 @@ class MemoryStorage implements DemoStorage {
 async function setup() {
   const storage = new MemoryStorage();
   const api = createDemoApi(storage);
+  await resolvePendingOrdersForTest(api);
   const bootstrap = await api.bootstrap();
   const expense = await api.createFinanceExpense({
     authorizerPin: "1234",
@@ -342,6 +344,7 @@ describe("corrección de pago de gasto desde caja en demo", () => {
     storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
     const currentExpected = state.data.cashSession.expectedAmountMinor;
     const closedApi = createDemoApi(storage);
+    await resolvePendingOrdersForTest(closedApi);
     await closedApi.closeCashSession({
       countedAmountMinor: currentExpected,
       force: true,

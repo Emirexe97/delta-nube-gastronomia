@@ -330,11 +330,10 @@ export function promisedTiming(value: string | null, now = Date.now()) {
   return { label: `Faltan ${minutes} min`, tone: "green" as const };
 }
 
-/** Ventas cobradas y vigentes de una caja; evita mezclar cajas históricas. */
+/** Pedidos operativos que impiden cerrar la caja, incluso heredados de otro turno. */
 export function countPendingCashOrders(orders: readonly OrderDto[], sessionId?: string) {
   if (!sessionId) return 0;
   return orders.filter((order) =>
-    (order.cashSessionCreatedId === sessionId || order.cashSessionPaidId === sessionId) &&
     order.operationalStatus !== "DELIVERED" && order.operationalStatus !== "CANCELLED"
   ).length;
 }

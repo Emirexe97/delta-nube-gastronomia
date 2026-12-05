@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDemoApi, DEMO_STORAGE_KEY, type DemoStorage } from "./demo-api";
+import { resolvePendingOrdersForTest } from "./demo-test-helpers";
 
 class MemoryStorage implements DemoStorage {
   private values = new Map<string, string>();
@@ -15,6 +16,7 @@ class MemoryStorage implements DemoStorage {
 }
 
 async function nextShift(api: ReturnType<typeof createDemoApi>) {
+  await resolvePendingOrdersForTest(api);
   const current = (await api.bootstrap()).cashSession!;
   await api.closeCashSession({
     countedAmountMinor: current.expectedAmountMinor,
@@ -67,6 +69,9 @@ describe("numeración de pedidos por apertura de caja", () => {
       deliveryAddress: "Calle 12",
     });
     expect(delivery.number).toBe(3);
+    await api.addOrderItem({ orderId: delivery.id, productId: "prod-muzza" });
+    await api.confirmOrder({ orderId: delivery.id });
+    await api.cancelOrder({ orderId: delivery.id, reason: "Pedido de prueba cancelado", authorizerPin: "1234" });
     const reloaded = createDemoApi(storage);
     const continued = await reloaded.createOrder({
       type: "TAKEAWAY",
@@ -74,6 +79,9 @@ describe("numeración de pedidos por apertura de caja", () => {
       customerPhone: "11223344",
     });
     expect(continued.number).toBe(4);
+    await reloaded.addOrderItem({ orderId: continued.id, productId: "prod-muzza" });
+    await reloaded.confirmOrder({ orderId: continued.id });
+    await reloaded.cancelOrder({ orderId: continued.id, reason: "Pedido de prueba cancelado", authorizerPin: "1234" });
     await nextShift(reloaded);
     const nextTurnOrder = await createDemoApi(storage).createOrder({
       type: "DELIVERY",

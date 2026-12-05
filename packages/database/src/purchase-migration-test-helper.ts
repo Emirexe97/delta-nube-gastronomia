@@ -10,6 +10,16 @@ export function rewindPurchaseTestSchema(
   db: InstanceType<typeof Database>,
   targetVersion: number,
 ) {
+  if (targetVersion < 62) {
+    for (const [table, column] of [
+      ["orders", "reopened_in_cash_session_id"],
+      ["payments", "voided_at"],
+    ] as const) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (columns.some(({ name }) => name === column))
+        db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    }
+  }
   if (targetVersion < 61) {
     db.exec(`DROP INDEX IF EXISTS customers_active_search_idx;
       DROP INDEX IF EXISTS customer_addresses_customer_search_idx;
