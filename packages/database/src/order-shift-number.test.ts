@@ -75,12 +75,9 @@ test("pedido salon y takeout comparten contador de turno, que reinicia sin reuti
     repository.discardDraftOrder(deliveryOrder.id);
     const afterDiscard = takeout(repository, "T2");
     assert.equal(afterDiscard.number, 4);
-    repository.closeCashSession({
-      countedAmountMinor: 0,
-      force: true,
-      reason: "Cierre de prueba",
-      authorizerPin: "2468",
-    });
+    for (const draft of [dineIn, takeAway, afterDiscard])
+      repository.discardDraftOrder(draft.id);
+    repository.closeCashSession({ countedAmountMinor: 0 });
     const secondSession = repository.openCashSession({ openingAmountMinor: 0 });
     assert.equal(secondSession.number, firstSession.number + 1);
     assert.equal(secondSession.businessDate, firstSession.businessDate);
