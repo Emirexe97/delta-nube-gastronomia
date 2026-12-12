@@ -88,7 +88,7 @@ async function seedOrder(type: "TAKEAWAY" | "DELIVERY", feeMinor = 0) {
 test("permite cargar productos primero, bloquea confirmar sin cliente y conserva ítems", async () => {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: /F3 Para retirar/ }).click();
-  const create = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const create = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await create
     .getByRole("button", { name: "Cargar productos primero" })
     .click();
@@ -105,6 +105,7 @@ test("permite cargar productos primero, bloquea confirmar sin cliente y conserva
   await expect(
     editor.getByRole("button", { name: "Confirmar pedido" }),
   ).toBeDisabled();
+  await expect(editor.getByRole("button", { name: /Confirmar e imprimir/ })).toBeDisabled();
 
   const result = await page.evaluate(async () => {
     const api = window.gastronomy;
@@ -123,7 +124,7 @@ test("permite cargar productos primero, bloquea confirmar sin cliente y conserva
   expect(result.error).toMatch(/cliente|teléfono|datos/i);
   expect(result.retainedItems).toBe(1);
   await editor
-    .getByRole("button", { name: "Volver a datos del cliente y envío" })
+    .getByRole("button", { name: "Cliente y envío", exact: true })
     .click();
   const metadata = page.getByRole("region", {
     name: "Datos del cliente y envío",
@@ -139,6 +140,7 @@ test("permite cargar productos primero, bloquea confirmar sin cliente y conserva
   await expect(
     editor.getByRole("button", { name: "Confirmar pedido" }),
   ).toBeEnabled();
+  await expect(editor.getByRole("button", { name: /Confirmar e imprimir/ })).toBeEnabled();
   await editor.getByRole("button", { name: "Confirmar pedido" }).click();
   const confirmed = await page.evaluate(
     async (id) =>
@@ -170,7 +172,7 @@ test("la modalidad se elige en modal y el pedido sin cobrar conserva identidad, 
     name: /Pedido #\d+ · Para retirar/,
   });
   await editor
-    .getByRole("button", { name: "Volver a datos del cliente y envío" })
+    .getByRole("button", { name: "Cliente y envío", exact: true })
     .click();
   const modeDialog = page.getByRole("region", { name: "Datos del cliente y envío" });
   await modeDialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");

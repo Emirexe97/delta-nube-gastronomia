@@ -2,6 +2,7 @@ import type { ProductDto } from "@gastronomy/contracts";
 import { Badge, Button, Card, Input } from "@gastronomy/ui";
 import { MagnifyingGlass, Plus, Trash } from "@phosphor-icons/react";
 import { formatMoney } from "../lib";
+import { SortHeader, useTableSort } from "./table-sort";
 
 export function CombosTable({
   products,
@@ -29,6 +30,14 @@ export function CombosTable({
       .toLocaleLowerCase()
       .includes(term),
   );
+  const sort = useTableSort();
+  const sorted = sort.rows(filtered, {
+    name: (row) => row.name,
+    category: (row) => row.categoryName,
+    options: (row) => row.comboDefinition?.slots.map((slot) => `${slot.name} × ${slot.quantity}`).join(" · ") ?? "",
+    price: (row) => row.priceBook?.baseMinor ?? row.prices.find((price) => price.priceListCode === "SALON")?.amountMinor ?? 0,
+    status: (row) => !row.active,
+  });
   return (
     <Card className="overflow-hidden">
       <div className="space-y-3 border-b border-slate-100 p-3">
@@ -55,16 +64,16 @@ export function CombosTable({
           <table className="dn-table min-w-[850px]">
             <thead>
               <tr>
-                <th>Combo</th>
-                <th>Categoría</th>
-                <th>Opciones</th>
-                <th className="text-right">Precio Principal</th>
-                <th>Estado</th>
+                <SortHeader sort={sort} column="name">Combo</SortHeader>
+                <SortHeader sort={sort} column="category">Categoría</SortHeader>
+                <SortHeader sort={sort} column="options">Opciones</SortHeader>
+                <SortHeader sort={sort} column="price" className="text-right">Precio Principal</SortHeader>
+                <SortHeader sort={sort} column="status">Estado</SortHeader>
                 <th className="text-right">Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((product) => (
+              {sorted.map((product) => (
                 <tr key={product.id}>
                   <td className="font-bold text-slate-900">
                     {product.name}

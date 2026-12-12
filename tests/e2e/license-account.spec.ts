@@ -1,5 +1,9 @@
-import { launchConfiguredPos } from "./pos-fixture";
-import { test, expect, type ElectronApplication } from "@playwright/test";
+import {
+  test,
+  expect,
+  _electron,
+  type ElectronApplication,
+} from "@playwright/test";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,31 +33,93 @@ test("cuenta con contraseña de 8 caracteres activa una PC nueva y permite caja 
     for (const key of Object.keys(env)) if (key.startsWith("GASTRONOMY_") && key !== "GASTRONOMY_E2E_BACKGROUND") delete env[key];
     Object.assign(env, { GASTRONOMY_LOCAL_PILOT: "1", GASTRONOMY_WEB_PROVISION_URL: origin });
     const launch = async () => {
-      app = await launchConfiguredPos({ args: ["apps/desktop-shell", `--user-data-dir=${profile}`], env });
-      return app.firstWindow();
+      app = await _electron.launch({
+        args: ["apps/desktop-shell", `--user-data-dir=${profile}`],
+        cwd: process.cwd(),
+        env,
+      });
+      const window = await app.firstWindow();
+      await window.waitForFunction(
+        () => typeof window.gastronomy?.isInitialAdminPinSetupRequired === "function",
+      );
+      expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(
+        profile,
+      );
+      return window;
     };
     let pos = await launch();
     expect(await pos.evaluate(() => window.gastronomy.getLicenseStatus())).toMatchObject({ state: "UNACTIVATED", canOperate: false });
     await expect(pos.evaluate(() => window.gastronomy.openCashSession({ openingAmountMinor: 0 }))).rejects.toThrow();
-    await pos.getByRole("link", { name: "Configuración", exact: true }).click();
-    await pos.getByRole("tab", { name: "Licencia", exact: true }).click();
+    await expect(
+      pos.getByRole("heading", { name: "Iniciar sesión", exact: true }),
+    ).toBeVisible();
     await pos.getByLabel("Correo de la cuenta", { exact: true }).fill(email);
     await pos.getByLabel("Contraseña de la cuenta", { exact: true }).fill("incorrecta-de-prueba");
-    await pos.getByRole("button", { name: "Ingresar y activar este equipo" }).click();
-    await expect(pos.locator("#settings-license").getByRole("alert")).toContainText(/contraseña incorrectos/i);
+    await pos.getByRole("button", { name: "Iniciar sesión", exact: true }).click();
+    await expect(pos.getByRole("alert")).toBeVisible();
+    await expect
+      .poll(() => pos.evaluate(() => window.gastronomy.getLicenseStatus()))
+      .toMatchObject({ state: "UNACTIVATED", canOperate: false });
     await pos.getByLabel("Contraseña de la cuenta", { exact: true }).fill(password);
-    await pos.getByRole("button", { name: "Ingresar y activar este equipo" }).click();
+    await pos.getByRole("button", { name: "Iniciar sesión", exact: true }).click();
     await expect.poll(() => pos.evaluate(() => window.gastronomy.getLicenseStatus())).toMatchObject({ state: "ACTIVE", canOperate: true, account: { email } });
+    await expect(
+      pos.getByRole("heading", {
+        name: "Configurá el PIN del administrador",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await pos.getByLabel("PIN actual", { exact: true }).fill("1234");
+    await pos.getByLabel("PIN nuevo", { exact: true }).fill("748259");
+    await pos.getByLabel("Repetí el PIN nuevo", { exact: true }).fill("748259");
+    await pos
+      .getByRole("button", { name: "Guardar PIN y continuar", exact: true })
+      .click();
+    await pos.getByRole("button", { name: "Omitir por ahora" }).click();
     await expect(pos.getByLabel("Contraseña de la cuenta", { exact: true })).toHaveCount(0);
-    await pos.getByRole("button", {name:"Omitir por ahora"}).click();
-    await pos.getByRole("button", {name:"Volver a ingresar con mi cuenta"}).click();
-    await expect(pos.getByLabel("Contraseña de la cuenta", { exact: true })).toHaveValue("");
+    await pos
+      .getByRole("button", { name: "Cerrar sesión", exact: true })
+      .click();
+    const logoutDialog = pos.getByRole("dialog", {
+      name: "Cerrar sesión del negocio",
+      exact: true,
+    });
+    await logoutDialog
+      .getByRole("button", { name: "Cerrar sesión", exact: true })
+      .click();
+    await expect
+      .poll(() => pos.evaluate(() => window.gastronomy.getLicenseStatus()))
+      .toMatchObject({
+        state: "ACTIVE",
+        canOperate: true,
+        businessSession: "SIGNED_OUT",
+        account: null,
+      });
+    await expect(
+      pos.evaluate(() => window.gastronomy.bootstrap()),
+    ).rejects.toThrow();
+    await expect(
+      pos.getByRole("heading", { name: "Iniciar sesión", exact: true }),
+    ).toBeVisible();
+    await pos.getByLabel("Correo de la cuenta", { exact: true }).fill(email);
+    await pos
+      .getByLabel("Contraseña de la cuenta", { exact: true })
+      .fill(password);
+    await pos.getByRole("button", { name: "Iniciar sesión", exact: true }).click();
+    await expect
+      .poll(() => pos.evaluate(() => window.gastronomy.getLicenseStatus()))
+      .toMatchObject({ state: "ACTIVE", canOperate: true, account: { email } });
+    await expect(pos.getByLabel("Contraseña de la cuenta", { exact: true })).toHaveCount(0);
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.destroy()));
     await app!.close(); app = undefined;
     authority.close(); authorityClosed = true;
     pos = await launch();
     const offline = await pos.evaluate(() => window.gastronomy.refreshLicense());
-    expect(offline).toMatchObject({ state: "ACTIVE", canOperate: true, account: { email } });
+    expect(offline).toMatchObject({ state: "ACTIVE", canOperate: true, verificationFailed: true, account: { email } });
+    await pos.getByRole("link", { name: "Mi cuenta", exact: true }).click();
+    await pos.getByRole("button", { name: "Actualizar estado", exact: true }).click();
+    await expect(pos.getByTestId("mi-cuenta-page").getByRole("alert")).toContainText("último estado guardado");
+    await expect(pos.getByText("Estado actualizado.", { exact: true })).toHaveCount(0);
     const local = await pos.evaluate(async () => {
       const api = window.gastronomy;
       await api.openCashSession({ openingAmountMinor: 0 });

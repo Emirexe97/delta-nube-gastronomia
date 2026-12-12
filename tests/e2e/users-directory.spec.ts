@@ -40,8 +40,8 @@ test.beforeEach(async () => {
         roleCode: "WAITER" as const,
       },
       {
-        staffNumber: 71003,
-        fullName: "María Solís",
+        staffNumber: 82,
+        fullName: "Óscar Solís",
         roleCode: "MANAGER" as const,
       },
     ];
@@ -181,4 +181,55 @@ test("conserva el filtro y actualiza el directorio cuando cambia la última cuen
       .getByRole("row", { name: new RegExp(person) })
       .getByRole("cell", { name: "Mozo", exact: true }),
   ).toBeVisible();
+});
+
+test("ordena el directorio desde sus encabezados y conserva el orden al filtrar", async () => {
+  await page.getByRole("link", { name: "Usuarios", exact: true }).click();
+  const list = page.getByRole("region", { name: "Directorio del equipo" });
+  const names = list.getByRole("rowheader");
+  const header = (name: string) =>
+    list.getByRole("columnheader", { name, exact: true });
+  const sortButton = (name: string) => header(name).getByRole("button");
+  const readUsers = () =>
+    page.evaluate(async () => (await window.gastronomy.bootstrap()).users);
+  const before = await readUsers();
+  const admin = "Administrador";
+  const cashier = "Lucía Núñez";
+  const waiter = "Tomás Café";
+  const manager = "Óscar Solís";
+
+  await expect(names).toHaveText(before.map((user) => user.fullName));
+  await expect(list.locator("th[aria-sort]")).toHaveCount(0);
+  await expect(sortButton("Acción")).toHaveCount(0);
+
+  await sortButton("N.º").click();
+  await expect(header("N.º")).toHaveAttribute("aria-sort", "ascending");
+  await expect(names).toHaveText([admin, manager, cashier, waiter]);
+  await sortButton("N.º").press("Enter");
+  await expect(header("N.º")).toHaveAttribute("aria-sort", "descending");
+  await expect(names).toHaveText([waiter, cashier, manager, admin]);
+
+  await list.getByRole("combobox", { name: "Estado" }).selectOption("active");
+  await expect(names).toHaveText([cashier, manager, admin]);
+  await list.getByRole("button", { name: "Limpiar filtros" }).click();
+  await expect(names).toHaveText([waiter, cashier, manager, admin]);
+
+  await sortButton("Usuario").click();
+  await expect(header("Usuario")).toHaveAttribute("aria-sort", "ascending");
+  await expect(header("N.º")).not.toHaveAttribute("aria-sort");
+  await expect(names).toHaveText([admin, cashier, manager, waiter]);
+
+  await sortButton("Rol").click();
+  await expect(names).toHaveText([admin, cashier, waiter, manager]);
+
+  await sortButton("Permisos").click();
+  await expect(names).toHaveText([waiter, cashier, manager, admin]);
+  await sortButton("Permisos").press("Space");
+  await expect(names).toHaveText([admin, manager, cashier, waiter]);
+
+  await sortButton("Estado").click();
+  await expect(names.last()).toHaveText(waiter);
+  await sortButton("Estado").click();
+  await expect(names.first()).toHaveText(waiter);
+  expect(await readUsers()).toEqual(before);
 });

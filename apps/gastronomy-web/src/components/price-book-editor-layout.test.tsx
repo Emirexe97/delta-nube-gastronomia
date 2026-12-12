@@ -97,7 +97,7 @@ describe("Editor interno de listas de precios", () => {
     });
     expect(html).toContain("Precio de referencia");
     expect(html).toContain("12.345");
-    expect(html.match(/<th scope="col"[^>]*>Principal</g)).toHaveLength(1);
+    expect(html.match(/<th scope="col"[^>]*><button[^>]*>Principal</g)).toHaveLength(1);
     expect(html).not.toMatch(
       /<form|>Origen<|Fijar precio|Sólo precios propios/,
     );

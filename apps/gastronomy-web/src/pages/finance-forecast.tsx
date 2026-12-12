@@ -1,5 +1,6 @@
 import type { FinanceBooksDto, FinanceExpenseDto } from "@gastronomy/contracts";
 import { formatMoney, localDateValue } from "../lib";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 export function FinanceForecast({
   books,
@@ -8,6 +9,7 @@ export function FinanceForecast({
   books: FinanceBooksDto;
   expenses: FinanceExpenseDto[];
 }) {
+  const sort = useTableSort();
   const today = localDateValue(),
     last = new Date();
   last.setDate(last.getDate() + 30);
@@ -70,6 +72,12 @@ export function FinanceForecast({
       projected += slot.incoming - slot.outgoing;
       return { date, ...slot, projected };
     });
+  const sortedRows = sort.rows(rows, {
+    date: (row) => row.date === "Vencido" ? "0000-00-00" : row.date,
+    incoming: (row) => row.incoming,
+    outgoing: (row) => row.outgoing,
+    projected: (row) => row.projected,
+  });
   return (
     <div>
       <p className="mb-2 text-xs text-slate-600">
@@ -82,20 +90,14 @@ export function FinanceForecast({
           <table className="w-full text-left text-xs">
             <thead>
               <tr>
-                {[
-                  "Fecha",
-                  "Por acreditar",
-                  "Por pagar",
-                  "Saldo proyectado",
-                ].map((h) => (
-                  <th key={h} scope="col" className="p-2">
-                    {h}
-                  </th>
-                ))}
+                <SortHeader sort={sort} column="date" className="p-2">Fecha</SortHeader>
+                <SortHeader sort={sort} column="incoming" className="p-2">Por acreditar</SortHeader>
+                <SortHeader sort={sort} column="outgoing" className="p-2">Por pagar</SortHeader>
+                <SortHeader sort={sort} column="projected" className="p-2">Saldo proyectado</SortHeader>
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {sortedRows.map((r) => (
                 <tr key={r.date} className="border-t">
                   <td className="p-2">
                     <details>

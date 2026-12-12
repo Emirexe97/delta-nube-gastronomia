@@ -35,7 +35,9 @@ import { AppUpdatePanel } from "../components/app-update-panel";
 import { WaiterDeskPanel } from "../components/waiter-desk-panel";
 import { WebSitePanel } from "../components/web-site-panel";
 import { TutorialSettingsPanel } from "../components/user-tutorial";
+import { AutomaticBackupsPanel } from "../components/automatic-backups-panel";
 
+import { defaultLocalName } from "../components/first-sale-plan";
 import "./settings-workspace.css";
 
 const SETTINGS_SECTIONS = [
@@ -49,6 +51,7 @@ const SETTINGS_SECTIONS = [
   ["settings-updates", "Actualizaciones", ArrowClockwise, "Administración"],
   ["settings-tutorial", "Tutorial", BookOpen, "Administración"],
 ] as const;
+const ACCOUNT_SECTIONS = SETTINGS_SECTIONS.filter(([id]) => id !== "settings-license");
 const SECTION_GROUPS = [...new Set(SETTINGS_SECTIONS.map(([, , , group]) => group))];
 const MODULE_OPTIONS = [
   ["diningRoom", "Salón y mesas"],
@@ -59,18 +62,26 @@ const MODULE_OPTIONS = [
   ["advancedStatuses", "Estados avanzados"],
 ] as const;
 
-export function SettingsPage({ data, preparingLocal = false, suggestedBusinessName }: {
-  data: BootstrapDto; preparingLocal?: boolean; suggestedBusinessName?: string | null;
+export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal = false, suggestedBusinessName, preUpdateBackupAt }: {
+  data: BootstrapDto; hasBusinessAccount?: boolean; preparingLocal?: boolean; suggestedBusinessName?: string | null; preUpdateBackupAt?: string;
 }) {
+  const sections = hasBusinessAccount ? ACCOUNT_SECTIONS : SETTINGS_SECTIONS;
   const location = useLocation();
   const navigate = useNavigate();
   const [settings, setSettings] = useState<AppSettingsDto>(data.settings);
   const [message, setMessage] = useState<string | null>(null);
   const [restorePin, setRestorePin] = useState("");
-  const [requestRestore, setRequestRestore] = useState(false);
+  const [requestRestore, setRequestRestore] = useState<false | "file" | "update">(false);
+  const cashOpen = Boolean(data.cashSession);
+  useEffect(() => {
+    if (cashOpen) {
+      setRestorePin("");
+      setRequestRestore(false);
+    }
+  }, [cashOpen]);
   const [activeSection, setActiveSection] = useState(() => {
     const section = location.hash.slice(1);
-    return SETTINGS_SECTIONS.some(([id]) => id === section)
+    return sections.some(([id]) => id === section)
       ? section
       : "settings-general";
   });
@@ -91,10 +102,10 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
   }, [data.settings, settings]);
   useEffect(() => {
     const requested = location.hash.slice(1);
-    const section = SETTINGS_SECTIONS.some(([id]) => id === requested) ? requested : "settings-general";
+    const section = sections.some(([id]) => id === requested) ? requested : "settings-general";
     setActiveSection(section);
     setVisitedSections((current) => current.has(section) ? current : new Set(current).add(section));
-  }, [location.hash]);
+  }, [location.hash, sections]);
   const selectSection = (id: string) => {
     setActiveSection(id);
     setVisitedSections((current) => new Set(current).add(id));
@@ -122,17 +133,17 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
   const backup = useApiMutation(() => window.gastronomy.createBackup(), {
     onSuccess: (value) =>
       setMessage(
-        value.path ? `Copia creada en ${value.path}` : "Copia cancelada.",
+        value.path ? `Copia creada: ${value.path.split(/[\\/]/).pop()}` : "Copia cancelada.",
       ),
     onError: (value) => setMessage(humanError(value)),
   });
-  const restore = useApiMutation(() => window.gastronomy.restoreBackup(restorePin), {
+  const restore = useApiMutation(() => window.gastronomy.restoreBackup(restorePin, requestRestore === "update" ? "BEFORE_UPDATE" : undefined), {
     onSuccess: (value) => {
       setRestorePin("");
       setRequestRestore(false);
       setMessage(
         value.restored
-          ? `Copia restaurada desde ${value.path}`
+          ? "Copia restaurada."
           : "Restauración cancelada.",
       );
       // The restored database can require first-run admin PIN setup. Reboot
@@ -159,12 +170,9 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
       className="cfg-page panel-enter"
     >
       <header className="cfg-head">
-        <div>
-          <p className="cfg-kicker">Sistema &nbsp;/&nbsp; Preferencias</p>
-          <div className="cfg-title"><h2>Configuración de Gastronomía</h2>
-            <HelpTip label="Ayuda de configuración">Ajustá el programa a tu negocio. Los cambios no borran tu historial.</HelpTip>
-          </div>
-          <p className="cfg-sub">Administrá las preferencias del local, la impresión y los servicios de esta caja.</p>
+        <div className="cfg-title">
+          <h2>Configuración de Gastronomía</h2>
+          <HelpTip label="Ayuda de configuración">Podés tener una caja abierta a la vez. Ocultar un módulo no elimina sus datos.</HelpTip>
         </div>
         {(["settings-general", "settings-printing", "settings-print-texts"].includes(activeSection) || hasUnsavedSettings) && <div className="cfg-savebox">
           <span className="cfg-state" data-dirty={hasUnsavedSettings} role="status">{hasUnsavedSettings ? <Circle weight="fill" size={8} aria-hidden="true"/> : <CheckCircle size={15} aria-hidden="true"/>}{hasUnsavedSettings ? "Cambios sin guardar" : "Sin cambios pendientes"}</span>
@@ -174,7 +182,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
         </div>}
       </header>
       {message && (message !== "Configuración guardada." || !hasUnsavedSettings) && (
-        <p role="status" aria-live="polite" title={message} className="cfg-message">
+        <p role="status" aria-live="polite" className="cfg-message">
           {message}
         </p>
       )}
@@ -183,15 +191,15 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
         <p className="cfg-menu-title">Secciones</p>
         <nav role="tablist" aria-label="Secciones de configuración" className="cfg-tabs"
           onKeyDown={(event) => {
-            const index = SETTINGS_SECTIONS.findIndex(([id]) => id === activeSection);
+            const index = sections.findIndex(([id]) => id === activeSection);
             let next = index;
-            if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % SETTINGS_SECTIONS.length;
-            else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+            if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % sections.length;
+            else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + sections.length) % sections.length;
             else if (event.key === "Home") next = 0;
-            else if (event.key === "End") next = SETTINGS_SECTIONS.length - 1;
+            else if (event.key === "End") next = sections.length - 1;
             else return;
             event.preventDefault();
-            const id = SETTINGS_SECTIONS[next]![0];
+            const id = sections[next]![0];
             selectSection(id);
             document.getElementById(`tab-${id}`)?.focus();
           }}
@@ -199,7 +207,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
           {SECTION_GROUPS.map((group) => (
             <div role="presentation" className="cfg-menu-group" key={group}>
               <p aria-hidden="true" className="cfg-group-title">{group}</p>
-              {SETTINGS_SECTIONS.filter(([, , , sectionGroup]) => sectionGroup === group).map(
+              {sections.filter(([, , , sectionGroup]) => sectionGroup === group).map(
                 ([id, label, Icon]) => (
                   <button
                     key={id}
@@ -233,7 +241,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
       <div id="panel-settings-general" role="tabpanel" aria-labelledby="tab-settings-general" hidden={activeSection !== "settings-general"} className="cfg-general">
       <section id="settings-general" className="cfg-overview">
         <Card className="cfg-tile cfg-business">
-          <div className="cfg-tile-head cfg-business-head"><div><p className="cfg-kicker">Identidad y venta</p><h3>Datos generales</h3></div><span className="cfg-tile-icon"><Storefront size={21} aria-hidden="true"/></span></div>
+          <div className="cfg-tile-head cfg-business-head"><h3>Datos generales</h3><span className="cfg-tile-icon"><Storefront size={21} aria-hidden="true"/></span></div>
           <div className="cfg-fields">
             <div>
             <Field label="Nombre visible">
@@ -247,25 +255,13 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
                 }
               />
             </Field>
-              {preparingLocal && settings.businessName === "Delta Nube Gastronomía" && suggestedBusinessName?.trim() && suggestedBusinessName !== settings.businessName && (
+              {preparingLocal && settings.businessName === defaultLocalName && suggestedBusinessName?.trim() && suggestedBusinessName !== settings.businessName && (
                 <button type="button" className="mt-1 text-left text-xs font-semibold underline"
                   onClick={() => setSettings((current) => ({ ...current, businessName: suggestedBusinessName.trim() }))}>
                   Usar el nombre de mi cuenta: {suggestedBusinessName}
                 </button>
               )}
             </div>
-            <Field label="Cajas simultáneas">
-              <Input
-                type="number"
-                min={1}
-                max={1}
-                value={settings.maxConcurrentCashSessions}
-                disabled
-              />
-              <p className="cfg-field-hint">
-                La operación actual admite una caja abierta a la vez.
-              </p>
-            </Field>
             <div className="cfg-halves"><p className="cfg-mini-title">Pizzas mitad y mitad</p>
             <label className="cfg-halves-toggle">
               <input
@@ -301,7 +297,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
           </div>
         </Card>
         <Card className="cfg-tile cfg-modules">
-          <div className="cfg-tile-head"><div><p className="cfg-kicker">Disponibilidad</p><h3>Módulos visibles</h3></div><span className="cfg-count">{MODULE_OPTIONS.filter(([key]) => settings.modules[key]).length} de {MODULE_OPTIONS.length} visibles</span></div>
+          <div className="cfg-tile-head"><h3>Módulos visibles</h3><span className="cfg-count">{MODULE_OPTIONS.filter(([key]) => settings.modules[key]).length} de {MODULE_OPTIONS.length}</span></div>
           <div className="cfg-module-list">
             {MODULE_OPTIONS.map(([key, label]) => (
               <label
@@ -312,11 +308,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
                   <p className="cfg-module-name">
                     {label}
                   </p>
-                  <p className="cfg-module-status" data-on={settings.modules[key]}>
-                    {settings.modules[key]
-                      ? "Visible"
-                      : "Oculto"}
-                  </p>
+                  {!settings.modules[key] && <p className="cfg-module-status">Oculto</p>}
                 </div>
                 <button
                   type="button"
@@ -333,11 +325,10 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
               </label>
             ))}
           </div>
-          <p className="cfg-note">Ocultar un módulo no elimina sus datos.</p>
         </Card>
       </section>
       <Card className="cfg-tile cfg-ops">
-        <div className="cfg-tile-head"><div><p className="cfg-kicker">Operación diaria</p><h3>Opciones operativas</h3></div><SlidersHorizontal size={20} aria-hidden="true"/></div>
+        <div className="cfg-tile-head"><h3>Opciones operativas</h3><SlidersHorizontal size={20} aria-hidden="true"/></div>
         <div className="cfg-ops-grid">
           {(
             [
@@ -365,7 +356,14 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
             </label>
           ))}
         </div>
-        <div className="cfg-delivery"><p className="cfg-mini-title">Cobro y liquidación del envío</p>
+        <div className="cfg-delivery">
+        <div className="flex items-center gap-1">
+          <p className="cfg-mini-title">Cobro y liquidación del envío</p>
+          <HelpTip label="Sobre el cobro del envío">
+            Al activar esta opción también habilitás la liquidación de repartidores.
+            Cada pedido conserva la opción vigente al recibir el primer pago.
+          </HelpTip>
+        </div>
         <label className="cfg-delivery-check">
           <input
             type="checkbox"
@@ -386,27 +384,18 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
               El cobro del envío corresponde al repartidor
             </span>
             <span className="mt-1 block font-normal text-slate-600">
-              Activado: el envío se paga al repartidor. Desactivado: queda para el negocio.
-              Los pagos al repartidor se descuentan de caja.
+              {(settings.deliveryFeeBelongsToDriver ?? true)
+                ? "Los pagos al repartidor se descuentan de caja."
+                : "El importe del envío queda para el negocio."}
             </span>
           </span>
         </label>
-        <div className="mt-1 flex justify-end">
-          <HelpTip label="Sobre el cobro del envío">
-            Activar esta opción también habilita la liquidación de repartidores.
-            Cada pedido mantiene esta elección desde su primer pago, aunque después cambies la configuración.
-          </HelpTip>
-        </div>
         {settings.deliverySettlementEnabled &&
         (settings.deliveryFeeBelongsToDriver ?? true) ? (
           <div className="mt-4 rounded-xl border border-sky-100 bg-sky-50/50 p-3.5 space-y-2">
             <label className="text-xs font-bold text-slate-800">
               Modalidad de pago a repartidores
             </label>
-            <p className="text-xs text-slate-600">
-              Elegí si los envíos se abonan en el momento del cobro o se
-              acumulan para su rendición en lote:
-            </p>
             <div className="grid gap-2 sm:grid-cols-2">
               <label
                 className={cn(
@@ -438,8 +427,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
                     Acumular en Repartidores
                   </span>
                   <span className="text-xs text-slate-600">
-                    Los envíos quedan en la cuenta del repartidor para
-                    liquidarse en lote al final del turno.
+                    Liquidá los envíos juntos al final del turno.
                   </span>
                 </div>
               </label>
@@ -471,8 +459,7 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
                     Pagar al cobrar pedido
                   </span>
                   <span className="text-xs text-slate-600">
-                    Al cobrar o entregar, se preselecciona pagar el envío y se
-                    registra el egreso de caja en el momento.
+                    Al cobrar o entregar, se propone pagar el envío y registrar el egreso en el momento.
                   </span>
                 </div>
               </label>
@@ -492,9 +479,9 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
       <div id="panel-settings-print-texts" role="tabpanel" aria-labelledby="tab-settings-print-texts" hidden={activeSection !== "settings-print-texts"}>
       {visitedSections.has("settings-print-texts") ? <PrintTextSettingsCard settings={settings} onChange={setSettings} /> : null}
       </div>
-      <div id="panel-settings-license" role="tabpanel" aria-labelledby="tab-settings-license" hidden={activeSection !== "settings-license"}>
+      {!hasBusinessAccount && <div id="panel-settings-license" role="tabpanel" aria-labelledby="tab-settings-license" hidden={activeSection !== "settings-license"}>
       {visitedSections.has("settings-license") ? <LicensePanel preparingLocal={preparingLocal} /> : null}
-      </div>
+      </div>}
       <div id="panel-settings-waiter" role="tabpanel" aria-labelledby="tab-settings-waiter" hidden={activeSection !== "settings-waiter"}>
       {visitedSections.has("settings-waiter") ? <WaiterDeskPanel data={data} active={activeSection === "settings-waiter"} /> : null}
       </div>
@@ -505,11 +492,11 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
       {visitedSections.has("settings-updates") ? <AppUpdatePanel /> : null}
       </div>
       <div id="panel-settings-backup" role="tabpanel" aria-labelledby="tab-settings-backup" hidden={activeSection !== "settings-backup"}>
-      {visitedSections.has("settings-backup") ? <Card id="settings-backup" className="p-4">
+      {visitedSections.has("settings-backup") ? <>
+      <Card id="settings-backup" className="p-4">
         <SectionTitle
           icon={Database}
           title="Copias de seguridad y restauración"
-          detail="Guardá una copia de los datos o recuperá una copia anterior"
         />
         <div className="mt-4 flex flex-wrap gap-2">
           <Button
@@ -522,24 +509,46 @@ export function SettingsPage({ data, preparingLocal = false, suggestedBusinessNa
           </Button>
           <Button
             variant="secondary"
-            onClick={() => { setRestorePin(""); setRequestRestore(true); }}
-            disabled={backup.isPending || restore.isPending}
+            onClick={() => { setRestorePin(""); setRequestRestore("file"); }}
+            disabled={cashOpen || backup.isPending || restore.isPending}
+            aria-describedby={cashOpen ? "restore-closed-shift" : undefined}
           >
             <ArrowClockwise />
             Restaurar copia
           </Button>
+          {preUpdateBackupAt && (
+            <Button
+              variant="secondary"
+              onClick={() => { setRestorePin(""); setRequestRestore("update"); }}
+              disabled={cashOpen || backup.isPending || restore.isPending}
+              aria-describedby={cashOpen ? "restore-closed-shift" : undefined}
+            >
+              Usar copia previa a la actualización
+            </Button>
+          )}
         </div>
-        {requestRestore ? <div className="mt-3 max-w-xs space-y-2">
-          <Field label="PIN de ADMIN para restaurar">
+        {cashOpen ? (
+          <p id="restore-closed-shift" className="mt-3 text-sm text-slate-600">
+            Cerrá la caja para restaurar. Podés crear una copia con el turno abierto.
+          </p>
+        ) : requestRestore ? <div className="mt-3 max-w-xs space-y-2">
+          {requestRestore === "update" && preUpdateBackupAt && (
+            <p className="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+              Copia del {new Date(preUpdateBackupAt).toLocaleString("es-AR", { hourCycle: "h23", dateStyle: "short", timeStyle: "short" })}. Restaurar reemplaza los datos actuales, incluidas las ventas posteriores. Antes guardaremos una copia para poder volver atrás.
+            </p>
+          )}
+          <Field label="PIN de administrador para restaurar">
             <Input id="restore-admin-pin" type="password" inputMode="numeric" autoComplete="off" maxLength={8} value={restorePin} onChange={(event) => setRestorePin(event.target.value.replace(/\D/g, "").slice(0, 8))} />
           </Field>
-          <p className="text-xs text-slate-500">Se valida contra un ADMIN activo con PIN confirmado. La caja debe estar cerrada.</p>
+          {requestRestore === "file" && <p className="text-xs text-amber-900">Restaurar una copia reemplaza los datos actuales, incluidas las ventas posteriores.</p>}
           <div className="flex gap-2">
             <Button onClick={() => restore.mutate()} disabled={!/^\d{4,8}$/.test(restorePin) || restore.isPending || backup.isPending}>Continuar</Button>
             <Button variant="secondary" onClick={() => { setRestorePin(""); setRequestRestore(false); }} disabled={restore.isPending}>Cancelar</Button>
           </div>
         </div> : null}
-      </Card> : null}
+      </Card>
+      <AutomaticBackupsPanel />
+      </> : null}
       </div>
       </div></div>
     </div>
@@ -558,16 +567,21 @@ function PrintingSettingsCard({
   const [scan, rescan] = useState(0);
   const [printers, setPrinters] = useState<PrinterDeviceDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [printerScanError, setPrinterScanError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setPrinterScanError(null);
     window.gastronomy
       .listPrinters()
       .then((rows) => {
         if (!cancelled) setPrinters(rows);
       })
       .catch((error) => {
-        if (!cancelled) onMessage(humanError(error));
+        if (!cancelled) {
+          setPrinters([]);
+          setPrinterScanError(humanError(error));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -592,7 +606,6 @@ function PrintingSettingsCard({
         <SectionTitle
           icon={Printer}
           title="Impresión"
-          detail="Comandas de cocina y cuentas de clientes"
         />
         <HelpTip label="Cómo se imprimen las comandas">
           Los pedidos del mozo salen por una sola impresora de cocina. Desde el pedido
@@ -600,9 +613,28 @@ function PrintingSettingsCard({
           El corte del papel depende de la impresora y su controlador.
         </HelpTip>
       </div>
-      <Button variant="secondary" disabled={loading} onClick={() => rescan(n=>n+1)}>
-        {loading ? "Buscando impresoras…" : "Actualizar lista de impresoras"}
-      </Button>
+      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3" aria-busy={loading}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong className="text-sm text-slate-800">Impresoras del equipo</strong>
+          <Button data-testid="refresh-printers" variant="secondary" disabled={loading} onClick={() => rescan(n => n + 1)}>
+            <ArrowClockwise size={16} /> {loading ? "Buscando impresoras…" : "Actualizar impresoras"}
+          </Button>
+        </div>
+        {printerScanError && <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">
+          No se pudieron consultar las impresoras: {printerScanError}
+        </p>}
+        {!loading && !printerScanError && !printers.length && <p role="status" className="mt-2 text-xs text-amber-800">
+          No se encontraron impresoras instaladas. Podés volver a consultar sin perder los cambios pendientes.
+        </p>}
+        {printers.length > 0 && <ul aria-label="Estado de impresoras detectadas" className="mt-2 flex max-h-28 flex-wrap gap-2 overflow-y-auto text-xs text-slate-700">
+          {printers.map(printer => <li key={printer.name} className={cn("rounded-lg border px-3 py-2 break-all",
+            printer.problem ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-white")}>
+            <strong>{printer.displayName}</strong>{printer.isDefault ? " · Predeterminada" : ""}
+            {printer.problem && <span className="font-semibold"> · {printer.problem}</span>}
+          </li>)}
+        </ul>}
+        <p className="mt-2 text-xs leading-5 text-slate-600">Podés imprimir una prueba sin guardar los cambios.</p>
+      </div>
       <div className="mt-4 grid gap-4">
         <Field
           label="Nombre de la terminal"
@@ -615,7 +647,7 @@ function PrintingSettingsCard({
             }
           />
         </Field>
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="cfg-printer-profiles">
           <PrinterProfileEditor
             title="Comanda de cocina"
             profile={settings.printing.kitchen}
@@ -636,9 +668,6 @@ function PrintingSettingsCard({
             testing={test.isPending}
           />
         </div>
-        <p className="text-xs leading-5 text-slate-600">
-          La prueba envía un ticket corto de una copia. Verificá que salga legible en la impresora elegida.
-        </p>
       </div>
     </Card>
   );
@@ -665,7 +694,6 @@ function PrintTextSettingsCard({
       <SectionTitle
         icon={TextT}
         title="Textos de impresión"
-        detail="Encabezados, pies y datos visibles de comanda y cuenta"
       />
       <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
         <section
@@ -675,9 +703,6 @@ function PrintTextSettingsCard({
           <h4 className="text-xs font-extrabold text-slate-800">
             Comanda de cocina
           </h4>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Personalizá el inicio y el cierre que recibe cocina.
-          </p>
           <div className="mt-3 grid gap-3">
             <Field label="Encabezado de comanda">
               <Input
@@ -709,9 +734,6 @@ function PrintTextSettingsCard({
           <h4 className="text-xs font-extrabold text-slate-800">
             Cuenta del cliente
           </h4>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Personalizá el encabezado, subtítulo y pie del comprobante.
-          </p>
           <div className="mt-3 grid gap-3">
             <Field label="Encabezado de cuenta">
               <Input
@@ -818,6 +840,7 @@ function PrinterProfileEditor({
     ? printers.find((printer) => printer.name === profile.deviceName)
     : printers.find((printer) => printer.isDefault);
   const detectedPaperWidth = selectedPrinter?.detectedPaperWidth ?? null;
+  const selectedDeviceMissing = hasExplicitDevice && !selectedPrinter;
   const paperPreset = getPrinterPaperPreset(profile.paperWidth);
   const detectedPreset = detectedPaperWidth ? getPrinterPaperPreset(detectedPaperWidth) : null;
   const isSheet = ((isAutoPaper && detectedPreset) || paperPreset).kind === "sheet";
@@ -831,13 +854,10 @@ function PrinterProfileEditor({
   return (
     <section
       aria-label={title}
-      className="rounded-xl border border-brand-100 bg-brand-50/30 p-3"
+      className="min-w-0 rounded-xl border border-brand-100 bg-brand-50/30 p-3 [overflow-wrap:anywhere]"
     >
       <div className="flex items-center justify-between gap-2">
-        <div>
-          <h4 className="text-xs font-extrabold text-slate-800">{title}</h4>
-          <p className="text-xs text-slate-600">{profile.profileName}</p>
-        </div>
+        <h4 className="text-sm font-extrabold text-slate-800">{title}</h4>
         <Button
           variant="secondary"
           className="h-8"
@@ -854,7 +874,12 @@ function PrinterProfileEditor({
             onChange={(event) => update("profileName", event.target.value)}
           />
         </Field>
-        <Field label={isAutoPaper ? "Formato de respaldo" : "Formato de papel"}>
+        <Field
+          label={isAutoPaper ? "Formato de respaldo" : "Formato de papel"}
+          hint={isAutoPaper ? "Sólo se usa si la impresora no informa un tamaño reconocido." : isSheet
+            ? "Hoja vertical. Los pedidos e informes largos continúan en la página siguiente."
+            : "Elegí el formato que coincida con el ancho del rollo."}
+        >
           <Select
             value={profile.paperWidth}
             onChange={(event) => {
@@ -876,23 +901,18 @@ function PrinterProfileEditor({
               <option key={value} value={value}>{preset.label}</option>
               ))}
           </Select>
-          <p className="text-xs leading-5 text-slate-600">
-            {isAutoPaper ? "Sólo se usa si la impresora no informa un tamaño reconocido." : isSheet
-              ? "Hoja vertical. Los pedidos e informes largos continúan en la página siguiente."
-              : "Ticket continuo: elegí el formato que coincida con el ancho del rollo."}
-          </p>
         </Field>
         <Field label="Selección de papel" hint="Podés volver a manual en cualquier momento; el formato de respaldo no se pierde.">
-          <label className="flex min-h-10 items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-600">
+          <span className="flex min-h-10 items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-600">
             <input
               type="checkbox"
               aria-label="Detectar automáticamente según impresora"
               checked={isAutoPaper}
               onChange={(event) => update("autoPaper", event.target.checked)}
-              className="h-4 w-4 accent-brand-600"
+              className="h-4 w-4 shrink-0 accent-brand-600"
             />
             Detectar automáticamente según impresora
-          </label>
+          </span>
           {isAutoPaper ? (
             <p role="status" className="mt-2 text-xs leading-5 text-slate-600">
               {selectedPrinter
@@ -943,18 +963,25 @@ function PrinterProfileEditor({
               : "Al imprimir, elegí una impresora de hojas que tenga cargado este tamaño."}
           </p>
         ) : null}
-        {(requireExplicitDevice || profile.mode === "ESC_POS") && !loading && profile.deviceName && !printers.some((printer) => printer.name === profile.deviceName) ? (
+        {(requireExplicitDevice || profile.mode === "ESC_POS" || profile.mode === "SYSTEM_DIRECT") && !loading && selectedDeviceMissing ? (
           <p role="status" className="text-xs font-semibold text-amber-800 sm:col-span-2">
             La impresora seleccionada no está disponible. Conectala o elegí otro dispositivo; no se reemplazará por la predeterminada.
           </p>
         ) : null}
+        {profile.mode === "SYSTEM_DIRECT" && selectedPrinter?.problem && (
+          <p role="alert" className="text-xs font-semibold text-amber-800 sm:col-span-2">
+            {selectedPrinter.problem}. Revisá la impresora y actualizá la lista antes de volver a imprimir.
+          </p>
+        )}
         <Field
           label="Impresora"
+          className="min-w-0 sm:col-span-2"
           hint={loading ? "Buscando impresoras…" : undefined}
           hintMode="inline"
         >
           <Select
             value={profile.deviceName}
+            title={selectedPrinter?.displayName || profile.deviceName || undefined}
             disabled={!isAutoPaper && profile.mode === "SYSTEM_DIALOG"}
             required={needsExplicitDevice}
             onChange={(event) => update("deviceName", event.target.value)}
@@ -971,6 +998,7 @@ function PrinterProfileEditor({
               <option key={printer.name} value={printer.name}>
                 {printer.displayName}
                 {printer.isDefault ? " · predeterminada" : ""}
+                {printer.problem ? ` · ${printer.problem}` : ""}
               </option>
             ))}
           </Select>
@@ -1042,21 +1070,16 @@ function PrinterProfileEditor({
 function SectionTitle({
   icon: Icon,
   title,
-  detail,
 }: {
   icon: typeof GearSix;
   title: string;
-  detail: string;
 }) {
   return (
     <div className="flex items-center gap-3">
       <div className="grid h-10 w-10 place-items-center rounded-xl bg-brand-50 text-brand-700">
         <Icon size={21} />
       </div>
-      <div>
-        <h3 className="text-sm font-bold">{title}</h3>
-        <p className="text-xs text-slate-600">{detail}</p>
-      </div>
+      <h3 className="text-sm font-bold">{title}</h3>
     </div>
   );
 }

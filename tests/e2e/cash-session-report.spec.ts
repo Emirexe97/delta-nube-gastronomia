@@ -51,7 +51,7 @@ async function launch() {
   });
 }
 
-async function capturedPrintHtml() {
+async function capturedPrintDocument() {
   await expect
     .poll(() =>
       app.evaluate(({ app }) =>
@@ -59,10 +59,19 @@ async function capturedPrintHtml() {
       ),
     )
     .toBe(true);
-  return app.evaluate(({ app }) =>
-    ((app as any).__capturedPrintHtml as string).replaceAll("&nbsp;", " "),
-  );
+  return app.evaluate(({ app }) => (app as any).__capturedPrintHtml as string);
 }
+
+const capturedPrintHtml = async () => (await capturedPrintDocument()).replaceAll("&nbsp;", " ");
+
+// Compare the entire rendered ticket (styles, sections, amounts and metadata).
+// Only the moment of dispatch is expected to differ from opening the preview.
+function withoutPrintTime(html: string) {
+  return html.replaceAll("&nbsp;", " ").replace(/(<strong>Impreso:<\/strong>)[^<]*/, "$1");
+}
+
+const ticketPreview = () => page.frameLocator('iframe[title="Vista previa del ticket"]');
+const previewDocument = () => ticketPreview().locator("html").evaluate((el) => el.outerHTML);
 
 test("pagina los cierres sin perder el informe del turno seleccionado", async () => {
   await launch();
@@ -103,7 +112,8 @@ test("paga el envío desde Repartidores y lo descuenta en cierre, historial y ti
       deliveryDriverPaymentMode: "ACCUMULATED",
       printing: {
         ...data.settings.printing,
-        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG" },
+        // This test captures direct output; automatic paper opens a printer picker.
+        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false },
       },
     });
     const session = await api.openCashSession({
@@ -245,7 +255,8 @@ test("previsualiza el informe sin cerrar y lo conserva en el historial al cerrar
       ...data.settings,
       printing: {
         ...data.settings.printing,
-        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG" },
+        // Sin colas simuladas, fijar el papel evita el selector de detección automática.
+        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false },
       },
     });
     return { sessionNumber: session.number, total: withItem.totalMinor };
@@ -359,7 +370,7 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
       ...data.settings,
       printing: {
         ...data.settings.printing,
-        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG" },
+        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false },
       },
     });
     return {
@@ -401,7 +412,8 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
   await expect(
     printModal.locator("input[type='checkbox']:checked"),
   ).toHaveCount(0);
-  await expect(printModal.getByText(/Total Administrador:/)).toHaveCount(0);
+  await expect(ticketPreview().locator(".sales-summary")).toBeVisible();
+  await expect(ticketPreview().getByText(/Total Administrador:/)).toHaveCount(0);
 
   await printModal.getByRole("button", { name: "Todas", exact: true }).click();
   await expect(
@@ -420,9 +432,12 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
     .locator("input[type='checkbox']")
     .check();
 
+  await expect(ticketPreview().getByText("Total Administrador:")).toBeVisible();
+  const customized = await previewDocument();
   await printModal.getByRole("button", { name: "Imprimir ticket" }).click();
 
   const printedTicket = await capturedPrintHtml();
+  expect(withoutPrintTime(printedTicket)).toBe(withoutPrintTime(customized));
   expect(printedTicket).toContain(`INFORME DE CAJA #${setup.sessionNumber}`);
   expect(printedTicket).toContain("Por mozo");
   expect(printedTicket).toContain("Mesa 15");
@@ -454,6 +469,7 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
         bill: {
           ...(await api.bootstrap()).settings.printing.bill,
           mode: "SYSTEM_DIALOG",
+          autoPaper: false,
         },
       },
     });
@@ -535,11 +551,14 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
     name: "Imprimir informe de caja",
   });
   for (const value of ["$ 4.500", "$ 4.400", "$ 1.500"]) {
-    await expect(printModal.getByText(value, { exact: true })).toBeVisible();
+    await expect(ticketPreview().getByText(value, { exact: true })).toBeVisible();
   }
-  await expect(printModal.getByText(/-\s*\$\s*100/)).toBeVisible();
+  await expect(ticketPreview().getByText(/-\s*\$\s*100/)).toBeVisible();
+  await expect(ticketPreview().locator(".result-status")).toHaveText("Faltante");
+  const finalPreview = await previewDocument();
   await printModal.getByRole("button", { name: "Imprimir ticket" }).click();
   const printedTicket = await capturedPrintHtml();
+  expect(withoutPrintTime(printedTicket)).toBe(withoutPrintTime(finalPreview));
   for (const value of ["$ 4.500", "$ 4.400", "$ 1.500"]) {
     expect(printedTicket).toContain(value);
   }
@@ -565,6 +584,58 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
     await expect(historyReport.getByText(value, { exact: true })).toBeVisible();
   }
   await expect(historyReport.getByText(/-\s*\$\s*100/)).toBeVisible();
+});
+
+test("cierre personalizado: el ticket filtrado coincide con la vista previa en el rollo detectado", async ({}, info) => {
+  await launch();
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.webContents.getPrintersAsync = async () => [
+      { name: "Caja QA", isDefault: true, options: { media: "58mm" } },
+    ] as Electron.PrinterInfo[];
+  });
+  await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const { settings, products } = await api.bootstrap();
+    await api.saveSettings({
+      ...settings,
+      printing: {
+        ...settings.printing,
+        bill: { ...settings.printing.bill, deviceName: "Caja QA", mode: "SYSTEM_DIRECT", autoPaper: true, paperWidth: "80mm" },
+      },
+    });
+    await api.openCashSession({ openingAmountMinor: 100000 });
+    const order = await api.createOrder({ type: "TAKEAWAY", customerName: "Cliente QA", customerPhone: "11 5555-1212" });
+    await api.addOrderItem({ orderId: order.id, productId: products[0]!.id, quantity: 2 });
+    const confirmed = await api.confirmOrder({ orderId: order.id });
+    await api.completeOrder({
+      orderId: order.id, finalStatus: "DELIVERED",
+      payments: [{ methodCode: "CASH", amountMinor: confirmed.totalMinor }],
+    });
+    await api.closeCashSession({ countedAmountMinor: 100000 + confirmed.totalMinor, closingFloatAmountMinor: 100000 });
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Caja", exact: true }).click();
+  await page.getByRole("button", { name: "Historial", exact: true }).click();
+  await page.getByRole("button", { name: "Ver informe", exact: true }).click();
+  const report = page.getByRole("dialog", { name: "Informe de caja" });
+  await report.getByRole("combobox", { name: "Tipo de pedido" }).selectOption("TAKEAWAY");
+  await report.getByRole("button", { name: "Aplicar", exact: true }).click();
+  await report.getByRole("button", { name: "Personalizar ticket" }).click();
+  const custom = page.getByRole("dialog", { name: "Imprimir informe de caja" });
+  await expect(custom.getByText("Rollo térmico 57/58 mm", { exact: true })).toBeVisible();
+  await custom.getByRole("button", { name: "Todas", exact: true }).click();
+  const ticket = ticketPreview();
+  await expect(ticket.getByText("Detalle de pedidos", { exact: true })).toBeVisible();
+  await expect(ticket.locator(".notice")).toContainText("Para retirar");
+  await expect(ticket.locator(".result-status")).toHaveText("Cuadra");
+  const html = await previewDocument();
+  expect(html).toContain("size:58mm auto");
+  await page.screenshot({ path: info.outputPath("personalizado-58mm.png") });
+  await custom.getByRole("button", { name: "Imprimir ticket", exact: true }).click();
+  const printed = await capturedPrintDocument();
+  expect(withoutPrintTime(printed)).toBe(withoutPrintTime(html));
+  await writeFile(info.outputPath("impresion-58mm.html"), "<!doctype html>" + printed);
+  expect(await app.evaluate(({ app }) => (app as any).__capturedPrintCount)).toBe(1);
 });
 
 test("mantiene listas extensas del informe desplazables y conserva el encabezado fijo", async ({}, info) => {
@@ -737,12 +808,12 @@ test("mantiene listas extensas del informe desplazables y conserva el encabezado
     path: previewImagePath,
     contentType: "image/png",
   });
-  const previewText = await printPreview.innerText();
+  const previewText = await ticketPreview().locator("body").innerText();
   expect(previewText.indexOf("RESUMEN DE VENTAS")).toBeGreaterThanOrEqual(0);
   expect(previewText.indexOf("RESULTADO DEL CIERRE")).toBeGreaterThan(
     previewText.indexOf("RESUMEN DE VENTAS"),
   );
-  await expect(printPreview.getByText("Gastos", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Gastos", { exact: true })).toBeVisible();
   expect(seeded.orderNumbers).toHaveLength(31);
   expect(seeded.sessionNumber).toBeGreaterThan(0);
 });

@@ -1,3 +1,4 @@
+import { SortHeader, type TableSort } from "./table-sort";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { BootstrapDto, DeliveryShipmentDto } from "@gastronomy/contracts";
@@ -15,12 +16,14 @@ import {
 } from "../lib";
 
 export function ShipmentsPanel({
+  sort: shipmentSort,
   active,
   data,
   scope,
   date,
   driverFilter,
 }: {
+  sort: TableSort;
   active: boolean;
   data: BootstrapDto;
   scope: DeliveryHistoryScope;
@@ -29,6 +32,13 @@ export function ShipmentsPanel({
 }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const sort = {
+    ...shipmentSort,
+    toggle(column: string) {
+      setPage(1);
+      shipmentSort.toggle(column);
+    },
+  };
   const [editing, setEditing] = useState<DeliveryShipmentDto | null>(null);
   const [driver, setDriver] = useState("");
   const [remuneration, setRemuneration] = useState("");
@@ -41,6 +51,7 @@ export function ShipmentsPanel({
       driverFilter,
       query,
       page,
+      sort.request,
       data.cashSession?.id,
     ],
     queryFn: () =>
@@ -51,6 +62,7 @@ export function ShipmentsPanel({
         query,
         page,
         pageSize: 12,
+        sort: sort.request,
       }),
     enabled: active,
     networkMode: "always",
@@ -111,19 +123,13 @@ export function ShipmentsPanel({
           <table className="w-full text-left text-sm">
             <thead className="sticky top-0 bg-slate-100 text-xs text-slate-700">
               <tr>
-                {[
-                  "Pedido",
-                  "Cliente y repartidor",
-                  "Estado",
-                  "Envío al cliente",
-                  "Pago al repartidor",
-                  "Rendición",
-                  "",
-                ].map((label) => (
-                  <th key={label} className="p-2">
-                    {label}
-                  </th>
-                ))}
+                <SortHeader sort={sort} column="number" className="p-2">Pedido</SortHeader>
+                <SortHeader sort={sort} column="customer" className="p-2">Cliente y repartidor</SortHeader>
+                <SortHeader sort={sort} column="status" className="p-2">Estado</SortHeader>
+                <SortHeader sort={sort} column="charge" className="p-2">Envío al cliente</SortHeader>
+                <SortHeader sort={sort} column="pay" className="p-2">Pago al repartidor</SortHeader>
+                <SortHeader sort={sort} column="settlement" className="p-2">Rendición</SortHeader>
+                <th className="p-2"><span className="sr-only">Acciones</span></th>
               </tr>
             </thead>
             <tbody>

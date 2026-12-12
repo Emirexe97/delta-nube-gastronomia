@@ -27,13 +27,6 @@
 .cash-shift-head {
   min-width: 0;
 }
-.cash-shift-overline {
-  color: var(--cash-accent);
-  font-size: 10px;
-  font-weight: 750;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-}
 .cash-shift-intro {
   display: flex;
   align-items: center;
@@ -108,7 +101,11 @@
   text-align: center;
   cursor: pointer;
 }
-.cash-shift-button:hover {
+.cash-shift-button:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+.cash-shift-button:enabled:hover {
   background: #f7f9fa;
 }
 .cash-shift-button:focus-visible {
@@ -120,21 +117,28 @@
   background: #a14420;
   color: #fff;
 }
-.cash-shift-button-primary:hover {
+.cash-shift-button-primary:enabled:hover {
   background: #873719;
 }
-.cash-shift-workspace .cash-shift-tabs {
+.cash-shift-toolbar {
   position: sticky;
   top: 0;
   z-index: 10;
   background: var(--dn-color-surface-subtle, #f4f6f7);
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid #ccd6db;
+  margin: 16px 0;
+}
+.cash-shift-workspace .cash-shift-tabs {
+  display: flex;
   min-width: 0;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
-  border-bottom: 1px solid #ccd6db;
-  margin: 19px 0 17px;
   color: #526776;
 }
 .cash-shift-workspace .cash-shift-tabs > button {
@@ -366,35 +370,11 @@
   text-align: center !important;
   white-space: normal !important;
 }
-.cash-shift-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 13px 18px 14px;
-  color: #546a77;
-  font-size: 12px;
-  line-height: 1.5;
-}
-.cash-shift-note svg {
-  margin-top: 2px;
-  color: #667c89;
-}
 .cash-shift-closing {
-  border-top: 3px solid #c3cfd5;
-  padding: 18px;
-}
-.cash-shift-closing h3 {
-  margin-top: 4px;
-  color: #22323d;
-  font-size: 21px;
-  font-weight: 675;
-  letter-spacing: -0.033em;
-}
-.cash-shift-closing p {
-  margin: 6px 0 14px;
-  color: var(--cash-muted);
-  font-size: 13px;
-  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 4px;
 }
 .cash-shift-close-button {
   border-color: #d6c3b8;

@@ -175,6 +175,35 @@ export function SalonClassicTables({
                 )}
               </p>
             </header>
+            <footer className="salon-classic-focus-footer">
+              <div>
+                <span>Total de la mesa</span>
+                <strong>
+                  {focusedOccupied
+                    ? formatMoney(
+                        focusedOrder?.totalMinor ??
+                          focusedTable.currentTotalMinor,
+                      )
+                    : "—"}
+                </strong>
+              </div>
+              <button
+                type="button"
+                aria-label={`${focusedOccupied ? "Abrir pedido" : "Abrir mesa"} desde el detalle de la mesa ${focusedTable.number}`}
+                disabled={!focusedOccupied && !canOpenTables}
+                onClick={() => onOpenTable(focusedTable)}
+              >
+                {focusedOccupied ? (
+                  <>
+                    Abrir pedido <ArrowUpRight size={16} aria-hidden="true" />
+                  </>
+                ) : (
+                  <>
+                    Abrir mesa <ArrowUpRight size={16} aria-hidden="true" />
+                  </>
+                )}
+              </button>
+            </footer>
             <div className="salon-classic-focus-details">
               <div>
                 <span>
@@ -231,35 +260,6 @@ export function SalonClassicTables({
                 </p>
               </div>
             )}
-            <footer className="salon-classic-focus-footer">
-              <div>
-                <span>Total de la mesa</span>
-                <strong>
-                  {focusedOccupied
-                    ? formatMoney(
-                        focusedOrder?.totalMinor ??
-                          focusedTable.currentTotalMinor,
-                      )
-                    : "—"}
-                </strong>
-              </div>
-              <button
-                type="button"
-                aria-label={`${focusedOccupied ? "Abrir pedido" : "Abrir mesa"} desde el detalle de la mesa ${focusedTable.number}`}
-                disabled={!focusedOccupied && !canOpenTables}
-                onClick={() => onOpenTable(focusedTable)}
-              >
-                {focusedOccupied ? (
-                  <>
-                    Abrir pedido <ArrowUpRight size={16} aria-hidden="true" />
-                  </>
-                ) : (
-                  <>
-                    Abrir mesa <ArrowUpRight size={16} aria-hidden="true" />
-                  </>
-                )}
-              </button>
-            </footer>
           </>
         ) : (
           <p className="salon-classic-muted">No hay mesas para mostrar.</p>

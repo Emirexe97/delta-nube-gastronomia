@@ -6,6 +6,7 @@ import type {
 } from "@gastronomy/contracts";
 import { calculateBookPrice } from "@gastronomy/domain";
 import { Info, MagnifyingGlass } from "@phosphor-icons/react";
+import { SortHeader, useTableSort } from "./table-sort";
 import {
   formatMoney,
   moneyInputValue,
@@ -47,6 +48,7 @@ export function PriceBookProductsEditor({
   const deferredSearch = useDeferredValue(search);
   const [onlyOverrides, setOnlyOverrides] = useState(false);
   const [requestedPage, setPage] = useState(0);
+  const sort = useTableSort(() => setPage(0));
   const pageSize = 8;
   const query = normalizeSearch(deferredSearch.trim());
   const searchableProducts = useMemo(
@@ -95,9 +97,32 @@ export function PriceBookProductsEditor({
     });
   }, [onlyOverrides, queryMatchedProducts, overrides, book.id]);
   const filtered = overrideFiltered ?? queryMatchedProducts;
+  function productPrice(product: ProductDto) {
+    const base = basePrice(product);
+    const pending = overrides[product.id];
+    const stored = product.priceBook?.overrides[book.id];
+    const own = pending !== undefined ? pending !== null : stored !== undefined;
+    let value: number | null = null;
+    if (own) {
+      value = pending !== undefined ? parsePriceInput(pending ?? "") : Number(stored);
+    } else if (adjustmentBps !== null && base !== null && Number.isSafeInteger(base)) {
+      try {
+        value = calculateBookPrice(base, adjustmentBps, undefined, roundingIncrementMinor);
+      } catch {
+        value = null;
+      }
+    }
+    return { base, pending, stored, own, value };
+  }
+  const sorted = sort.rows(filtered, {
+    name: (product) => product.name,
+    price: basePrice,
+    ownPrice: (product) => productPrice(product).value,
+    origin: (product) => productPrice(product).own ? "Precio propio" : "Calculado",
+  });
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const page = Math.min(requestedPage, pages - 1);
-  const shown = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  const shown = sorted.slice(page * pageSize, (page + 1) * pageSize);
   const invalidCount = useMemo(
     () =>
       Object.values(overrides).filter(
@@ -163,50 +188,22 @@ export function PriceBookProductsEditor({
         <table aria-label={`Precios de la lista ${title}`}>
           <thead>
             <tr>
-              <th scope="col">Producto</th>
+              <SortHeader sort={sort} column="name">Producto</SortHeader>
               {!book.isBase && (
-                <th scope="col" className="pe-money">
+                <SortHeader sort={sort} column="price" className="pe-money">
                   Principal
-                </th>
+                </SortHeader>
               )}
-              <th scope="col" className="pe-money">
+              <SortHeader sort={sort} column="ownPrice" className="pe-money">
                 {title}
-              </th>
-              {!book.isBase && <th scope="col">Origen</th>}
+              </SortHeader>
+              {!book.isBase && <SortHeader sort={sort} column="origin">Origen</SortHeader>}
               {editable && <th scope="col">Acción</th>}
             </tr>
           </thead>
           <tbody>
             {shown.map((product) => {
-              const base = basePrice(product);
-              const pending = overrides[product.id];
-              const stored = product.priceBook?.overrides[book.id];
-              const own =
-                pending !== undefined ? pending !== null : stored !== undefined;
-              const amount = own
-                ? pending !== undefined
-                  ? parsePriceInput(pending ?? "")
-                  : Number(stored)
-                : null;
-              let calculated: number | null = null;
-              if (
-                !own &&
-                adjustmentBps !== null &&
-                base !== null &&
-                Number.isSafeInteger(base)
-              ) {
-                try {
-                  calculated = calculateBookPrice(
-                    base,
-                    adjustmentBps,
-                    undefined,
-                    roundingIncrementMinor,
-                  );
-                } catch {
-                  calculated = null;
-                }
-              }
-              const value = own ? amount : calculated;
+              const { base, pending, stored, own, value } = productPrice(product);
               const displayValue =
                 value == null
                   ? adjustmentBps == null
@@ -247,7 +244,7 @@ export function PriceBookProductsEditor({
                               ? (pending ?? "")
                               : moneyInputValue(Number(stored))
                           }
-                          aria-invalid={amount == null}
+                          aria-invalid={value == null}
                           onChange={(event) =>
                             onOverridesChange({
                               ...overrides,

@@ -72,8 +72,8 @@ const cashReport = (differenceMinor: number | null): CashSessionReportDto =>
   }) as unknown as CashSessionReportDto;
 
 describe("POS assistant", () => {
-  it("offers ten questions across caja, ventas, operación and guía", () => {
-    expect(POS_ASSISTANT_QUESTIONS).toHaveLength(10);
+  it("offers unique questions across caja, ventas, operación and guía", () => {
+    expect(new Set(POS_ASSISTANT_QUESTIONS.map(q=>q.id)).size).toBe(POS_ASSISTANT_QUESTIONS.length);
     expect(
       new Set(POS_ASSISTANT_QUESTIONS.map((item) => item.category)),
     ).toEqual(new Set(["caja", "ventas", "operacion", "guia"]));

@@ -67,7 +67,9 @@ export function PriceBookPricingEditor({
     };
     const calculationHint = ownPrice ? "Precio propio fijo" :
       `Calculado: ${book.adjustmentBps >= 0 ? "+" : ""}${(book.adjustmentBps / 100).toLocaleString("es-AR")}% sobre Principal${book.roundingIncrementMinor && book.roundingIncrementMinor > 1 ? ` · Al múltiplo de ${formatMoney(book.roundingIncrementMinor)} más cercano` : ""}`;
-    const displayPrice = calculated == null ? (parsedBase == null ? "Ingresá un precio válido" : "Fuera de rango") : formatMoney(calculated);
+    const displayPrice = calculated != null ? formatMoney(calculated)
+      : !basePrice.trim() ? "—"
+      : parsedBase == null ? "Ingresá un precio válido" : "Fuera de rango";
     return { book, ownPrice, onToggle, calculationHint, displayPrice };
   });
 

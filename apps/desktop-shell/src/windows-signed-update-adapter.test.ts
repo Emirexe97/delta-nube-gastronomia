@@ -263,9 +263,15 @@ test(
     let cashOpen = true;
     let confirmation = deferred<boolean>();
     let prompts = 0;
+    let snapshots = 0;
     const install = createUpdateInstallRequest({
       updater,
       gate,
+      prepareInstall: async () => {
+        assert.equal(gate.installationInProgress, true);
+        assert.equal(f.launches.length, 0);
+        snapshots++;
+      },
       readState: () => ({ permitted, cashOpen }),
       confirm: async (version) => {
         assert.equal(version, "0.1.38");
@@ -298,6 +304,7 @@ test(
     confirmation.resolve(false);
     assert.equal((await attempt).state, "READY");
     assert.equal(f.launches.length, 0);
+    assert.equal(snapshots, 0);
 
     confirmation = deferred<boolean>();
     attempt = install();
@@ -327,6 +334,7 @@ test(
     assert.equal((await attempt).state, "INSTALLING");
     assert.equal(f.launched(), 1);
     assert.equal(f.launches.length, 1);
+    assert.equal(snapshots, 1);
     assert.deepEqual(f.requests, [
       basePath + "release.json",
       basePath + assetPath,
@@ -406,6 +414,7 @@ test(
       updater,
       gate,
       readState: () => ({ permitted: true, cashOpen: false }),
+      prepareInstall: async () => {},
       confirm: async () => true,
     });
     assert.equal((await install()).state, "ERROR");

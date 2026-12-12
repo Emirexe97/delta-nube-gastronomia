@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ProductDto } from "@gastronomy/contracts";
 import {
+  humanError,
+  humanErrorMessage,
   salesRowsForShift,
   paymentText,
   salesByChannel,
@@ -12,6 +14,38 @@ import {
   promisedTiming,
   rankProducts,
 } from "./lib";
+
+describe("mensajes para el operador", () => {
+  it("quita el prefijo del escritorio sin ocultar la indicación ni cambiar el error original", () => {
+    const error = new Error("Error invoking remote method 'cash:close': Error: Hay 2 pedidos abiertos.");
+    expect(humanError(error)).toBe("Hay 2 pedidos abiertos.");
+    expect(error.message).toContain("cash:close");
+    expect(humanError(new Error("PIN incorrecto o usuario sin permiso."))).toBe("PIN incorrecto o usuario sin permiso.");
+  });
+
+  it.each([
+    ["SqliteError: database is locked", "datos están en uso"],
+    ["SQLITE_FULL: database or disk is full", "espacio suficiente"],
+    ["Error: EACCES: open /Users/local/pos.db", "permisos"],
+    ["TypeError: fetch failed", "conexión"],
+    ["CUPS rechazó el trabajo (código 1): lp: unknown destination", "impresora"],
+  ])("traduce fallos frecuentes: %s", (message, hint) => {
+    expect(humanErrorMessage(message)).toContain(hint);
+  });
+
+  it.each([
+    "Error invoking remote method 'read': SqliteError: no such table: users",
+    "Cannot read properties of undefined (reading 'userId')",
+    "Fallo en C:\\Users\\local\\caja.sqlite",
+    "No se pudo leer /Users/local/pos.db",
+    "Error: fallo\n    at main (index.js:20)",
+    '[{"code":"invalid_type","path":["staffNumber"]}]',
+    "INTERNAL_SERVER_ERROR",
+    "",
+  ])("usa el mensaje de la pantalla ante diagnósticos internos: %s", (message) => {
+    expect(humanError(new Error(message), "No se pudo cargar el informe.")).toBe("No se pudo cargar el informe.");
+  });
+});
 
 it("rechaza precios vacíos y conserva centavos con el formato local", () => {
   for (const text of ["", " ", "-1", "1,234", "12.34.56", "1e3", "99999999999999999"]) expect(parsePriceInput(text)).toBeNull();

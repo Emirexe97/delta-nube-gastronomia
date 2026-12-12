@@ -361,7 +361,7 @@ test("Escape y Cancelar protegen metadatos; abc e Infinity no crean pedidos", as
   page.on("pageerror", (error) => errors.push(error.message));
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo Envío", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Nuevo envío", exact: true });
   await dialog
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Metadatos protegidos E2E");
@@ -468,7 +468,7 @@ test("auditoría muestra errores recuperables y envía búsqueda y paginación a
     page.getByRole("button", { name: "Siguiente", exact: true }),
   ).toBeDisabled();
   await page
-    .getByPlaceholder("Entidad, usuario o motivo", { exact: true })
+    .getByLabel("Buscar", { exact: true })
     .fill("fuera de primera página");
   await expect(page.getByText("Página 1", { exact: true })).toBeVisible();
   await expect(rows).toHaveCount(1);

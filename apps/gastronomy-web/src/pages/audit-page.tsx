@@ -25,6 +25,7 @@ import {
   permissionLabel,
 } from "../lib";
 import { validReportPeriod } from "./reports-period";
+import { SortHeader, useTableSort } from "../components/table-sort";
 import "./audit-page.css";
 
 const PAGE_SIZE = 100;
@@ -59,23 +60,12 @@ function EventDetail({ event }: { event: AuditEntryDto }) {
         </time>
       </header>
       <div className="aud-detail-section">
-        <h4>Referencia</h4>
+        <h4>Datos del cambio</h4>
         <dl>
           <div>
-            <dt>Entidad</dt>
+            <dt>Registro</dt>
             <dd>{auditEntityLabel(event.entityType)}</dd>
           </div>
-          <div>
-            <dt>ID de entidad</dt>
-            <dd>
-              <code>{event.entityId}</code>
-            </dd>
-          </div>
-        </dl>
-      </div>
-      <div className="aud-detail-section">
-        <h4>Responsables</h4>
-        <dl>
           <div>
             <dt>Operador</dt>
             <dd>{event.operatorName ?? "Sistema"}</dd>
@@ -94,10 +84,15 @@ function EventDetail({ event }: { event: AuditEntryDto }) {
         <h4>Motivo registrado</h4>
         <p>{event.reason || "Sin motivo registrado"}</p>
       </div>
-      <div className="aud-event-id">
-        <span>ID del evento</span>
-        <code>{event.id}</code>
-      </div>
+      <details className="aud-detail-section aud-references">
+        <summary>Referencias para soporte</summary>
+        <dl>
+          <div><dt>ID de entidad</dt><dd><code>{event.entityId}</code></dd></div>
+          <div><dt>ID del evento</dt><dd><code>{event.id}</code></dd></div>
+          <div><dt>Tipo</dt><dd><code>{event.entityType}</code></dd></div>
+          {event.permissionUsed && <div><dt>Permiso</dt><dd><code>{event.permissionUsed}</code></dd></div>}
+        </dl>
+      </details>
     </>
   );
 }
@@ -107,6 +102,7 @@ export function AuditPage() {
     [search, setSearch] = useState(""),
     [page, setPage] = useState(0),
     [selectedId, setSelectedId] = useState<string | null>(null);
+  const sort = useTableSort(() => setPage(0));
   const inspector = useRef<HTMLElement>(null),
     list = useRef<HTMLDivElement>(null);
   const valid = validReportPeriod(dates.dateFrom, dates.dateTo),
@@ -117,9 +113,10 @@ export function AuditPage() {
     search: needle || undefined,
     offset: page * PAGE_SIZE,
     limit: PAGE_SIZE + 1,
+    sort: sort.request,
   };
   const query = useQuery({
-    queryKey: ["audit", dates.dateFrom, dates.dateTo, action, needle, page],
+    queryKey: ["audit", dates.dateFrom, dates.dateTo, action, needle, page, sort.request],
     enabled: valid,
     queryFn: () => window.gastronomy.getAuditLog(filters),
   });
@@ -158,11 +155,7 @@ export function AuditPage() {
     <section className="audit-page panel-enter" aria-labelledby="aud-title">
       <header className="aud-head">
         <div>
-          <p className="aud-kicker">Control &nbsp;/&nbsp; Trazabilidad</p>
           <h2 id="aud-title">Auditoría operativa</h2>
-          <p className="aud-sub">
-            Consultá qué cambió, quién intervino y qué motivo quedó registrado.
-          </p>
         </div>
         <span className="aud-readonly">
           <LockSimple size={14} aria-hidden="true" />
@@ -211,7 +204,7 @@ export function AuditPage() {
           <span className="aud-search">
             <MagnifyingGlass size={15} aria-hidden="true" />
             <input
-              placeholder="Entidad, usuario o motivo"
+              placeholder="Registro, usuario o motivo"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -236,7 +229,6 @@ export function AuditPage() {
         <section className="aud-panel aud-list" aria-labelledby="aud-register">
           <header className="aud-list-head">
             <div>
-              <p className="aud-kicker">Historial operativo</p>
               <h3 id="aud-register">Registro de eventos</h3>
             </div>
             {ready && (
@@ -273,9 +265,9 @@ export function AuditPage() {
               <table aria-label="Registro de eventos">
                 <thead>
                   <tr>
-                    <th scope="col">Fecha y hora</th>
-                    <th scope="col">Evento y motivo</th>
-                    <th scope="col">Operador</th>
+                    <SortHeader scope="col" sort={sort} column="timestamp">Fecha y hora</SortHeader>
+                    <SortHeader scope="col" sort={sort} column="event">Evento y motivo</SortHeader>
+                    <SortHeader scope="col" sort={sort} column="operator">Operador</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
@@ -377,7 +369,7 @@ export function AuditPage() {
         >
           {selected ? (
             <>
-              <EventDetail event={selected} />
+              <EventDetail key={selected.id} event={selected} />
               <button
                 type="button"
                 className="aud-back aud-btn"

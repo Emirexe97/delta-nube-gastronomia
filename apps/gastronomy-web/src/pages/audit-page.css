@@ -12,7 +12,7 @@
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
-.audit-page :is(button, input, select):focus-visible,
+.audit-page :is(button, input, select, summary):focus-visible,
 .aud-detail:focus-visible {
   outline: 2px solid #a4421d;
   outline-offset: 2px;
@@ -53,10 +53,6 @@
   font-weight: 750;
   letter-spacing: -0.04em;
   margin: 4px 0;
-}
-.aud-sub {
-  color: var(--muted);
-  font-size: 14px;
 }
 .aud-readonly {
   gap: 6px;
@@ -349,8 +345,8 @@
   overflow-wrap: anywhere;
   font-weight: 620;
 }
-.aud-detail-section code,
-.aud-event-id code {
+.aud-detail-section code {
+  user-select: all;
   font-size: 11px;
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -360,14 +356,17 @@
   border-left: 2px solid #c5a288;
   padding: 1px 0 1px 10px;
 }
-.aud-event-id {
+.aud-references {
   background: #f7f9fa;
-  padding: 9px 17px;
   color: var(--muted);
-  display: flex;
-  gap: 6px 10px;
-  flex-wrap: wrap;
-  font-size: 11px;
+}
+.aud-references summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+.aud-references[open] summary {
+  margin-bottom: 6px;
 }
 .aud-state {
   display: grid;

@@ -19,6 +19,7 @@ import {
   Button,
   Card,
   Field,
+  HelpTip,
   Input,
   Select,
 } from "@gastronomy/ui";
@@ -883,16 +884,17 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
                 <b>
                   Compras de inventario: {formatMoney(report.purchasesMinor)}
                 </b>
-                <p className="mt-1 text-slate-500">
-                  Se muestran para control de abastecimiento. No se suman otra
-                  vez a los gastos del resultado.
-                </p>
+                <p className="mt-1 text-slate-500">No se vuelven a sumar a los gastos.</p>
               </div>
             </Card>
           </section>
           <Card className="p-4">
-            <h2 className="text-sm font-extrabold">Pedidos, cobros y devoluciones</h2>
-            <p className="mt-1 text-xs text-slate-500">La venta sigue la fecha comercial. Los movimientos conservan fecha y medio originales; cada fila abre el pedido histórico.</p>
+            <div className="flex items-center gap-1">
+              <h2 className="text-sm font-extrabold">Pedidos, cobros y devoluciones</h2>
+              <HelpTip label="Fechas de ventas y cobros">
+                La venta corresponde al día comercial del pedido. Los cobros y las devoluciones conservan su fecha y medio de pago originales.
+              </HelpTip>
+            </div>
             <Input aria-label="Buscar pedidos por número o medio de pago" className="mt-3 max-w-sm" placeholder="Número de pedido o medio de pago" value={orderSearch} onChange={(event) => { setOrderSearch(event.target.value); setOrderLimit(25); setUnknownCostLimit(25); }} />
             <div className="mt-3 max-h-96 space-y-2 overflow-auto">
               {matchingOrderDetails.length ? matchingOrderDetails.slice(0, orderLimit).map((order) => (
@@ -919,8 +921,14 @@ export function FinancePage({ data }: { data: BootstrapDto }) {
               </div>
             </Card>
             <Card className="p-4">
-              <h2 className="text-sm font-extrabold">Margen estimado por producto y canal</h2>
-              <p className="mt-1 text-xs text-slate-500">Producto: importe de las líneas vendidas, sin el cargo de envío cobrado al cliente; descuenta costo histórico y comisión de cobro asignada. Canal: incluye el ingreso del canal y descuenta mercadería, costo de reparto y comisión asignada. Las dos vistas agrupan la misma venta desde dimensiones distintas.</p>
+              <div className="flex items-center gap-1">
+                <h2 className="text-sm font-extrabold">Margen estimado por producto y canal</h2>
+                <HelpTip label="Cómo se calcula el margen">
+                  Por producto: se excluye el envío cobrado y se restan el costo al vender y la comisión.
+                  Por canal: del ingreso total se restan mercadería, reparto y comisión.
+                </HelpTip>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">Son dos vistas de las mismas ventas. No sumes los márgenes.</p>
               <div className="mt-3 grid gap-4 lg:grid-cols-2">
                 <div><h3 className="mb-2 text-xs font-bold">Productos</h3><div className="max-h-80 space-y-2 overflow-auto">{report.productMargins.slice(0, productMarginLimit).map((item) => <div key={`${item.productId ?? "deleted"}-${item.productName}`} className="flex justify-between gap-3 border-b pb-2 text-xs"><span>{item.productName} · {item.quantity} uds. · ventas {formatMoney(item.salesMinor)} · costo {formatMoney(item.cogsMinor)}{item.unknownCostSalesMinor ? ` · ${formatMoney(item.unknownCostSalesMinor)} sin costo` : ""}</span><b>{formatMoney(item.grossMarginMinor)}{item.salesMinor ? ` · ${Math.round(100 * item.grossMarginMinor / item.salesMinor)}%` : " · sin base"}</b></div>)}</div>{report.productMargins.length > productMarginLimit ? <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-xs text-slate-600">Mostrando {productMarginLimit} de {report.productMargins.length} productos</span><Button type="button" variant="secondary" onClick={() => setProductMarginLimit((limit) => limit + 100)}>Mostrar más productos</Button></div> : null}</div>
                 <div><h3 className="mb-2 text-xs font-bold">Canales</h3><div className="space-y-2">{report.channelMargins.map((item) => <div key={item.channel} className="flex justify-between gap-3 border-b pb-2 text-xs"><span>{typeLabels[item.channel as keyof typeof typeLabels] ?? item.channel} · {item.orderCount} pedidos · ventas {formatMoney(item.salesMinor)} · mercadería y reparto {formatMoney(item.cogsMinor + item.deliveryCostsMinor)}</span><b>{formatMoney(item.grossMarginMinor)}{item.salesMinor ? ` · ${Math.round(100 * item.grossMarginMinor / item.salesMinor)}%` : " · sin base"}</b></div>)}</div></div>

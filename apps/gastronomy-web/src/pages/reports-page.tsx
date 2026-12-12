@@ -8,12 +8,12 @@ import {
   ChartPieSlice,
   Clock,
   DownloadSimple,
-  Info,
   Package,
   Wallet,
 } from "@phosphor-icons/react";
-import { Card } from "@gastronomy/ui";
+import { Card, HelpTip } from "@gastronomy/ui";
 import { formatMoney, humanError, typeLabels } from "../lib";
+import { SortHeader, formattedSortValue, useTableSort } from "../components/table-sort";
 import { ReportsOverview } from "./reports-overview";
 import { ReportsCashTable } from "./reports-cash-table";
 import { initialReportPeriod, validReportPeriod } from "./reports-period";
@@ -60,11 +60,7 @@ function ReportsWorkspace({ from, to }: { from: string; to: string }) {
     <div data-enter-navigation className="reports-page panel-enter">
       <header className="reports-page__head">
         <div>
-          <p className="reports-kicker">Control &nbsp;/&nbsp; Día comercial</p>
           <h2>Informes operativos</h2>
-          <p className="reports-page__subtitle">
-            Ventas, productos, caja y reparto del período
-          </p>
         </div>
         <button
           type="button"
@@ -98,6 +94,9 @@ function ReportsWorkspace({ from, to }: { from: string; to: string }) {
         <span className="reports-period__title">
           <CalendarDots aria-hidden="true" size={31} />
           Período
+          <HelpTip label="Fechas de ventas y devoluciones">
+            Las ventas netas corresponden al día original de la venta. Las devoluciones de caja se muestran el día en que se hicieron.
+          </HelpTip>
         </span>
         <label>
           Día comercial desde
@@ -115,11 +114,6 @@ function ReportsWorkspace({ from, to }: { from: string; to: string }) {
             onChange={(e) => setRange({ ...range, dateTo: e.target.value })}
           />
         </label>
-        <p className="reports-period__help">
-          <Info aria-hidden="true" size={15} />
-          Las ventas se muestran netas en su día original; las devoluciones de
-          caja, en el día en que se realizaron.
-        </p>
       </div>
       {currentExport && csv.isSuccess && (
         <p role="status" className="reports-notice">
@@ -140,7 +134,7 @@ function ReportsWorkspace({ from, to }: { from: string; to: string }) {
         </p>
       ) : report.isError ? (
         <p role="alert" className="reports-notice error">
-          {report.error?.message || "No se pudo calcular el informe."}
+          {humanError(report.error, "No se pudo calcular el informe.")}
         </p>
       ) : !result || report.isLoading ? (
         <p role="status" className="reports-loading">
@@ -285,6 +279,8 @@ function ReportTable({
   headers: string[];
   rows: string[][];
 }) {
+  const sort = useTableSort();
+  const sortedRows = sort.rows(rows, (row, column) => formattedSortValue(row[headers.indexOf(column)] ?? ""));
   return (
     <Card className="reports-detail-card">
       <h3>{title}</h3>
@@ -294,14 +290,14 @@ function ReportTable({
             <thead>
               <tr>
                 {headers.map((h, k) => (
-                  <th scope="col" key={h} className={k ? "text-right" : ""}>
+                  <SortHeader scope="col" key={h} sort={sort} column={h} className={k ? "text-right" : ""}>
                     {h}
-                  </th>
+                  </SortHeader>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((cells, index) => (
+              {sortedRows.map((cells, index) => (
                 <tr key={index}>
                   {cells.map((cell, k) => (
                     <td

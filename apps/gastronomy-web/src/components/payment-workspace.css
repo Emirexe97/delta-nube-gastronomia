@@ -129,12 +129,32 @@
   font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
 }
-.pay-expand {
-  margin-top: 11px;
+.pay-methods .pay-expand {
   color: var(--pay-accent-dark);
-  font-size: 12px;
-  font-weight: 720;
-  text-underline-offset: 3px;
+  border-style: dashed;
+  border-color: #b48065;
+}
+@media (min-width: 900px) {
+  .pay-input-card {
+    display: grid;
+    max-width: none;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+}
+@media (max-height: 740px) {
+  .pay-hero {
+    min-height: 0;
+    padding: 12px 16px;
+  }
+  .pay-hero-amount {
+    font-size: 2.25rem;
+  }
+  .pay-methods,
+  .pay-input-card {
+    margin-top: 10px;
+    padding: 10px;
+  }
 }
 .pay-mixed-title {
   grid-column: 1 / -1;
@@ -171,7 +191,8 @@
 }
 .pay-workspace .pay-allocation {
   border: 1px solid var(--pay-line);
-  min-height: 48px;
+  min-height: 40px;
+  flex: 1 1 280px;
   background: #f3f6f6;
   color: #3d5b64;
   font-variant-numeric: tabular-nums;
@@ -192,22 +213,36 @@
   border-color: #e7d1a5;
 }
 .pay-workspace .pay-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   position: sticky;
   bottom: 0;
   z-index: 4;
   margin-inline: -1px;
-  padding: 12px 1px 2px;
+  padding: 9px 1px 2px;
   border-top: 1px solid var(--pay-line);
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff 11px);
+  background: #fff;
+}
+.pay-workspace .pay-allocation-detail {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .pay-actions button {
   min-height: 40px;
   border-radius: 5px;
   font-weight: 720;
 }
-.pay-actions button[type="submit"] {
+.pay-actions button[type="submit"]:enabled {
   background: var(--pay-accent);
   border-color: var(--pay-accent);
+}
+.pay-actions button[type="submit"]:disabled {
+  background: #e2e8f0;
+  color: #475569;
+  border-color: #cbd5e1;
 }
 .pay-actions button[type="submit"]:hover:not(:disabled) {
   background: #873b1f;

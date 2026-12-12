@@ -109,6 +109,30 @@ test("closed summary excludes both the tender and the change of a cancelled sale
   } finally { repo.close(); }
 });
 
+test("a full refund stays in the filtered shift report without counting a sale or a ticket", () => {
+  const repo = configuredTestRepository(":memory:", { seedStarterCatalog: true });
+  try {
+    const { id: cashSessionId } = repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: orderId } = repo.createOrder({ type: "TAKEAWAY", customerName: "QA", customerPhone: "1100000000" });
+    repo.addOrderItem({ orderId, productId: "starter-gaseosa" });
+    const { totalMinor } = repo.confirmOrder({ orderId });
+    const paid = repo.completeOrder({
+      orderId, finalStatus: "DELIVERED", payments: [{ methodCode: "CASH", amountMinor: totalMinor }],
+    });
+    repo.refundPayment({ orderId, paymentId: paid.payments[0]!.id, reason: "Devolución completa", authorizerPin: "2468" });
+    repo.closeCashSession({ countedAmountMinor: 0 });
+
+    const report = repo.getCashSessionReport({ cashSessionId, paymentMethodCode: "CASH" });
+    assert.equal(report.totals.refundsMinor, totalMinor);
+    assert.equal(report.totals.salesMinor, 0);
+    assert.equal(report.totals.orderCount, 0);
+    assert.equal(report.totals.averageTicketMinor, 0);
+    assert.deepEqual(report.byProduct, []);
+    assert.equal(repo.getCashSessionReport({ cashSessionId, orderType: "DELIVERY" }).totals.refundsMinor, 0);
+    assert.equal(repo.getCashSessionReport({ cashSessionId, paymentMethodCode: "DEBIT" }).totals.refundsMinor, 0);
+  } finally { repo.close(); }
+});
+
 test("one order paid across two shifts appears once in each report with only that shift's money", () => {
   const repo = configuredTestRepository(":memory:", { seedStarterCatalog: true });
   try {

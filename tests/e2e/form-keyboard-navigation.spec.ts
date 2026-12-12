@@ -162,7 +162,7 @@ test("combobox abierto: Enter selecciona la opción y no salta el campo", async 
     .click();
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByRole("combobox", { name: /Buscar cliente/ });
   await search.fill("Cliente combobox");
   await expect(

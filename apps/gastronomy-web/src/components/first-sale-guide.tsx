@@ -1,96 +1,111 @@
-import type { BootstrapDto, PriceChannel } from "@gastronomy/contracts";
+import type { BootstrapDto } from "@gastronomy/contracts";
+import {
+  ArrowRight, CaretDown, CaretUp, Check, Globe, Printer, QrCode,
+  SquaresFour, Storefront, UsersThree, type Icon,
+} from "@phosphor-icons/react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { canPrepareLocal, defaultLocalName, firstSalePlan, localSettingsPath } from "./first-sale-plan";
+import "./first-sale-guide.css";
 
-type GuideStep = { title: string; detail: string; href: string };
-
-const channels: Array<{ code: PriceChannel; enabled: (data: BootstrapDto) => boolean }> = [
-  { code: "SALON", enabled: data => data.settings.modules.diningRoom },
-  { code: "TAKEAWAY", enabled: data => data.settings.modules.takeaway },
-  { code: "DELIVERY", enabled: data => data.settings.modules.delivery },
-];
-
-function orderPath(type: string) {
-  return type === "DINE_IN" ? "/salon" : "/pedidos";
+// Only presentation choices live here. Real progress always comes from the POS.
+function usePreference(key: string) {
+  const [enabled, setEnabled] = useState(() => {
+    try { return localStorage.getItem(key) === "1"; } catch { return false; }
+  });
+  return [enabled, (value: boolean) => {
+    setEnabled(value);
+    try {
+      if (value) localStorage.setItem(key, "1");
+      else localStorage.removeItem(key);
+    } catch { /* Preferences are optional even if renderer storage is unavailable. */ }
+  }] as const;
 }
 
-function nextStep(data: BootstrapDto): GuideStep {
-  const pending = data.orders.find(order =>
-    order.lifecycleStatus === "CONFIRMED" &&
-    order.operationalStatus !== "CANCELLED" &&
-    order.paymentStatus !== "PAID" &&
-    order.totalMinor - order.paidMinor > 0,
-  );
-  if (pending) {
-    return {
-      title: `Cobrar el pedido #${pending.number}`,
-      detail: "Ya hay un pedido pendiente de cobro. Continuá con ese pedido; no hace falta crear otro.",
-      href: orderPath(pending.type),
-    };
-  }
+const origin = { fromFirstSaleGuide: true };
 
-  const activeChannels = channels.filter(channel => channel.enabled(data)).map(channel => channel.code);
-  if (activeChannels.length === 0) {
-    return {
-      title: "Habilitar un canal de venta",
-      detail: "Activá Salón, Retiro o Envíos para poder preparar la carta y recibir pedidos.",
-      href: "/configuracion#settings-general",
-    };
-  }
-
-  const activeCategories = new Set(data.categories.filter(category => category.active).map(category => category.id));
-  const sellableChannels = activeChannels.filter(channel => data.products.some(product =>
-    product.active && activeCategories.has(product.categoryId) &&
-    product.prices.some(price => price.priceListCode === channel && price.amountMinor > 0),
-  ));
-  if (sellableChannels.length === 0) {
-    return {
-      title: "Cargar mi carta",
-      detail: "Necesitás al menos un producto activo, en una categoría activa y con precio para un canal habilitado.",
-      href: "/catalogo",
-    };
-  }
-
-  if (!data.cashSession) {
-    return {
-      title: "Abrir caja",
-      detail: "Con la caja abierta vas a poder registrar cobros y empezar a operar.",
-      href: "/caja",
-    };
-  }
-
-  const hasCounterChannel = sellableChannels.some(channel => channel === "TAKEAWAY" || channel === "DELIVERY");
-  return {
-    title: "Tomar el primer pedido",
-    detail: hasCounterChannel
-      ? "Ya podés recibir un pedido para retiro o envío desde Pedidos."
-      : "Ya podés tomar el primer pedido en una mesa del salón.",
-    href: hasCounterChannel ? "/pedidos" : "/salon",
-  };
+function SetupLink({ to, icon: Icon, label, hint }: { to: string; icon: Icon; label: string; hint: string }) {
+  return <Link className="setup-link focus-ring" to={to} state={origin}>
+    <Icon size={18} aria-hidden="true" />
+    <span><strong>{label}</strong><small>{hint}</small></span>
+    <ArrowRight aria-hidden="true" size={14} />
+  </Link>;
 }
 
-export function FirstSaleGuide({ data, businessName }: { data: BootstrapDto; businessName?: string | null }) {
-  const step = nextStep(data);
-  const configuredName = data.settings.businessName?.trim();
-  const name = configuredName && configuredName !== "Delta Nube Gastronomía"
-    ? configuredName : businessName?.trim() || configuredName;
+function OtherSettings({ data, showLocal }: { data: BootstrapDto; showLocal: boolean }) {
+  const { permissions } = data.currentUser;
+  const can = (permission: string) => permissions.includes("*") || permissions.includes(permission);
+  const dining = data.settings.modules.diningRoom;
+  return <details className="setup-options">
+    <summary className="focus-ring">Otros ajustes del local <CaretDown size={14} aria-hidden="true" /></summary>
+    <nav className="setup-links" aria-label="Otros ajustes del local">
+      {showLocal && <SetupLink to={localSettingsPath} icon={Storefront} label="Nombre y modalidades" hint="Nombre visible y formas de venta" />}
+      <SetupLink to="/configuracion#settings-printing" icon={Printer} label="Configurar o probar impresora" hint="Comandas y cuentas de clientes" />
+      {dining && can("tables.manage") && <SetupLink to="/salon" icon={SquaresFour} label="Mesas y sectores" hint="Organizá el plano del salón" />}
+      {can("users.manage") && <SetupLink to="/usuarios" icon={UsersThree} label="Usuarios y permisos" hint="Personal, roles y PIN" />}
+      {dining && <SetupLink to="/configuracion#settings-waiter" icon={QrCode} label="Modo Mozo" hint="Vinculá los celulares del equipo" />}
+      <SetupLink to="/configuracion#settings-website" icon={Globe} label="Página web" hint="Carta digital y pedidos en línea" />
+    </nav>
+    <p className="setup-hint">Son opcionales. Podés volver a estas secciones después de la primera venta.</p>
+  </details>;
+}
+
+export function FirstSaleGuide({ data, businessName, scope }: {
+  data: BootstrapDto; businessName?: string | null; scope: string;
+}) {
+  const key = "gastronomy.setup.v1." + scope;
+  const [collapsed, setCollapsed] = usePreference(key + ".collapsed");
+  const [accepted, setAccepted] = usePreference(key + ".defaults");
+  if (!canPrepareLocal(data)) return null;
+
+  const { action, milestones, methods } = firstSalePlan(data, accepted);
+  const configured = data.settings.businessName?.trim();
+  const name = configured && (configured !== defaultLocalName || accepted) ? configured : businessName?.trim() || configured;
+  const done = milestones.filter(step => step.done).length;
+
   return (
-    <section aria-labelledby="first-sale-guide-title" className="my-3 rounded-xl border border-brand-200 bg-brand-50/40 p-4">
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1 basis-64">
-          <h2 id="first-sale-guide-title" className="break-words text-base font-bold text-slate-900">Preparar mi local</h2>
-          {name && <p className="mt-1 break-words text-sm font-medium text-slate-700">{name}</p>}
-          <p className="mt-1 text-sm text-slate-600">{step.detail}</p>
+    <section aria-labelledby="first-sale-guide-title" className="first-sale-guide" data-collapsed={collapsed}>
+      <div className="setup-head">
+        <div className="setup-identity">
+          <Storefront size={21} aria-hidden="true" />
+          <h2 id="first-sale-guide-title">Preparar mi local</h2>
+          {name && <span className="setup-name" title={name}>{name}</span>}
         </div>
-        <div className="min-w-0 max-w-full">
-          <Link to={step.href} className="inline-flex min-h-9 max-w-full items-center gap-2 rounded-lg bg-brand-700 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600">
-            <span className="break-words">{step.title}</span><span aria-hidden="true">→</span>
-          </Link>
+        <span className="setup-count" role="progressbar" aria-label="Pasos completados para la primera venta"
+          aria-valuenow={done} aria-valuemin={0} aria-valuemax={milestones.length}>
+          {done} de {milestones.length} pasos
+        </span>
+        <button type="button" className="setup-toggle focus-ring" onClick={() => setCollapsed(!collapsed)}
+          aria-expanded={!collapsed} aria-controls="setup-steps">
+          {collapsed ? <>Continuar configuración <CaretDown size={14} aria-hidden="true" /></>
+            : <>Seguir más tarde <CaretUp size={14} aria-hidden="true" /></>}
+        </button>
+      </div>
+      <div id="setup-steps" hidden={collapsed}>
+        <ol className="setup-track" aria-label="Camino a la primera venta">
+          {milestones.map((step, index) => <li key={step.id} data-done={step.done} aria-current={step.id === action.stage ? "step" : undefined}>
+            <span aria-hidden="true">{step.done ? <Check size={12} weight="bold" /> : index + 1}</span>
+            {step.label}{step.done && <span className="sr-only"> completado</span>}
+          </li>)}
+        </ol>
+        <div className="setup-next">
+          <div>
+            <strong>{action.href ? "Próximo paso" : action.title}</strong>
+            <p>{action.detail}</p>
+          </div>
+          <div className="setup-actions">
+            {action.href && <Link to={action.href} state={origin} className="setup-cta focus-ring">
+              {action.title} <ArrowRight size={16} weight="bold" aria-hidden="true" />
+            </Link>}
+            {action.acceptDefaults && <button type="button" className="setup-defaults focus-ring"
+              onClick={() => setAccepted(true)}>Usar valores actuales</button>}
+          </div>
+        </div>
+        <div className="setup-footer">
+          <OtherSettings data={data} showLocal={action.href !== localSettingsPath} />
+          {methods.length > 0 && <p className="setup-methods"><strong>Medios de pago activos:</strong> {methods.map(method => method.name).join(" · ")}</p>}
         </div>
       </div>
-      <nav aria-label="Otros ajustes del local" className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium text-brand-800">
-        <Link to="/configuracion#settings-general" className="underline-offset-2 hover:underline">Confirmar nombre y modalidades</Link>
-        <Link to="/configuracion#settings-printing" className="underline-offset-2 hover:underline">Configurar o probar impresora</Link>
-      </nav>
     </section>
   );
 }

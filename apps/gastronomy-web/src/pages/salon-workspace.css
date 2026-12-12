@@ -213,6 +213,30 @@
 .salon-quick-steps {
   font-size: 12px;
 }
+
+/* Let the names wrap, keeping the amount and both actions together. */
+.salon-service-list-table {
+  min-width: 730px;
+}
+.salon-service-list-table td:nth-child(-n+3) {
+  overflow-wrap: anywhere;
+}
+.salon-service-list-table td:first-child { min-width: 76px; }
+.salon-service-list-table td:nth-child(2) { min-width: 120px; }
+.salon-service-list-table td:nth-child(3) { min-width: 104px; }
+.salon-service-list-table td:last-child { width: 1%; }
+@media (max-width: 1120px) {
+  .dn-table.salon-service-list-table :is(th, td) { padding-inline: 7px; }
+  .salon-service-list-table td:last-child button { padding-inline: 9px; }
+}
+@media (max-width: 960px) {
+  .salon-service-list-table :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    background: #f8fafc;
+  }
+}
+
 @media (min-width: 1000px) {
   .salon-quick[data-compact] .salon-quick-next {
     grid-column: 2;

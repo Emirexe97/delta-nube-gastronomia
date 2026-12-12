@@ -7,6 +7,7 @@ import {
   ShoppingBag,
 } from "@phosphor-icons/react";
 import { formatMoney, typeLabels } from "../lib";
+import { SortHeader, useTableSort } from "../components/table-sort";
 import "./reports-overview.css";
 
 export interface ReportsOverviewProps {
@@ -24,12 +25,14 @@ const channelIcons = {
 } as const;
 
 export function ReportsOverview({ report, cashTable }: ReportsOverviewProps) {
+  const productSort = useTableSort();
   const channels = [...report.byType].sort(
     (a, b) => b.amountMinor - a.amountMinor,
   );
   const validChannelShare =
     report.salesTotalMinor > 0 && channels.every((row) => row.amountMinor >= 0);
-  const products = report.byProduct.slice(0, 5);
+  const products = report.byProduct.slice(0, 5).map((row, index) => ({ ...row, rank: index + 1 }));
+  const sortedProducts = productSort.rows(products, { name: row => row.name, quantity: row => row.quantity, amountMinor: row => row.amountMinor });
   const paymentTotal = report.byPaymentMethod.reduce(
     (sum, row) => sum + row.amountMinor,
     0,
@@ -78,7 +81,7 @@ export function ReportsOverview({ report, cashTable }: ReportsOverviewProps) {
             <div>
               <span>Importes de envío</span>
               <strong>{formatMoney(report.delivery.feesMinor)}</strong>
-              <small>{quantity(report.delivery.orderCount)} entregas</small>
+              <small>{quantity(report.delivery.orderCount)} {report.delivery.orderCount === 1 ? "entrega" : "entregas"}</small>
             </div>
           </div>
 
@@ -162,17 +165,17 @@ export function ReportsOverview({ report, cashTable }: ReportsOverviewProps) {
                 >
                   <thead>
                     <tr>
-                      <th scope="col">Producto</th>
-                      <th scope="col">Unidades</th>
-                      <th scope="col">Facturación</th>
+                      <SortHeader scope="col" sort={productSort} column="name">Producto</SortHeader>
+                      <SortHeader scope="col" sort={productSort} column="quantity">Unidades</SortHeader>
+                      <SortHeader scope="col" sort={productSort} column="amountMinor">Facturación</SortHeader>
                     </tr>
                   </thead>
                   <tbody>
-                    {products.map((row, index) => (
-                      <tr key={`${row.name}-${index}`}>
+                    {sortedProducts.map((row) => (
+                      <tr key={row.rank}>
                         <td>
                           <span className="reports-overview__rank">
-                            {String(index + 1).padStart(2, "0")}
+                            {String(row.rank).padStart(2, "0")}
                           </span>
                           {row.name}
                         </td>

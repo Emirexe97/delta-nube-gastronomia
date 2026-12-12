@@ -1,3 +1,4 @@
+import { SortHeader, useTableSort } from "./table-sort";
 import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BootstrapDto, DelayedWaiterBatch } from "@gastronomy/contracts";
@@ -109,6 +110,12 @@ export function DelayedWaiterReview({
   busy,
   onResolve,
 }: ReviewProps) {
+  const sort = useTableSort();
+  const lines = sort.rows(entry.lines, {
+    quantity: (line) => line.quantity,
+    product: (line) => line.name,
+    note: (line) => line.note,
+  });
   const warningId = useId(),
     cashHintId = useId();
   return (
@@ -152,13 +159,13 @@ export function DelayedWaiterReview({
         <table aria-label="Productos del envío">
           <thead>
             <tr>
-              <th scope="col">Cant.</th>
-              <th scope="col">Producto</th>
-              <th scope="col">Nota del mozo</th>
+              <SortHeader sort={sort} column="quantity">Cant.</SortHeader>
+              <SortHeader sort={sort} column="product">Producto</SortHeader>
+              <SortHeader sort={sort} column="note">Nota del mozo</SortHeader>
             </tr>
           </thead>
           <tbody>
-            {entry.lines.map((line, index) => (
+            {lines.map((line, index) => (
               <tr key={index}>
                 <td>
                   <span className="qty">{line.quantity}</span>

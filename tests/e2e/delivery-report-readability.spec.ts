@@ -258,7 +258,7 @@ test("Repartidores vacío y con pendiente: ayudas, card y revisión cancelable l
     page.getByText("Resumen por repartidor", { exact: true }),
   ).toBeVisible();
   const driver = page
-    .locator("tbody td")
+    .locator(".rep-drivers tbody td")
     .getByText(
       "Repartidor fixture US07C4 con apellido extraordinariamente largo",
       { exact: true },
@@ -279,7 +279,7 @@ test("Repartidores vacío y con pendiente: ayudas, card y revisión cancelable l
     .click();
   const pageReadings = await Promise.all(
     [
-      "Consultá los envíos, las ganancias y el dinero que queda por rendir o pagar.",
+      "Marcá los pedidos que querés liquidar.",
       "Seleccionar 1 pendiente",
       "Ganancia y saldo pendiente son conceptos distintos.",
       "La ganancia suma las remuneraciones de los envíos. El saldo pendiente indica quién tiene que entregar dinero: el repartidor al negocio, o el negocio al repartidor.",
@@ -319,7 +319,7 @@ test("Repartidores vacío y con pendiente: ayudas, card y revisión cancelable l
     .click();
   await expect(review).toBeVisible();
 
-  const summary = review.locator("div.grid.gap-px");
+  const summary = review.getByRole("region", { name: "Resumen de movimientos" });
   await settle();
   const values = [
     ...pageReadings,

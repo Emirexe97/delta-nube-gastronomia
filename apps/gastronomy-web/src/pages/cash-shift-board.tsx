@@ -3,15 +3,15 @@ import {
   Bank,
   CashRegister,
   CreditCard,
-  Info,
-  Lock,
   Money,
   PlusCircle,
   ShieldCheck,
 } from "@phosphor-icons/react";
+import { HelpTip } from "@gastronomy/ui";
 import { formatMoney } from "../lib";
 import type { CashMethodSummaryRow } from "./cash-method-summary";
 import { cashDrawerComposition } from "./cash-drawer-composition";
+import { SortHeader, useTableSort } from "../components/table-sort";
 import "./cash-shift-board.css";
 
 const day = new Intl.DateTimeFormat("es-AR", {
@@ -41,13 +41,10 @@ export function CashShiftHeader({
 }: {
   session: CashSessionDto;
   onAudit: () => void;
-  onMovement: () => void;
+  onMovement?: () => void;
 }) {
   return (
     <header className="cash-shift-head">
-      <div className="cash-shift-overline">
-        Control&nbsp; / &nbsp;Día comercial
-      </div>
       <div className="cash-shift-intro">
         <div className="cash-shift-title-block">
           <div className="cash-shift-titleline">
@@ -74,6 +71,7 @@ export function CashShiftHeader({
             type="button"
             className="cash-shift-button cash-shift-button-primary"
             title="Ingreso, gasto, retiro o ajuste con motivo"
+            disabled={!onMovement}
             onClick={onMovement}
           >
             <PlusCircle size={17} aria-hidden="true" />
@@ -88,12 +86,11 @@ export function CashShiftHeader({
 export function CashShiftBoard({
   session,
   methods,
-  onClose,
 }: {
   session: CashSessionDto;
   methods: readonly CashMethodSummaryRow[];
-  onClose: () => void;
 }) {
+  const sort = useTableSort();
   const initial = session.openingAmountMinor;
   const retained = session.closingFloatAmountMinor ?? initial;
   const sales =
@@ -107,7 +104,6 @@ export function CashShiftBoard({
         aria-label="Control de caja"
       >
         <div className="cash-shift-hero">
-          <div className="cash-shift-overline">Control de caja</div>
           <span className="cash-shift-mark">
             <CashRegister size={23} aria-hidden="true" />
           </span>
@@ -152,8 +148,12 @@ export function CashShiftBoard({
           aria-label="Medios de cobro"
         >
           <div className="cash-shift-panel-head">
-            <div className="cash-shift-overline">Actividad del turno</div>
-            <h3>Medios de cobro</h3>
+            <div className="flex items-center gap-1">
+              <h3>Medios de cobro</h3>
+              <HelpTip label="Cómo se calcula el neto de cada medio">
+                El neto no incluye el cambio inicial. Las transferencias y tarjetas no suman efectivo al cajón.
+              </HelpTip>
+            </div>
             <div className="cash-shift-sales-total">
               <span>Ventas cobradas</span>
               <b>{formatMoney(sales)}</b>
@@ -163,14 +163,14 @@ export function CashShiftBoard({
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Medio</th>
-                  <th scope="col">Ventas</th>
-                  <th scope="col">Mov. manuales</th>
-                  <th scope="col">Neto</th>
+                  <SortHeader sort={sort} column="name">Medio</SortHeader>
+                  <SortHeader sort={sort} column="salesMinor">Ventas</SortHeader>
+                  <SortHeader sort={sort} column="incomeMinor">Mov. manuales</SortHeader>
+                  <SortHeader sort={sort} column="netMinor">Neto</SortHeader>
                 </tr>
               </thead>
               <tbody>
-                {methods.map((method) => {
+                {sort.rows(methods, {name: row => row.name, salesMinor: row => row.salesMinor, incomeMinor: row => row.incomeMinor - row.outMinor, netMinor: row => row.netMinor}).map((method) => {
                   const netMovement = method.incomeMinor - method.outMinor;
                   const Icon =
                     method.code === "CASH"
@@ -206,32 +206,6 @@ export function CashShiftBoard({
               </tbody>
             </table>
           </div>
-          <div className="cash-shift-note">
-            <Info size={15} aria-hidden="true" />
-            <span>
-              El neto de cada medio no incluye el cambio inicial. Las
-              transferencias y tarjetas no suman efectivo al cajón.
-            </span>
-          </div>
-        </section>
-        <section
-          className="cash-shift-panel cash-shift-closing"
-          aria-label="Conciliación y cierre"
-        >
-          <div className="cash-shift-overline">Fin del turno</div>
-          <h3>Conciliación y cierre</h3>
-          <p>
-            Contá el efectivo, definí el cambio a dejar y revisá las diferencias
-            antes de confirmar el cierre.
-          </p>
-          <button
-            type="button"
-            className="cash-shift-button cash-shift-close-button"
-            onClick={onClose}
-          >
-            <Lock size={16} aria-hidden="true" />
-            Conciliar y cerrar caja
-          </button>
         </section>
       </div>
     </div>

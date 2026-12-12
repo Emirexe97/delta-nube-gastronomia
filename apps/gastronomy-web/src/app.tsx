@@ -1,6 +1,6 @@
 import "./components/operations-chrome.css";
 import { useQueryClient } from "@tanstack/react-query";
-import { GASTRONOMY_PORTAL_URL } from "@gastronomy/contracts";
+import { GASTRONOMY_PORTAL_URL, GASTRONOMY_SUBSCRIBE_URL } from "@gastronomy/contracts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   NavLink,
@@ -13,6 +13,7 @@ import {
 import {
   AddressBook,
   ArrowCounterClockwise,
+  ArrowLeft,
   ArrowsLeftRight,
   CashRegister,
   ChartPieSlice,
@@ -25,6 +26,7 @@ import {
   Receipt,
   ShieldCheck,
   SquaresFour,
+  UserCircle,
   UsersThree,
 } from "@phosphor-icons/react";
 import { Badge, cn, confirmPosAction, isPosConfirmationPending, PreservedWorkspace } from "@gastronomy/ui";
@@ -32,7 +34,7 @@ import brandSymbol from "./assets/brand/simbolo.png";
 import brandWordmark from "./assets/brand/marca.png";
 import { useBootstrap } from "./api";
 import { OrderPrintStatus } from "./components/order-print-status";
-import { formatMoney } from "./lib";
+import { formatMoney, humanError } from "./lib";
 import { DashboardPage } from "./pages/dashboard-page";
 const TablesPage = lazy(() => import("./pages/tables-page").then(m => ({ default: m.TablesPage })));
 const OrdersPage = lazy(() => import("./pages/orders-page").then(m => ({ default: m.OrdersPage })));
@@ -57,6 +59,12 @@ import { AppState } from "./components/app-state";
 import { resetDemoAndReload } from "./demo/startup";
 import { TutorialProvider } from "./components/user-tutorial";
 import { FirstSaleGuide } from "./components/first-sale-guide";
+import { BusinessSignOut } from "./components/business-session";
+import { FirstRunRestore, firstRunRestoreKey, shouldOfferFirstRunRestore } from "./components/first-run-restore";
+import { AutomaticBackupNotice } from "./components/automatic-backup-notice";
+
+import { MyAccountPage, SubscriptionNotice } from "./components/mi-cuenta";
+import { canAccessNavigation, canAccessRoute } from "./route-permissions";
 
 const navigation = [
   { to: "/resumen", label: "Resumen", icon: ChartPieSlice, group: "General" },
@@ -101,6 +109,7 @@ const navigation = [
     permission: "reports.view",
   },
   { to: "/auditoria", label: "Auditoría", icon: ShieldCheck, group: "Control" },
+  { to: "/mi-cuenta", label: "Mi cuenta", icon: UserCircle, group: "Sistema" },
   {
     to: "/configuracion",
     label: "Configuración",
@@ -120,6 +129,11 @@ export function App() {
   }), [waiterQueryClient]);
   useEnterNavigation();
   const bootstrap = useBootstrap();
+  useEffect(() => {
+    // A PIN change or deactivation can invalidate a verified operator.
+    // Ask the main process for the actual state, never infer it from an error string.
+    if (bootstrap.isError) window.dispatchEvent(new Event("gastronomy:check-operator"));
+  }, [bootstrap.isError]);
   const license = useLicenseStatus();
   const appUpdate = useAppUpdateStatus();
   const location = useLocation();
@@ -130,6 +144,7 @@ export function App() {
     () => localStorage.getItem("gastronomy.sidebar.collapsed") === "true",
   );
   const [navigationNotice, setNavigationNotice] = useState<string | null>(null);
+  const [firstRunChoiceSavedFor, setFirstRunChoiceSavedFor] = useState<string | null>(null);
   const [visitedSalon, setVisitedSalon] = useState(() =>
     location.pathname.startsWith("/salon"),
   );
@@ -250,6 +265,11 @@ export function App() {
                   ? "/catalogo?buscar=1"
                   : null;
       if (!destination) return;
+      if (!canAccessRoute(destination, bootstrap.data?.currentUser.permissions ?? [])) {
+        event.preventDefault();
+        showBlockedNotice("Tu usuario no tiene permiso para abrir esta sección.");
+        return;
+      }
       cancelBackReplay();
       event.preventDefault();
       if (event.repeat) return;
@@ -434,6 +454,18 @@ export function App() {
         }
       }).finally(() => { navigationConfirmationPending = false; });
     };
+    const requestOperatorChange = async () => {
+      if (hasCriticalOperation() || waiterQueryClient.isMutating()) {
+        showBlockedNotice("Esperá a que termine la operación antes de cambiar de operador.");
+        return;
+      }
+      if (hasPendingFormChanges(true) && !await confirmPosAction({
+        title: "Hay cambios sin guardar", description: "Si cambiás de operador o bloqueás el puesto, se descartarán los cambios sin guardar.",
+        confirmLabel: "Continuar", cancelLabel: "Seguir editando", destructive: true, context: "Cambio de operador",
+      })) return;
+      window.dispatchEvent(new Event("gastronomy:change-operator"));
+    };
+    window.addEventListener("gastronomy:request-operator", requestOperatorChange);
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!hasPendingFormChanges(true) && !hasCriticalOperation()) return;
       event.preventDefault();
@@ -455,15 +487,19 @@ export function App() {
       window.removeEventListener("popstate", handleHistoryPop, true);
       cancelBackReplay();
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("gastronomy:request-operator", requestOperatorChange);
       if (armTimer != null) window.clearTimeout(armTimer);
     };
-  }, [navigate]);
+  }, [navigate, bootstrap.data?.currentUser.permissions, waiterQueryClient]);
 
+  const signedIn = license.data?.businessSession === "SIGNED_IN";
   const visibleNavigation = useMemo(() => {
     const modules = bootstrap.data?.settings.modules;
     const permissions = bootstrap.data?.currentUser.permissions ?? [];
     return navigation.filter(
       (item) =>
+        (item.to !== "/mi-cuenta" || signedIn) &&
+        canAccessNavigation(item.to, permissions) &&
         (!("module" in item) || modules?.[item.module] !== false) &&
         (!("permission" in item) ||
           permissions.includes(item.permission) ||
@@ -472,6 +508,7 @@ export function App() {
   }, [
     bootstrap.data?.currentUser.permissions,
     bootstrap.data?.settings.modules,
+    signedIn,
   ]);
   const assistantMenuKey = useMemo(() => {
     const user = bootstrap.data?.currentUser;
@@ -497,20 +534,48 @@ export function App() {
     return <AppState kind="loading" eyebrow="Inicio seguro" title="Preparando el punto de venta" message="Cargando los datos del turno…" />;
   }
   if (bootstrap.isError || !bootstrap.data) {
-    return <AppState kind="error" eyebrow="Inicio seguro" title="No se pudo iniciar" message="No pudimos cargar la información del negocio. Revisá la conexión e intentá nuevamente." detail={bootstrap.error instanceof Error ? bootstrap.error.message : undefined} onRetry={() => bootstrap.refetch()} />;
+    return <AppState kind="error" eyebrow="Inicio seguro" title="No se pudo iniciar"
+      message="No pudimos cargar la información del negocio."
+      detail={humanError(bootstrap.error, "Volvé a intentar. Si el problema continúa, contactá a soporte.")}
+      onRetry={() => bootstrap.refetch()} />;
   }
+
+  const operatorPermissions = bootstrap.data.currentUser.permissions;
+  const canManage = operatorPermissions.includes("settings.manage") || operatorPermissions.includes("*");
+  const startRoute = visibleNavigation[0]?.to;
+  if (!startRoute) return <AppState kind="error" title="Sin secciones habilitadas"
+    message="Pedile al administrador que revise tus permisos." onRetry={() => { window.dispatchEvent(new Event("gastronomy:change-operator")); }} />;
+  if (!canAccessRoute(location.pathname, operatorPermissions))
+    return <Navigate to={startRoute} replace />;
 
   // The persistent flag spans closed shifts; targeted payment cache updates may
   // already contain the first paid order before the next bootstrap.
-  const preparingLocal = license.data?.state === "ACTIVE" &&
+  const preparingLocal = canManage && license.data?.state === "ACTIVE" &&
     bootstrap.data.hasRecordedSale === false && !bootstrap.data.orders.some((order) => order.payments.length > 0);
+  const shouldOfferFirstRun = canManage && firstRunChoiceSavedFor !== license.data?.installationId && shouldOfferFirstRunRestore(
+    bootstrap.data, license.data, isDemoMode,
+  );
+  const summaryScope = JSON.stringify([
+    license.data?.enrollment?.requestId || license.data?.installationId || bootstrap.data.settings.businessName,
+    bootstrap.data.currentUser.id,
+  ]);
+
+  if (shouldOfferFirstRun && license.data?.installationId) {
+    return <FirstRunRestore
+      installationId={license.data.installationId}
+      onChooseNewBusiness={() => {
+        try { localStorage.setItem(firstRunRestoreKey(license.data!.installationId), "1"); } catch { /* optional guard */ }
+        setFirstRunChoiceSavedFor(license.data!.installationId);
+      }}
+    />;
+  }
 
   return (
     <TutorialProvider
       data={bootstrap.data}
       accountKey={license.data?.account?.email?.trim().toLowerCase() ?? "local"}
       ready={!license.isLoading}
-      autoOffer={license.data?.canOperate === true}
+      autoOffer={!bootstrap.data.operatorIdentified && license.data?.canOperate === true}
     >
     <div
       data-dispatch-chrome={location.pathname === "/pedidos" ? (collapsed ? "compact" : "expanded") : undefined}
@@ -524,7 +589,7 @@ export function App() {
       data-users-chrome={location.pathname === "/usuarios" ? (collapsed ? "compact" : "expanded") : undefined}
       data-drivers-chrome={location.pathname === "/repartidores" ? (collapsed ? "compact" : "expanded") : undefined}
       data-catalog-chrome={location.pathname === "/catalogo" ? (collapsed ? "compact" : "expanded") : undefined}
-      data-settings-chrome={location.pathname === "/configuracion" ? (collapsed ? "compact" : "expanded") : undefined}
+      data-settings-chrome={["/configuracion", "/mi-cuenta"].includes(location.pathname) ? (collapsed ? "compact" : "expanded") : undefined}
       data-salon-chrome={location.pathname.startsWith("/salon") ? (collapsed ? "compact" : "expanded") : undefined}
       className={cn(
         "dn-app h-full min-h-0 text-slate-950 max-sm:[--app-navigation-width:56px]",
@@ -613,6 +678,7 @@ export function App() {
             </div>
           ))}
         </nav>
+        {canManage && <BusinessSignOut compact={collapsed} />}
         <button
           type="button"
           aria-label={collapsed ? "Expandir barra lateral" : "Contraer barra lateral"}
@@ -632,7 +698,7 @@ export function App() {
 
       <main className="dn-app-main min-w-0">
         <header className="dn-app-header flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-5 py-2 max-sm:px-3">
-          <div className="min-w-0 max-w-full shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1">
             <h1
               ref={routeHeadingRef}
               tabIndex={-1}
@@ -640,6 +706,11 @@ export function App() {
             >
               {current?.label ?? "Gastronomía"}
             </h1>
+            {preparingLocal && location.state?.fromFirstSaleGuide && location.pathname !== "/resumen" && (
+              <NavLink to="/resumen" className="focus-ring inline-flex items-center gap-1 rounded-md border border-current/30 px-2 py-1 text-xs font-semibold hover:underline">
+                <ArrowLeft size={14} aria-hidden="true" /> Volver a la guía
+              </NavLink>
+            )}
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-3 max-sm:gap-1.5">
             {isDemoMode ? (
@@ -665,33 +736,41 @@ export function App() {
             <PosAssistantMenu
               key={assistantMenuKey}
               data={bootstrap.data}
+              summaryScope={summaryScope}
             />
             {bootstrap.data.cashSession ? (
               <div className="dn-header-cash rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5">
                 <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">
                   Caja #{bootstrap.data.cashSession.number} abierta
                 </p>
-                <p className="text-xs font-bold text-emerald-800">
+                {operatorPermissions.some(p => ["cash.open", "cash.close", "*"].includes(p)) && <p className="text-xs font-bold text-emerald-800">
                   {formatMoney(bootstrap.data.cashSession.expectedAmountMinor)}
-                </p>
+                </p>}
               </div>
             ) : (
               <Badge tone="amber">Caja cerrada</Badge>
             )}
-            <div className="dn-header-user border-l border-slate-200 pl-3 text-right max-sm:hidden">
-              <p className="text-xs font-bold">
+            <button type="button" aria-label="Cambiar operador" title="Cambiar operador o bloquear puesto"
+              disabled={!window.gastronomy?.getOperatorSession}
+              onClick={() => window.dispatchEvent(new Event("gastronomy:request-operator"))}
+              className="dn-header-user rounded-lg border-l border-slate-200 px-3 py-1 text-right enabled:hover:bg-white/10">
+              <span className="block text-xs font-bold">
                 {bootstrap.data.currentUser.fullName}
-              </p>
-              <p className="text-xs text-slate-600">
-                {bootstrap.data.currentUser.roleName}
-              </p>
-            </div>
+              </span>
+              <span className="block text-xs text-slate-600">
+                {bootstrap.data.currentUser.roleName}{window.gastronomy?.getOperatorSession ? " · Cambiar" : ""}
+              </span>
+            </button>
           </div>
         </header>
         <div className="flex min-h-0 flex-col">
         <OrderPrintStatus />
+        {signedIn && (bootstrap.data.currentUser.permissions.includes("settings.manage") ||
+          bootstrap.data.currentUser.permissions.includes("*")) && <AutomaticBackupNotice />}
           {waiterNotice && <div role="alert" className="flex justify-between gap-2 bg-amber-100 px-4 py-2 text-sm"><span>{waiterNotice}</span><button onClick={() => setWaiterNotice("")}>Ocultar</button></div>}
-        {licenseNotice ? (
+        {canManage && signedIn && license.data ? (
+          <SubscriptionNotice status={license.data} cashOpen={Boolean(bootstrap.data.cashSession)} onAccountPage={location.pathname === "/mi-cuenta"} />
+        ) : canManage && licenseNotice ? (
           <div
             className={`flex shrink-0 items-center justify-between gap-3 border-b px-5 py-2.5 text-xs ${licenseNotice.canOperate ? "border-amber-200 bg-amber-50 text-amber-950" : "border-rose-200 bg-rose-50 text-rose-950"}`}
             role="status"
@@ -701,25 +780,34 @@ export function App() {
                 {licenseNotice.state === "GRACE"
                   ? "Período de gracia."
                   : licenseNotice.state === "EXPIRED"
-                    ? "Licencia vencida."
+                    ? licenseNotice.trial ? "Terminó tu prueba gratuita." : "Tu suscripción venció."
                     : "Revisá la licencia."}
               </strong>{" "}
               {licenseNotice.verificationOverdue && licenseNotice.canOperate
                 ? "La verificación está demorada. El período abonado se conserva; verificá cuando vuelva la conexión."
-                : licenseNotice.message}
+                : licenseNotice.state === "EXPIRED" && bootstrap.data.cashSession
+                  ? "Podés terminar y cobrar los pedidos anteriores al vencimiento y cerrar la caja."
+                  : licenseNotice.message}
               {!licenseNotice.canOperate
                 ? " Podés consultar informes, exportar datos, hacer copias, restaurar y renovar. Las nuevas operaciones están deshabilitadas."
                 : ""}
             </p>
-            <NavLink
+            {licenseNotice.state === "EXPIRED" ? (
+              <a href={GASTRONOMY_SUBSCRIBE_URL} target="_blank" rel="noopener noreferrer" className="shrink-0 rounded-lg bg-slate-900 px-3 py-2 font-bold text-white hover:bg-slate-700">Contratar suscripción</a>
+            ) : <NavLink
               to="/configuracion#settings-license"
               className="shrink-0 rounded-lg border border-current/20 bg-white/70 px-3 py-1.5 font-bold hover:bg-white"
             >
               Ver licencia
-            </NavLink>
+            </NavLink>}
           </div>
         ) : null}
-        {appUpdate.data?.state === "READY" ? (
+        {canManage && appUpdate.data?.previousUpdateIncomplete && location.pathname === "/resumen" ? (
+          <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs text-amber-950">
+            <p>La actualización no se completó. Podés seguir usando esta versión.</p>
+            <NavLink to="/configuracion#settings-updates" className="shrink-0 font-bold underline">Revisar actualización</NavLink>
+          </div>
+        ) : canManage && appUpdate.data?.state === "READY" ? (
           <div
             className="flex shrink-0 items-center justify-between gap-3 border-b border-sky-200 bg-sky-50 px-5 py-2.5 text-xs text-sky-950"
             role="status"
@@ -746,12 +834,12 @@ export function App() {
           <RouteErrorBoundary key={location.pathname}>
           <Suspense fallback={<AppState kind="loading" placement="inline" headingLevel="h2" eyebrow="Sección" title="Cargando sección" message="Estamos preparando esta sección…" />}>
           <Routes>
-            <Route path="/" element={<Navigate to="/resumen" replace />} />
+            <Route path="/" element={<Navigate to={startRoute} replace />} />
             <Route
               path="/resumen"
               element={<>
-                {preparingLocal && <FirstSaleGuide data={bootstrap.data} businessName={license.data?.businessName} />}
-                <DashboardPage data={bootstrap.data} />
+                {preparingLocal && <FirstSaleGuide key={summaryScope} scope={summaryScope} data={bootstrap.data} businessName={license.data?.businessName} />}
+                <DashboardPage key={summaryScope} data={bootstrap.data} summaryScope={summaryScope} />
               </>}
             />
             <Route path="/salon" element={null} />
@@ -804,9 +892,12 @@ export function App() {
                 : <Navigate to="/resumen" replace />}
             />
             <Route path="/auditoria" element={<AuditPage />} />
+            <Route path="/mi-cuenta" element={signedIn ? <MyAccountPage /> : <Navigate to="/resumen" replace />} />
             <Route
               path="/configuracion"
-              element={<SettingsPage data={bootstrap.data} preparingLocal={preparingLocal} suggestedBusinessName={license.data?.businessName} />}
+              element={signedIn && location.hash === "#settings-license"
+                ? <Navigate to="/mi-cuenta" replace />
+                : <SettingsPage data={bootstrap.data} preUpdateBackupAt={appUpdate.data?.preUpdateBackupAt} hasBusinessAccount={signedIn} preparingLocal={preparingLocal} suggestedBusinessName={license.data?.businessName} />}
             />
             <Route path="*" element={<Navigate to="/resumen" replace />} />
           </Routes>

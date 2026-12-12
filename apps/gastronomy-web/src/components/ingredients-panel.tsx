@@ -5,7 +5,7 @@ import type {
   SaveIngredientInput,
 } from "@gastronomy/contracts";
 import { calculateIngredientRecipeCost } from "@gastronomy/domain";
-import { Button, Card, Field, Input, Select } from "@gastronomy/ui";
+import { Button, Card, Field, HelpTip, Input, Select } from "@gastronomy/ui";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import { OperationReview } from "./operation-review";
 import { MagnifyingGlass, PencilSimple } from "@phosphor-icons/react";
@@ -21,18 +21,22 @@ import {
   ingredientQuantityInput,
   parseIngredientQuantity,
 } from "../ingredient-quantities";
+import { SortHeader, useTableSort } from "./table-sort";
 
-function equivalentCost(ingredient: IngredientDto) {
+function equivalentCostMinor(ingredient: IngredientDto) {
   try {
-    return formatMoney(
-      calculateIngredientRecipeCost(
-        [{ ingredientId: ingredient.id, quantityMicros: 1_000_000 }],
-        [ingredient],
-      ),
+    return calculateIngredientRecipeCost(
+      [{ ingredientId: ingredient.id, quantityMicros: 1_000_000 }],
+      [ingredient],
     );
   } catch {
-    return "Fuera de rango";
+    return null;
   }
+}
+
+function equivalentCost(ingredient: IngredientDto) {
+  const cost = equivalentCostMinor(ingredient);
+  return cost === null ? "Fuera de rango" : formatMoney(cost);
 }
 
 export function IngredientsPanel({
@@ -127,15 +131,26 @@ export function IngredientsPanel({
   const filtered = ingredients.filter((item) =>
     `${item.name} ${item.presentation}`.toLocaleLowerCase().includes(term),
   );
+  const sort = useTableSort();
+  const sorted = sort.rows(filtered, {
+    name: (row) => row.name,
+    presentation: (row) => row.presentation,
+    content: (row) => row.presentationQuantityMicros,
+    cost: (row) => row.presentationCostMinor,
+    equivalent: equivalentCostMinor,
+  });
   const unitLabel =
     baseUnit === "KG" ? "kg" : baseUnit === "L" ? "l" : "unidades";
   return (
     <>
       <Card className="overflow-hidden">
         <div className="space-y-3 border-b border-slate-100 p-3">
-          <p className="text-xs text-slate-600">
-            Cargá la presentación que comprás, su contenido y su costo. Las
-            recetas toman el costo proporcional a la cantidad utilizada.
+          <p className="flex items-center gap-1.5 text-xs text-slate-600">
+            Presentaciones de compra
+            <HelpTip label="Cómo se calcula el costo">
+              Cargá la presentación que comprás, su contenido y su costo. Las
+              recetas toman el costo proporcional a la cantidad utilizada.
+            </HelpTip>
           </p>
           <div className="relative max-w-md">
             <MagnifyingGlass
@@ -170,16 +185,16 @@ export function IngredientsPanel({
             <table className="dn-table min-w-[750px]">
               <thead>
                 <tr>
-                  <th>Ingrediente</th>
-                  <th>Presentación</th>
-                  <th>Contenido</th>
-                  <th className="text-right">Costo de presentación</th>
-                  <th className="text-right">Costo equivalente</th>
+                  <SortHeader sort={sort} column="name">Ingrediente</SortHeader>
+                  <SortHeader sort={sort} column="presentation">Presentación</SortHeader>
+                  <SortHeader sort={sort} column="content">Contenido</SortHeader>
+                  <SortHeader sort={sort} column="cost" className="text-right">Costo de presentación</SortHeader>
+                  <SortHeader sort={sort} column="equivalent" className="text-right">Costo equivalente</SortHeader>
                   <th className="text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((ingredient) => (
+                {sorted.map((ingredient) => (
                   <tr key={ingredient.id}>
                     <td className="font-bold text-slate-900">
                       {ingredient.name}

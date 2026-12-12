@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { LicenseStatusDto } from "@gastronomy/contracts";
 import { Button, Card, Field, Input } from "@gastronomy/ui";
 import { humanError } from "../lib";
+import { isDemoMode } from "../demo/install-demo";
 import { normalizeSiteSlug, siteChoice } from "./web-site-input";
 import { licenseQueryKey, useLicenseStatus } from "../hooks/use-license-status";
 export { licenseQueryKey, useLicenseStatus } from "../hooks/use-license-status";
@@ -51,23 +52,6 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
   const siteSlug = chosenSlug ?? normalizeSiteSlug(businessName);
   const [whatsappNumber, setWhatsappNumber] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [reenter, setReenter] = useState(false);
-  const signIn = useMutation({
-    mutationFn: () => {
-      const credentials = { email: email.trim(), password };
-      setPassword("");
-      return window.gastronomy.signInLicenseAccount(credentials);
-    },
-    onSuccess: (status) => {
-      queryClient.setQueryData(licenseQueryKey, status);
-      setReenter(false);
-      setError(null);
-    },
-    onError: (value) => setError(humanError(value)),
-    gcTime: 0,
-  });
   const refresh = useMutation({
     mutationFn: () => window.gastronomy.refreshLicense(),
     onSuccess: (status) => {
@@ -91,9 +75,9 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
   });
   const status = statusQuery.data;
   const linked = status?.state === "ACTIVE" && Boolean(status.account?.email);
-  const busy = request.isPending || refresh.isPending || signIn.isPending;
+  const busy = request.isPending || refresh.isPending;
   const canRequest =
-    status &&
+    status?.businessSession === "LEGACY" && status.state !== "DEVELOPMENT" &&
     status.enrollment?.status !== "PENDING" &&
     (["NOT_CONFIGURED", "UNACTIVATED", "INVALID", "EXPIRED"].includes(
       status.state,
@@ -104,11 +88,10 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
     <Card id="settings-license" className="scroll-mt-20 overflow-hidden p-0">
       <div className="border-b border-slate-100 bg-gradient-to-r from-brand-50/70 to-white px-4 py-4">
         <h3 className="text-sm font-bold">Licencia</h3>
-        <p className="mt-1 text-xs text-slate-600">
-          Estado y vigencia del permiso de este equipo.
-        </p>
       </div>
-      <div className="grid gap-4 p-4">
+      {isDemoMode ? (
+        <p className="p-4 text-sm text-slate-600">La demostración no requiere licencia.</p>
+      ) : <div className="grid gap-4 p-4">
         {statusQuery.isPending && !status ? (
           <p role="status" className="text-xs text-slate-600">
             Consultando estado de licencia…
@@ -137,40 +120,17 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
             ) : null}
             {status.trial ? (
               <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900">
-                Prueba gratuita · {remainingDays(status.trial.endsAt) ?? 0} días restantes. Al finalizar no hay período de gracia.
+                {status.state === "EXPIRED" ? "Terminó tu prueba gratuita." : `Prueba gratuita · ${remainingDays(status.trial.endsAt) ?? 0} días restantes. Al finalizar no hay período de gracia.`}
               </p>
             ) : null}
-            {status.account?.email ? <Info label="Cuenta de licencia" value={status.account.email} extra="Este equipo conserva su permiso local. No necesita iniciar sesión en cada venta." /> : null}
+            {status.account?.email ? <Info label="Cuenta del negocio" value={status.account.email} extra="La sesión permanece abierta en esta PC hasta que elijas Cerrar sesión." /> : null}
             {linked && (
               <div className="flex flex-wrap items-center gap-4">
                 <Link to="/resumen" className="rounded-lg bg-brand-700 px-4 py-2 font-bold text-white">
                   {preparingLocal ? "Preparar mi local" : "Ir al resumen"}
                 </Link>
-                <button type="button" className="text-sm underline" aria-expanded={reenter}
-                  onClick={() => { setReenter(!reenter); setPassword(""); setError(null); }}>
-                  {reenter ? "Cancelar reingreso" : "Volver a ingresar con mi cuenta"}
-                </button>
               </div>
             )}
-            {status.state !== "DEVELOPMENT" && (!linked || reenter) ? (
-              <form className="grid gap-3 rounded-xl border border-brand-100 bg-brand-50/30 p-3" onSubmit={(event) => {
-                event.preventDefault();
-                if (busy) return;
-                setError(null);
-                signIn.mutate();
-              }}>
-                <div>
-                  <h4 className="text-sm font-bold">Ingresar con mi cuenta</h4>
-                  <p className="mt-1 text-xs leading-5 text-slate-600">Usá la cuenta de tu negocio. Si te registraste para probar el sistema, el primer ingreso inicia la prueba gratuita de 30 días y la vincula a esta PC; no se solicita tarjeta. No es el PIN del cajero ni del mozo. Internet se necesita para activar o actualizar el permiso, no para cada pedido local.</p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Correo de la cuenta"><Input type="email" autoComplete="username" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
-                  <Field label="Contraseña de la cuenta"><Input type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} /></Field>
-                </div>
-                <div><Button type="submit" disabled={busy || !email.trim() || !password}>{signIn.isPending ? "Vinculando equipo…" : "Ingresar y activar este equipo"}</Button></div>
-                <p className="text-xs text-slate-500">¿No tenés cuenta u olvidaste la contraseña? Contactá al administrador de Delta Nube. Las licencias anteriores siguen siendo válidas.</p>
-              </form>
-            ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Info
                 label={status.trial ? "Vigencia de la prueba hasta" : "Vigencia abonada hasta"}
@@ -193,11 +153,6 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
                   }
                 />
               ) : null}
-              <Info
-                label="Identificador de instalación"
-                value={status.installationId || "No disponible"}
-                mono
-              />
               {status.lastVerifiedAt ? (
                 <Info
                   label="Última verificación"
@@ -213,12 +168,14 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
                 prioridad.
               </p>
             ) : null}
-            {status.enrollment?.keyFingerprint ? (
-              <Info
-                label="Huella de clave del equipo"
-                value={status.enrollment.keyFingerprint}
-                mono
-              />
+            {status.installationId || status.enrollment?.keyFingerprint ? (
+              <details className="text-xs text-slate-700">
+                <summary className="cursor-pointer font-semibold">Datos para soporte</summary>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {status.installationId && <Info label="Identificador de instalación" value={status.installationId} mono />}
+                  {status.enrollment?.keyFingerprint && <Info label="Huella de clave del equipo" value={status.enrollment.keyFingerprint} mono />}
+                </div>
+              </details>
             ) : null}
             {canRequest ? (
               <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3">
@@ -242,15 +199,10 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
                     />
                     Crear mi página de pedidos al habilitar el negocio
                   </label>
-                  <p className="mt-1 text-xs leading-5 text-slate-600">
-                    Te proponemos un subdominio a partir del nombre del negocio.
-                    Podés cambiarlo o desmarcar esta opción para configurar la
-                    web más adelante.
-                  </p>
                   {includeSite && (
                     <>
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <Field label="Subdominio">
+                        <Field label="Subdominio" hint="Es la primera parte de la dirección de tu carta. Podés cambiar la sugerencia o crear la página más adelante.">
                           <div className="flex min-w-0 items-center rounded-lg border border-slate-200 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100">
                             <Input
                               aria-label="Subdominio"
@@ -348,7 +300,7 @@ export function LicensePanel({ preparingLocal = false }: { preparingLocal?: bool
                 : "Reintentar"}
           </Button>
         </div>
-      </div>
+      </div>}
     </Card>
   );
 }
@@ -368,7 +320,7 @@ function Info({
     <div className="min-w-0 rounded-xl border border-slate-100 bg-white p-3">
       <p className="text-xs font-bold text-slate-600">{label}</p>
       <p
-        className={`mt-1 break-all text-sm font-semibold text-slate-900 ${mono ? "font-mono text-xs" : ""}`}
+        className={`mt-1 break-all text-sm font-semibold text-slate-900 ${mono ? "select-all font-mono text-xs" : ""}`}
       >
         {value}
       </p>

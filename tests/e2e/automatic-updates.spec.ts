@@ -28,7 +28,7 @@ test.beforeEach(async () => {
     cwd: process.cwd(),
     env: {
       ...env,
-      GASTRONOMY_E2E_BACKGROUND: process.env.GASTRONOMY_E2E_BACKGROUND,
+      GASTRONOMY_E2E_BACKGROUND: process.env.GASTRONOMY_E2E_BACKGROUND ?? "1",
       GASTRONOMY_WEB_PROVISION_URL: "",
       GASTRONOMY_WAITER_PROVISION_URL: "",
     },
@@ -132,7 +132,11 @@ test("update UI shows progress and READY, delegates install on click, and preser
     ipcMain.handle("gastronomy:checkAppUpdate", () => fixture.getStatus());
     ipcMain.handle("gastronomy:installAppUpdate", () => {
       fixture.installCalls++;
-      if (fixture.installCalls === 1) return fixture.getStatus();
+      if (fixture.installCalls === 1)
+        throw new Error(
+          "No se pudo guardar la copia previa. Liberá espacio en el disco y volvé a intentar. Podés seguir usando el programa.",
+        );
+      if (fixture.installCalls === 2) return fixture.getStatus();
       throw new Error("Cerrá la caja antes de instalar la actualización.");
     });
   });
@@ -159,7 +163,7 @@ test("update UI shows progress and READY, delegates install on click, and preser
   });
   await expect(installButton).toBeEnabled();
   await expect(installButton).toHaveAccessibleDescription(
-    /La aplicación te pedirá confirmación antes de instalar y reiniciar/,
+    /Con la caja cerrada, al confirmar se guarda una copia local/,
   );
   expect(
     await app.evaluate(
@@ -174,6 +178,16 @@ test("update UI shows progress and READY, delegates install on click, and preser
     .toBe(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(installButton).toBeEnabled();
+  await expect(page.getByRole("alert")).toContainText(
+    "No se pudo guardar la copia previa. Liberá espacio en el disco y volvé a intentar. Podés seguir usando el programa.",
+  );
+  await page.locator("#settings-updates").screenshot({ path: testInfo.outputPath("updates-no-space.png") });
+  await installButton.click();
+  await expect
+    .poll(() =>
+      app.evaluate(() => (globalThis as any).__updateUiFixture.installCalls),
+    )
+    .toBe(2);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await installButton.click();
   await expect(page.getByRole("alert")).toContainText("Cerrá la caja");
@@ -181,7 +195,7 @@ test("update UI shows progress and READY, delegates install on click, and preser
     await app.evaluate(
       () => (globalThis as any).__updateUiFixture.installCalls,
     ),
-  ).toBe(2);
+  ).toBe(3);
   await expect(installButton).toBeEnabled();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page

@@ -1,3 +1,6 @@
+import type { CustomerProfileInput, CashHistoryInput, AuditLogInput } from "@gastronomy/contracts";
+import type { DiningPerformanceDto, DiningPerformanceInput, SetDiningGuestsInput, OwnerPaceInput, OwnerPaceDto, OwnerExceptionsInput, OwnerExceptionsDto } from "@gastronomy/contracts";
+import { assertOwnerPeriod } from "@gastronomy/contracts";
 import type {
   ShiftAuditDto, ShiftAuditInput, ShiftOrderAuditDto, ShiftOrderAuditInput, DeliveryShipmentsInput, DeliveryShipmentsDto,
   FinanceBooksInput, FinanceBooksDto, FinanceEntryInput, FinanceBookEvent,
@@ -194,6 +197,7 @@ export interface GastronomyRepository {
     input: CorrectPurchaseItemProductInput,
   ): PurchaseDto;
   bootstrap(options?: { deliveryScope?: "OPERATIONAL" }): BootstrapDto;
+  canAuthorizeAsOperator?(permission: "orders.edit" | "orders.discount" | "orders.cancel"): boolean;
   getDeliveryHistory(input: DeliveryHistoryInput): DeliveryHistoryDto;
   getProductImage(input: { productId: Id }): string | null;
   getOrder(orderId: Id): OrderDto;
@@ -206,7 +210,7 @@ export interface GastronomyRepository {
   registerCashMovement(input: CashMovementInput): CashSessionDto;
   closeCashSession(input: CloseCashSessionInput): CashSessionDto;
   listCashSessionHistory(): CashSessionHistoryItemDto[];
-  listCashSessionHistoryPage(input?: { page?: number; pageSize?: number; search?: string }): CashSessionHistoryPageDto;
+  listCashSessionHistoryPage(input?: CashHistoryInput): CashSessionHistoryPageDto;
   getShiftAudit(input: ShiftAuditInput): ShiftAuditDto;
   getShiftOrderAudit(input: ShiftOrderAuditInput): ShiftOrderAuditDto;
   getDeliveryShipments(input: DeliveryShipmentsInput): DeliveryShipmentsDto;
@@ -265,16 +269,14 @@ export interface GastronomyRepository {
     orderId: Id;
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL";
     status: string;
+    previousStatus: "FAILED" | "QUEUED";
   };
+  confirmPrintReceived(jobId: Id): void;
   markPrintJob(jobId: Id, status: "PRINTED" | "FAILED", error?: string): void;
   discardPrintJob(jobId: Id): void;
   searchCustomers(query: string): CustomerDto[];
   searchCustomersPage(input: SearchCustomersPageInput): CustomerSearchPageDto;
-  getCustomerProfile(input: {
-    customerId: Id;
-    page: number;
-    pageSize: number;
-  }): CustomerProfileDto;
+  getCustomerProfile(input: CustomerProfileInput): CustomerProfileDto;
   settleCustomerAccount(input: SettleCustomerAccountInput): CustomerProfileDto;
   adjustCustomerAccount(input: AdjustCustomerAccountInput): CustomerProfileDto;
   createCustomer(input: {
@@ -328,7 +330,7 @@ export interface GastronomyRepository {
     input: CorrectPurchaseItemQuantityInput,
   ): PurchaseDto;
   correctPurchaseItemCost(input: CorrectPurchaseItemCostInput): PurchaseDto;
-  getFinanceReport(input: { from: string; to: string }): FinanceReportDto;
+  getFinanceReport(input: { from: string; to: string; readOnly?: boolean }): FinanceReportDto;
   getFinanceBooks(input: FinanceBooksInput): FinanceBooksDto;
   postFinanceEntry(input: FinanceEntryInput): FinanceBookEvent;
   getFinanceProductCosts(): FinanceReportDto["productCosts"];
@@ -460,14 +462,11 @@ export interface GastronomyRepository {
   deleteTable(input: { tableId: Id }): { deleted: true };
   exportSalesCsv(filters?: ReportFilters): string;
   getDetailedReport(filters: ReportFilters): DetailedReportDto;
-  getAuditLog(input: {
-    dateFrom?: BusinessDate;
-    dateTo?: BusinessDate;
-    action?: string;
-    limit?: number;
-    search?: string;
-    offset?: number;
-  }): AuditEntryDto[];
+  getOwnerExceptions(input: OwnerExceptionsInput): OwnerExceptionsDto;
+  getOwnerPace(input: OwnerPaceInput): OwnerPaceDto;
+  getDiningPerformance(input: DiningPerformanceInput): DiningPerformanceDto;
+  setDiningGuests(input: SetDiningGuestsInput): OrderDto;
+  getAuditLog(input: AuditLogInput): AuditEntryDto[];
   saveSettings(settings: AppSettingsDto): AppSettingsDto;
   getDashboard(businessDate?: BusinessDate): DashboardSummaryDto;
 }
@@ -694,7 +693,7 @@ export class GastronomyApplication {
   ) {
     if (!input.reason.trim())
       throw new Error("El descuento requiere un motivo.");
-    if (!/^\d{4,8}$/.test(input.authorizerPin))
+    if (!(input.authorizerPin === "" && this.repository.canAuthorizeAsOperator?.("orders.discount")) && !/^\d{4,8}$/.test(input.authorizerPin))
       throw new Error("El PIN no es válido.");
     return this.repository.applyOrderDiscount({
       ...input,
@@ -798,7 +797,7 @@ export class GastronomyApplication {
   cancelOrder(input: CancelOrderInput) {
     if (!input.reason.trim())
       throw new Error("La cancelación requiere un motivo.");
-    if (!/^\d{4,8}$/.test(input.authorizerPin))
+    if (!(input.authorizerPin === "" && this.repository.canAuthorizeAsOperator?.("orders.cancel")) && !/^\d{4,8}$/.test(input.authorizerPin))
       throw new Error("El PIN no es válido.");
     return this.repository.cancelOrder({
       ...input,
@@ -809,7 +808,7 @@ export class GastronomyApplication {
   changeOrderTable(input: ChangeOrderTableInput) {
     if (!input.targetTableId?.trim())
       throw new Error("Seleccioná la mesa de destino.");
-    if (!/^\d{4,8}$/.test(input.authorizerPin))
+    if (!(input.authorizerPin === "" && this.repository.canAuthorizeAsOperator?.("orders.edit")) && !/^\d{4,8}$/.test(input.authorizerPin))
       throw new Error("El PIN no es válido.");
     return this.repository.changeOrderTable({
       ...input,
@@ -833,6 +832,10 @@ export class GastronomyApplication {
     return this.repository.preparePrintRetry(input.jobId);
   }
 
+  confirmPrintReceived(input: { jobId: Id }) {
+    return this.repository.confirmPrintReceived(input.jobId);
+  }
+
   searchCustomers(query: string) {
     return this.repository.searchCustomers(query.trim());
   }
@@ -849,15 +852,13 @@ export class GastronomyApplication {
       page,
       pageSize,
       status: input.status ?? "ACTIVE",
+      sort: input.sort,
     });
   }
 
-  getCustomerProfile(input: {
-    customerId: Id;
-    page: number;
-    pageSize: number;
-  }) {
+  getCustomerProfile(input: CustomerProfileInput) {
     return this.repository.getCustomerProfile({
+      sort: input.sort,
       customerId: input.customerId,
       page: Number.isFinite(input.page)
         ? Math.max(1, Math.trunc(input.page))
@@ -1187,7 +1188,7 @@ export class GastronomyApplication {
     });
   }
 
-  getFinanceReport(input: { from: string; to: string }) {
+  getFinanceReport(input: { from: string; to: string; readOnly?: boolean }) {
     return this.repository.getFinanceReport(input);
   }
 
@@ -1427,7 +1428,7 @@ export class GastronomyApplication {
     return this.repository.listCashSessionHistory();
   }
 
-  listCashSessionHistoryPage(input?: { page?: number; pageSize?: number; search?: string }) {
+  listCashSessionHistoryPage(input?: CashHistoryInput) {
     return this.repository.listCashSessionHistoryPage(input);
   }
 
@@ -1453,14 +1454,18 @@ export class GastronomyApplication {
     return this.repository.getDetailedReport(filters);
   }
 
-  getAuditLog(input: {
-    dateFrom?: BusinessDate;
-    dateTo?: BusinessDate;
-    action?: string;
-    limit?: number;
-    search?: string;
-    offset?: number;
-  }) {
+  getOwnerExceptions(input: OwnerExceptionsInput) {
+    assertOwnerPeriod(input?.dateFrom, input?.dateTo);
+    return this.repository.getOwnerExceptions(input);
+  }
+  getOwnerPace(input: OwnerPaceInput) { return this.repository.getOwnerPace(input); }
+  getDiningPerformance(input: DiningPerformanceInput) {
+    assertOwnerPeriod(input?.from, input?.to);
+    return this.repository.getDiningPerformance(input);
+  }
+  setDiningGuests(input: SetDiningGuestsInput) { return this.repository.setDiningGuests(input); }
+
+  getAuditLog(input: AuditLogInput) {
     const requestedLimit = input.limit ?? 200;
     const requestedOffset = input.offset ?? 0;
     if (!Number.isFinite(requestedLimit) || !Number.isFinite(requestedOffset))

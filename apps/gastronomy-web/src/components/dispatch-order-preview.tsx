@@ -87,6 +87,17 @@ export function DispatchOrderPreview({
         </p>
       </header>
       <div className="dispatch-detail-body">
+        <div className="dispatch-total">
+          <span>Total</span>
+          <b>{formatMoney(order.totalMinor)}</b>
+        </div>
+        <button
+          className="dispatch-open"
+          type="button"
+          onClick={() => onOpen(order.id)}
+        >
+          Abrir pedido <ArrowUpRight size={15} aria-hidden="true" />
+        </button>
         <dl>
           <div>
             <dt>Ingresó</dt>
@@ -148,17 +159,6 @@ export function DispatchOrderPreview({
             )}
           </dl>
         )}
-        <div className="dispatch-total">
-          <span>Total</span>
-          <b>{formatMoney(order.totalMinor)}</b>
-        </div>
-        <button
-          className="dispatch-open"
-          type="button"
-          onClick={() => onOpen(order.id)}
-        >
-          Abrir pedido <ArrowUpRight size={15} aria-hidden="true" />
-        </button>
       </div>
     </aside>
   );

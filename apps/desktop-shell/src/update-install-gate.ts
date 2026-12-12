@@ -3,6 +3,7 @@ export class UpdateInstallGate {
   private active = 0;
   private restoring = false;
   private installing = false;
+  private signingOut = false;
 
   get installationInProgress() {
     return this.installing;
@@ -15,6 +16,8 @@ export class UpdateInstallGate {
       );
     if (this.restoring)
       throw new Error("Hay una restauración en curso. Esperá a que termine.");
+    if (this.signingOut)
+      throw new Error("Se está cerrando la sesión del negocio.");
     this.active++;
     let released = false;
     return () => {
@@ -25,8 +28,15 @@ export class UpdateInstallGate {
     };
   }
 
+  beginBusinessSignOut(): () => void {
+    if (this.installing || this.restoring || this.signingOut || this.active > 0)
+      throw new Error("Esperá a que termine la operación actual y volvé a cerrar sesión.");
+    this.signingOut = true;
+    return () => { this.signingOut = false; };
+  }
+
   beginRestore(): void {
-    if (this.installing || this.restoring || this.active > 0)
+    if (this.installing || this.restoring || this.signingOut || this.active > 0)
       throw new Error(
         "Esperá a que termine la operación actual y volvé a restaurar la copia.",
       );
@@ -40,7 +50,7 @@ export class UpdateInstallGate {
   beginInstall(
     readState: () => { permitted: boolean; cashOpen: boolean },
   ): void {
-    if (this.installing || this.restoring || this.active > 0)
+    if (this.installing || this.restoring || this.signingOut || this.active > 0)
       throw new Error(
         "Esperá a que terminen las operaciones, impresiones o restauraciones antes de actualizar.",
       );

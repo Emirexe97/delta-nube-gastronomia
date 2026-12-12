@@ -57,7 +57,7 @@ export function PaymentModal({
   const [collectedByDriver, setCollectedByDriver] = useState(
     initialCollectedByDriver,
   );
-  const defaultCashUntouched = useRef(true);
+  const automaticAmount = useRef(true);
   const [localError, setLocalError] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(false);
   const activePaymentMethods = data.paymentMethods.filter((method) => method.active);
@@ -105,7 +105,7 @@ export function PaymentModal({
     setValues(initialPaymentMethodCode ? { [initialPaymentMethodCode]: exact } : {});
     setSelectedPaymentMethod(initialPaymentMethodCode);
     setMixedPaymentExpanded(false);
-    defaultCashUntouched.current = true;
+    automaticAmount.current = true;
     setSelectedCustomer(null);
     setCustomerQuery(
       order.customerNameSnapshot ?? order.customerPhoneSnapshot ?? "",
@@ -293,7 +293,7 @@ export function PaymentModal({
     !mutation.isPending;
 
   const loadToAccount = () => {
-    defaultCashUntouched.current = false;
+    automaticAmount.current = false;
     if (!collectorLocked) setCollectedByDriver(false);
     setValues({ ACCOUNT: moneyInputValue(remaining) });
     setSelectedPaymentMethod("ACCOUNT");
@@ -337,7 +337,7 @@ export function PaymentModal({
       description={
         completeOnPay
           ? "El cobro y el cierre se guardan como una única operación"
-          : "Podés sobrepagar y entregar el vuelto en el medio que desees"
+          : undefined
       }
     >
       <div className="pay-workspace">
@@ -378,10 +378,11 @@ export function PaymentModal({
           <h3 className="pay-methods-title">Medio de pago</h3>
           {activePaymentMethods.map((method) => (
             <button key={method.code} type="button" aria-label={`Usar ${method.name}`} aria-pressed={selectedPaymentMethod === method.code} disabled={mutation.isPending} onClick={() => {
+              if (selectedPaymentMethod === method.code) return;
               setSelectedPaymentMethod(method.code);
               setValues({ [method.code]: moneyInputValue(remaining) });
               setReferences({});
-              defaultCashUntouched.current = false;
+              automaticAmount.current = true;
               if (method.code !== "CASH" && !collectorLocked) setCollectedByDriver(false);
               setLocalError(null);
               window.requestAnimationFrame(() => { firstPaymentInputRef.current?.focus(); firstPaymentInputRef.current?.select(); });
@@ -389,27 +390,29 @@ export function PaymentModal({
               {method.name}
             </button>
           ))}
+          <button type="button" disabled={mutation.isPending} className="pay-expand rounded-full border px-3 py-1.5 text-sm font-semibold" onClick={() => {
+            // El saldo sugerido para un solo medio no es un pago que el cajero haya cargado.
+            if (automaticAmount.current) {
+              setValues({});
+              automaticAmount.current = false;
+            }
+            setMixedPaymentExpanded(true);
+            window.requestAnimationFrame(() => firstPaymentInputRef.current?.focus());
+          }}>Pago mixto</button>
         </section> : null}
         {!mixedPaymentExpanded && selectedPaymentMethod ? <section className="pay-input-card">
           {(() => { const method = activePaymentMethods.find((item) => item.code === selectedPaymentMethod); if (!method) return null; return <>
             <Field label={method.name}>
               <Input ref={firstPaymentInputRef} inputMode="decimal" value={values[method.code] ?? ""} disabled={mutation.isPending} onChange={(event) => {
                 const next = event.target.value; setLocalError(null);
-                if (method.code === "CASH") defaultCashUntouched.current = false;
-                else if (!collectorLocked && (parseMoneyInput(next) ?? 0) > 0) setCollectedByDriver(false);
-                if (method.code === "ACCOUNT" && defaultCashUntouched.current && (parseMoneyInput(next) ?? 0) > 0) defaultCashUntouched.current = false;
+                automaticAmount.current = false;
+                if (method.code !== "CASH" && !collectorLocked && (parseMoneyInput(next) ?? 0) > 0) setCollectedByDriver(false);
                 setValues((current) => ({ ...current, [method.code]: next }));
               }} placeholder="0" />
             </Field>
             {method.code === "TRANSFER" ? <Field label="Referencia / comprobante"><Input value={references.TRANSFER ?? ""} disabled={mutation.isPending} onChange={(event) => setReferences((current) => ({ ...current, TRANSFER: event.target.value }))} placeholder="Opcional" /></Field> : null}
           </>; })()}
         </section> : null}
-        {!mixedPaymentExpanded && (
-          <button type="button" disabled={mutation.isPending} className="pay-expand mt-3 text-sm font-semibold underline" onClick={() => {
-            setMixedPaymentExpanded(true);
-            window.requestAnimationFrame(() => firstPaymentInputRef.current?.focus());
-          }}>Pago mixto</button>
-        )}
         {mixedPaymentExpanded ? <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <h3 className="pay-mixed-title">Pago mixto · Medios de pago</h3>
           {data.paymentMethods
@@ -424,26 +427,10 @@ export function PaymentModal({
                     disabled={mutation.isPending}
                     onChange={(event) => {
                       setLocalError(null);
-                      if (method.code === "CASH")
-                        defaultCashUntouched.current = false;
-                      else if (
-                        !collectorLocked &&
-                        (parseMoneyInput(event.target.value) ?? 0) > 0
-                      )
-                        setCollectedByDriver(false);
                       if (
-                        method.code === "ACCOUNT" &&
-                        defaultCashUntouched.current &&
+                        method.code !== "CASH" && !collectorLocked &&
                         (parseMoneyInput(event.target.value) ?? 0) > 0
-                      ) {
-                        defaultCashUntouched.current = false;
-                        setValues((current) => ({
-                          ...current,
-                          CASH: "0",
-                          [method.code]: event.target.value,
-                        }));
-                        return;
-                      }
+                      ) setCollectedByDriver(false);
                       setValues((current) => ({
                         ...current,
                         [method.code]: event.target.value,
@@ -708,7 +695,7 @@ export function PaymentModal({
             <div className="flex items-center justify-between">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-emerald-800">
-                  Vuelto a entregar
+                  Detalle del vuelto
                 </span>
                 <p className="text-xs text-emerald-700">
                   Sobrepago recibido: {formatMoney(changeDue)}
@@ -783,34 +770,6 @@ export function PaymentModal({
           </div>
         ) : null}
 
-        <div
-          className={cn(
-            "pay-allocation mt-4 flex items-center justify-between rounded-lg p-3 text-xs font-bold",
-            allocated === remaining
-              ? "bg-emerald-50 text-emerald-700"
-              : allocated > remaining
-                ? "bg-blue-50 text-blue-800"
-                : "bg-amber-50 text-amber-700",
-          )}
-        >
-          <span>
-            {allocated > remaining
-              ? accountAmount > 0
-                ? "Exceso asignado"
-                : "Total abonado (con sobrepago)"
-              : allocated === remaining
-                ? "Asignado"
-                : "Falta abonar"}
-          </span>
-          <span>
-            {allocated > remaining
-              ? accountAmount > 0
-                ? `${formatMoney(allocated)} / ${formatMoney(remaining)}`
-                : `${formatMoney(allocated)} · Vuelto: ${formatMoney(changeDue)}`
-              : `${formatMoney(allocated)} / ${formatMoney(remaining)}`}
-          </span>
-        </div>
-
         {accountAmount > 0 && allocated > remaining ? (
           <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">
             La cuenta corriente no admite vuelto: hay{" "}
@@ -833,23 +792,51 @@ export function PaymentModal({
           </p>
         ) : null}
 
-        <div className="pay-actions mt-4 flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={onClose}
-            disabled={mutation.isPending}
+        <div className="pay-actions mt-4">
+          <div
+            role="status"
+            className={cn(
+              "pay-allocation flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-bold",
+              allocated === remaining
+                ? "bg-emerald-50 text-emerald-700"
+                : allocated > remaining
+                  ? "bg-blue-50 text-blue-800"
+                  : "bg-amber-50 text-amber-700",
+            )}
           >
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={!canSubmit}>
-            <CreditCard size={16} />
-            {completeOnPay
-              ? order.type === "DINE_IN"
-                ? "Cobrar y cerrar"
-                : "Cobrar y entregar"
-              : "Confirmar cobro"}
-          </Button>
+            <span>
+              {allocated > remaining
+                ? accountAmount > 0 ? "Exceso asignado" : "Vuelto a entregar"
+                : allocated === remaining ? "Importe cubierto" : "Falta abonar"}
+            </span>
+            <span className="pay-allocation-detail">
+              {allocated > remaining
+                ? accountAmount > 0
+                  ? `${formatMoney(allocated)} / ${formatMoney(remaining)}`
+                  : `${formatMoney(changeDue)}${selectedChangeMethod ? ` · ${selectedChangeMethod.name}` : ""}`
+                : allocated === remaining
+                  ? formatMoney(remaining)
+                  : formatMoney(remaining - allocated)}
+            </span>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={onClose}
+              disabled={mutation.isPending}
+            >
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={!canSubmit}>
+              <CreditCard size={16} />
+              {completeOnPay
+                ? order.type === "DINE_IN"
+                  ? "Cobrar y cerrar"
+                  : "Cobrar y entregar"
+                : "Confirmar cobro"}
+            </Button>
+          </div>
         </div>
         </fieldset>
       </form>

@@ -6,30 +6,41 @@ import { sharedThemeCss } from "@gastronomy/ui/theme";
 import { App } from "./app";
 import { PosConfirmationHost } from "./components/pos-confirmation-host";
 import { InitialAdminPinGate } from "./components/initial-admin-pin-gate";
+import { OperatorSessionGate } from "./components/operator-session";
+import { BusinessSessionGate, BusinessSignOut, ResetBusinessWorkspace } from "./components/business-session";
 import { AppState } from "./components/app-state";
 import { installDemoApi } from "./demo/install-demo";
 import { initializeRenderer } from "./demo/startup";
 import "./styles.css";
 
-const queryClient = new QueryClient({
+const createQueryClient = () => new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 5_000, refetchOnWindowFocus: false },
-    mutations: { retry: false },
+    // The POS talks to the local desktop bridge, not directly to the network.
+    // Never queue a payment or restore to run later when connectivity returns.
+    queries: { staleTime: 5_000, refetchOnWindowFocus: false, networkMode: "always" },
+    mutations: { retry: false, networkMode: "always" },
   },
 });
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
-const renderApp = () => root.render(
-  <React.StrictMode>
+function PosRoot() {
+  const [generation, reset] = React.useReducer((n: number) => n + 1, 0);
+  const queryClient = React.useMemo(createQueryClient, [generation]);
+  return <ResetBusinessWorkspace.Provider value={reset}>
     <style>{sharedThemeCss}</style>
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider key={generation} client={queryClient}>
       <HashRouter>
-        <InitialAdminPinGate><App /></InitialAdminPinGate>
+        <BusinessSessionGate>
+          <InitialAdminPinGate accountControls={<BusinessSignOut />}>
+            <OperatorSessionGate><App /></OperatorSessionGate>
+          </InitialAdminPinGate>
+        </BusinessSessionGate>
         <PosConfirmationHost />
       </HashRouter>
     </QueryClientProvider>
-  </React.StrictMode>,
-);
+  </ResetBusinessWorkspace.Provider>;
+}
+const renderApp = () => root.render(<React.StrictMode><PosRoot /></React.StrictMode>);
 const start = () => initializeRenderer({
   installApi: installDemoApi,
   renderApp,

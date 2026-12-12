@@ -123,8 +123,8 @@ async function seedOrders() {
 test("atajos F3/F4 abren el alta correcta y cancelar conserva la caja", async () => {
   const before = await page.evaluate(() => window.gastronomy.bootstrap());
   for (const [key, title] of [
-    ["F3", "Nuevo Para retirar"],
-    ["F4", "Nuevo Envío"],
+    ["F3", "Nuevo pedido para retirar"],
+    ["F4", "Nuevo envío"],
   ] as const) {
     await page.keyboard.press(key);
     const dialog = page.getByRole("dialog", { name: new RegExp(title) });
@@ -280,11 +280,11 @@ test("Enter abre una fila y un atajo no reemplaza una edición abierta", async (
   await page.keyboard.press("Escape");
 
   await page.keyboard.press("F3");
-  const entry = page.getByRole("dialog", { name: /Nuevo Para retirar/ });
+  const entry = page.getByRole("dialog", { name: /Nuevo pedido para retirar/ });
   await expect(entry).toBeVisible();
   await page.keyboard.press("F4");
   await expect(entry).toBeVisible();
-  await expect(page.getByRole("dialog", { name: /Nuevo Envío/ })).toHaveCount(
+  await expect(page.getByRole("dialog", { name: /Nuevo envío/ })).toHaveCount(
     0,
   );
   await entry.getByRole("button", { name: "Cerrar", exact: true }).click();

@@ -26,10 +26,10 @@ guardar pedido
 ```
 
 Un fallo muestra que el pedido quedó guardado. El mismo `print_job` queda en
-`FAILED`, conserva el error técnico y aparece en la orden con una acción
-explícita **Reintentar**. El reintento devuelve ese job a `QUEUED`, incrementa
-sus intentos al ejecutarse y deja auditoría; no crea otro pedido ni aumenta el
-contador de copias de la orden.
+`FAILED`, conserva el error y aparece en la orden con la acción **Reintentar**.
+Se toma el trabajo en `RECOVERING` y se registra el resultado del intento, sin
+crear otro pedido ni otro cobro. Sólo se cuenta una salida si el sistema acepta
+el envío o el operador confirma que salió en papel.
 
 ## Comanda completa o sólo agregados
 
@@ -100,23 +100,46 @@ deducen sus cantidades a partir del pedido actual.
 - cuenta con subtotal, descuento, delivery y total;
 - número, canal/mesa, mozo, hora de entrega, productos, mitades, modificadores con su
   alcance, observaciones y destino;
-- marca `REIMPRESIÓN` a partir de la segunda copia.
+- marca `REIMPRESIÓN` al volver a emitir el mismo documento completo. La
+  primera cuenta después de una comanda no es una reimpresión, ni al revés.
 
 ## Incidentes y reintentos
 
-- `BootstrapDto.printJobs` publica los últimos 100 jobs para mostrar fallos sin
-  consultar la impresora desde el renderer.
-- La UI refresca ese estado incluso cuando el IPC de impresión rechaza: el
-  pedido ya está persistido y el job ya pasó a `FAILED`.
-- Sólo un job `FAILED` puede prepararse para reintento.
-- Cada preparación registra `PRINT_RETRY_QUEUED` con el permiso
-  `orders.reprint`.
-- Una reimpresión solicitada por el usuario sí crea una nueva copia semántica;
-  un retry técnico recupera la misma copia fallida.
+1. En **Configuración → Impresión**, pulsá **Actualizar impresoras**. No se
+   pierden los cambios sin guardar. Si Windows informa una cola sin conexión,
+   pausada, sin papel o con atasco, la impresión directa se detiene antes de
+   enviar. Una impresora elegida por nombre no se reemplaza por otra.
+   El estado depende de lo que comunique el controlador a
+   [Windows](https://learn.microsoft.com/en-us/windows/win32/printdocs/printer-info-2)
+   y de lo que reciba [Electron](https://www.electronjs.org/docs/latest/api/structures/printer-info).
+2. Solucioná el problema y revisá el papel y la cola del sistema. Aunque el
+   programa reciba una confirmación del controlador, no puede comprobar si el
+   papel salió. Si el trabajo sigue en la cola, no lo envíes otra vez.
+3. Si no salió, abrí el pedido y elegí **Reintentar** (fallo) o **Reanudar**
+   (envío interrumpido). La comanda conserva su contenido original. Cancelar
+   la vista previa de un reintento no borra el trabajo pendiente. Si falla
+   cocina, se puede emitir la cuenta por separado, y viceversa.
+4. Si verificaste que el ticket salió completo, elegí **Ya salió → Confirmar
+   sin reenviar**. Esta acción queda en Auditoría y, para cocina, registra las
+   cantidades de esa comanda como enviadas. No la uses sólo para ocultar el aviso.
+5. **Reimprimir** es distinto: pide una nueva copia. Si falló el informe de
+   caja, abrí el informe del turno en Historial y repetí sólo la impresión.
+   En **Personalizar ticket**, el aviso y **Reintentar impresión** conservan las
+   secciones seleccionadas. No repitas el cierre.
 
-Los perfiles siguen el modelo `LocalConfigurationPrinterProfileV1` del POS de
-referencia. El trabajo persistido conserva `printer_name` y `copies`, de modo
-que un cambio posterior de configuración no altera el destino auditado.
+El POS muestra todos los trabajos sin resolver y los 100 éxitos más recientes.
+Al reiniciar, los reintentos interrumpidos vuelven a `QUEUED`; nunca se reenvían
+automáticamente. El trabajo conserva los datos originales de impresora y copias,
+pero al reintentar se usa el perfil vigente. Revisalo si cambiaste de equipo.
+
+### Prueba física antes de habilitar un comercio
+
+En una caja de prueba, elegí cada impresora y su ancho de papel, imprimí una
+prueba corta y comprobá margen, legibilidad, avance y corte. Enviá una comanda,
+un agregado y una cuenta. Verificá en qué equipo sale cada documento y el
+número de copias. Cerrá el turno de prueba e imprimí el informe. Si se usa un
+cajón de dinero, comprobá su funcionamiento con el controlador del local.
+La simulación de `tests/e2e/printer-recovery.spec.ts` no certifica hardware.
 
 ## Térmica ESC/POS por USB en Mac
 

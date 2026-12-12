@@ -2,6 +2,7 @@ import type { PrinterPaperWidth, PrinterProfileDto } from "@gastronomy/contracts
 
 export type PrinterDevice = {
   name: string;
+  status?: number;
   displayName?: string;
   description?: string;
   isDefault?: boolean;
@@ -19,6 +20,32 @@ export type PrinterDevice = {
     "printer-is-accepting-jobs"?: string;
   };
 };
+
+/** Returns an actionable Windows queue problem, ignoring non-error status bits. */
+export function printerProblem(
+  device: PrinterDevice,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const status = device.status;
+  if (platform !== "win32" || typeof status !== "number" || !Number.isInteger(status) || status <= 0 || status >= 0xffffffff) return null;
+
+  // Winspool flags can be combined; prefer the most actionable/specific fault.
+  const problems: [number, string][] = [
+    [0x8, "Papel atascado"],
+    [0x10, "Sin papel"],
+    [0x400000, "Tapa abierta"],
+    [0x40, "Error de papel"],
+    [0x80, "Sin conexión"],
+    [0x1, "Pausada"],
+    [0x1000, "No disponible"],
+    [0x4, "No disponible"],
+    [0x800, "No disponible"],
+    [0x40000, "Sin tóner"],
+    [0x100000, "Error de impresora"],
+    [0x2, "Error de impresora"],
+  ];
+  return problems.find(([flag]) => (status & flag) !== 0)?.[1] ?? null;
+}
 
 function incompatibleMacGraphicDriver(printer: PrinterDevice) {
   const options = printer.options;
@@ -64,6 +91,14 @@ export function resolvePrinterTarget(
   const printer = profile.deviceName
     ? printers.find((item) => item.name === profile.deviceName)
     : printers.find((item) => item.isDefault === true);
+  if (printer && platform === "win32") {
+    const problem = printerProblem(printer, platform);
+    if (problem) {
+      throw new Error(
+        `La impresora «${printer.displayName || printer.name}» figura «${problem}». Revisá su estado antes de enviar el ticket.`,
+      );
+    }
+  }
   if (printer && platform === "darwin" && profile.mode === "ESC_POS") {
     const info = printer.options;
     const reasons = info?.["printer-state-reasons"] ?? "";

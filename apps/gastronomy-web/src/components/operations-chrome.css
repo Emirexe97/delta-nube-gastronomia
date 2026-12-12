@@ -39,7 +39,7 @@
   & .dn-header-user {
     border-color: #687582;
   }
-  & .dn-header-user p {
+  & .dn-header-user > span {
     color: #e4eaf0;
   }
   & .dn-header-clock,

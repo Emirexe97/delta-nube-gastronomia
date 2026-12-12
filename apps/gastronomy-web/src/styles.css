@@ -64,10 +64,6 @@ button {
 .dn-app-header {
   min-height: var(--app-header-min-height);
 }
-.dn-brand-symbol {
-  /* The source PNG has opaque white corners and edge pixels. */
-  clip-path: inset(1px round 9px);
-}
 .dn-card .dn-card {
   box-shadow: none;
 }

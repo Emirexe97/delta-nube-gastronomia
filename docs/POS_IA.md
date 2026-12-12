@@ -1,6 +1,17 @@
 # Consultar con IA: configuración del servidor
 
-Las diez preguntas de **Preguntale al POS** funcionan sin internet, credencial de Google ni cupo. El botón **Consultar con IA** es optativo: envía el texto escrito por el operador para que Gemini elija una pregunta conocida. El POS verifica el permiso de esa persona y calcula la respuesta con los informes locales. No es un chat abierto ni ejecuta operaciones.
+Las preguntas frecuentes de **Preguntale al POS** funcionan sin internet, credencial de Google ni cupo. El botón **Consultar con IA** es optativo: envía el texto escrito por el operador para que Gemini elija una pregunta conocida. El POS verifica el permiso de esa persona y calcula la respuesta con los informes locales. No es un chat abierto ni ejecuta operaciones.
+
+## Indicadores de Resumen
+
+| Ejemplo de consulta | Alcance de la respuesta local |
+| --- | --- |
+| ¿Qué canal me deja más margen? | Mes calendario a la fecha, por canal y por pedido. Requiere acceso a Finanzas. |
+| ¿Cómo venimos de pedidos a esta hora? | Turno abierto frente a las mismas franjas de semanas anteriores. Mínimo 3 turnos comparables. |
+| ¿Cuánto gastó cada comensal hoy? | Salón: grupos finalizados con datos, consumo por persona y permanencia típica de la jornada. |
+| ¿Cuánto devolvimos en los últimos 7 días? | Control: descuentos, devoluciones y cancelaciones por separado. Admite hoy, los últimos 7 días o el mes comercial a la fecha. |
+
+Las últimas tres requieren permiso para ver informes. Si no indicás un período, Control usa la jornada de hoy. Las sugerencias muestran el período antes de elegirlas y se pueden fijar en Resumen. Si la IA no reconoce la pregunta, podés elegir una sugerencia local sin consumir otro cupo. Para habilitar los nuevos identificadores con IA se necesitan el servicio de licencias y la aplicación actualizados. Ver [criterios de cálculo](RESUMEN_INDICADORES_DUENO.md).
 
 ## Activar en el servicio de licencias
 

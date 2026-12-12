@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import type { BootstrapDto, CreateOrderInput, CustomerDto, OrderDto, OrderType, UpdateDraftOrderInput } from "@gastronomy/contracts";
 import { ShoppingBag } from "@phosphor-icons/react";
 import { Button, confirmPosAction, Field, Input, Select, Textarea, cn } from "@gastronomy/ui";
-import { OperationDialog } from "./operation-dialog";
+import { OperationDialog, OperationFooter } from "./operation-dialog";
 import { bootstrapKey, useApiMutation } from "../api";
 import { addTakeawayDraftToCache } from "../takeaway-draft-cache";
 import { useQueryClient } from "@tanstack/react-query";
 import { OrderCustomerSelector } from "./order-customer-selector";
 import { formatMoney, humanError, parseMoneyInput, typeLabels } from "../lib";
+import { useLicenseStatus } from "../hooks/use-license-status";
 function toLocalDateTimeInput(date: Date) {
   return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000)
     .toISOString()
@@ -69,6 +70,7 @@ export function NewOrderModal({
   const hasChangesRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const queryClient = useQueryClient();
+  const license = useLicenseStatus();
   const createSnapshots = useRef(new WeakMap<object, BootstrapDto>());
   const currentOrderId = useRef(editingOrder?.id ?? null);
   currentOrderId.current = editingOrder?.id ?? null;
@@ -722,72 +724,87 @@ export function NewOrderModal({
             {error}
           </p>
         ) : null}
-        <div className={cn("flex flex-wrap justify-end gap-2", inline && "sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50 py-3")}>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={cancel}
-            disabled={mutation.isPending}
-          >
-            {inline ? "Volver a productos" : "Cancelar"}
-          </Button>
-          <Button
-            type="submit"
-            disabled={
-              mutation.isPending ||
-              !data.cashSession ||
-              !feeValid ||
-              !timingValid ||
-              !customerValid ||
-              (isPaidEdit && !paidTypeChanged) ||
-              (isPaidEdit &&
-                (!reason.trim() ||
-                  authorizerPin.length < 4 ||
-                  (requiresSettlementReversal && !reverseDeliverySettlement) ||
-                  (requiresDriverCashRemittance && !driverCashRemitted))) ||
-              (refundDueMinor > 0 &&
-                (refundsAllocatedMinor !== refundDueMinor ||
-                  !refundsWithinLimits))
-            }
-          >
-            {mutation.isPending ? "Guardando…" : inline ? "Guardar datos" : editingOrder ? "Guardar y volver al pedido" : "Crear pedido"}
-          </Button>
-          {!editingOrder ? (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={
-                mutation.isPending ||
-                !data.cashSession ||
-                !scheduledValid ||
-                !feeValid
-              }
-              onClick={() =>
-                runMutation({
-                  type: selectedType,
-                  customerId,
-                  customerAddressId: selectedType === "DELIVERY" ? customerAddressId : null,
-                  customerName: name.trim() || null,
-                  customerPhone: phone.trim() || null,
-                  deliveryAddress: selectedType === "DELIVERY" ? address.trim() || null : null,
-                  deliveryFeeMinor: selectedType === "DELIVERY" ? newFeeMinor : 0,
-                  driverUserId: selectedType === "DELIVERY" ? driverUserId || null : null,
-                  promisedAt:
-                    scheduleMode === "SCHEDULED"
-                      ? scheduledDate.toISOString()
-                      : quickDate.toISOString(),
-                  scheduled: scheduleMode === "SCHEDULED",
-                  notes: notes || null,
-                })
-              }
-            >
-              <ShoppingBag size={16} /> Cargar productos primero
-            </Button>
-          ) : null}
-        </div>
+        {inline ? (
+          <div className="sticky bottom-0 z-10 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 py-3">
+            {renderActions()}
+          </div>
+        ) : (
+          <OperationFooter>{renderActions()}</OperationFooter>
+        )}
         </fieldset>
       </form>
   );
+
+  function renderActions() {
+    return (
+      <>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={cancel}
+          disabled={mutation.isPending}
+        >
+          {inline ? "Volver a productos" : "Cancelar"}
+        </Button>
+        <Button
+          type="submit"
+          disabled={
+            mutation.isPending ||
+            !data.cashSession ||
+            (!editingOrder && license.data?.canOperate !== true) ||
+            !feeValid ||
+            !timingValid ||
+            !customerValid ||
+            (isPaidEdit && !paidTypeChanged) ||
+            (isPaidEdit &&
+              (!reason.trim() ||
+                authorizerPin.length < 4 ||
+                (requiresSettlementReversal && !reverseDeliverySettlement) ||
+                (requiresDriverCashRemittance && !driverCashRemitted))) ||
+            (refundDueMinor > 0 &&
+              (refundsAllocatedMinor !== refundDueMinor ||
+                !refundsWithinLimits))
+          }
+        >
+          {mutation.isPending ? "Guardando…" : inline ? "Guardar datos" : editingOrder ? "Guardar y volver al pedido" : "Crear pedido"}
+        </Button>
+        {!editingOrder ? (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={
+              mutation.isPending ||
+              !data.cashSession ||
+              license.data?.canOperate !== true ||
+              !scheduledValid ||
+              !feeValid
+            }
+            onClick={() =>
+              runMutation({
+                type: selectedType,
+                customerId,
+                customerAddressId: selectedType === "DELIVERY" ? customerAddressId : null,
+                customerName: name.trim() || null,
+                customerPhone: phone.trim() || null,
+                deliveryAddress: selectedType === "DELIVERY" ? address.trim() || null : null,
+                deliveryFeeMinor: selectedType === "DELIVERY" ? newFeeMinor : 0,
+                driverUserId: selectedType === "DELIVERY" ? driverUserId || null : null,
+                promisedAt:
+                  scheduleMode === "SCHEDULED"
+                    ? scheduledDate.toISOString()
+                    : quickDate.toISOString(),
+                scheduled: scheduleMode === "SCHEDULED",
+                notes: notes || null,
+              })
+            }
+          >
+            <ShoppingBag size={16} /> Cargar productos primero
+          </Button>
+        ) : null}
+      </>
+    );
+  }
+
   if (inline) return open ? (
     <section role="region" aria-label="Datos del cliente y envío">
       <h3 className="mb-1 text-sm font-bold">Cliente y envío</h3>
@@ -803,7 +820,9 @@ export function NewOrderModal({
       confirmClose={false}
       area="Pedidos"
       crumb="Datos"
-      title={editingOrder ? `Editar datos · ${typeLabels[selectedType]}` : `Nuevo ${typeLabels[selectedType]}`}
+      title={editingOrder
+        ? `Editar datos · ${typeLabels[selectedType]}`
+        : selectedType === "TAKEAWAY" ? "Nuevo pedido para retirar" : "Nuevo envío"}
       description={editingOrder ? `Pedido #${editingOrder.number} · los productos cargados se conservan${editingOrder.printedAt ? " · reimprimí la comanda para reflejar los cambios" : ""}` : "Datos del cliente y de la entrega"}
       width={760}
     >

@@ -1410,4 +1410,111 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id = 1; END;
       ALTER TABLE payments ADD COLUMN voided_at TEXT;
     `,
   },
+  {
+    version: 63,
+    name: "dining_service_tracking",
+    sql: `
+      ALTER TABLE orders ADD COLUMN dining_guests INTEGER
+        CHECK (dining_guests IS NULL OR (typeof(dining_guests)='integer' AND dining_guests BETWEEN 1 AND 999));
+      ALTER TABLE orders ADD COLUMN dining_service_id TEXT;
+      CREATE TABLE dining_services (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL,
+        guests INTEGER CHECK(guests IS NULL OR (typeof(guests)='integer' AND guests BETWEEN 1 AND 999)),
+        business_date TEXT NOT NULL,
+        table_id TEXT NOT NULL REFERENCES restaurant_tables(id),
+        opened_at TEXT NOT NULL,
+        released_at TEXT,
+        status TEXT NOT NULL CHECK(status IN ('OPEN','COMPLETED','ABANDONED')),
+        created_by_order_id TEXT REFERENCES orders(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX dining_services_one_open_table
+        ON dining_services(table_id) WHERE status='OPEN';
+      CREATE INDEX dining_services_business_date_idx
+        ON dining_services(business_date,status,released_at);
+      CREATE INDEX dining_services_group_idx ON dining_services(group_id);
+      CREATE TABLE dining_service_orders (
+        service_id TEXT NOT NULL REFERENCES dining_services(id),
+        order_id TEXT NOT NULL REFERENCES orders(id),
+        attached_at TEXT NOT NULL,
+        detached_at TEXT,
+        PRIMARY KEY(service_id,order_id)
+      );
+      CREATE INDEX dining_service_orders_order_idx ON dining_service_orders(order_id);
+    `,
+  },
+  {
+    version: 64,
+    name: "web_store_policy_snoozes_and_order_updates",
+    sql: String.raw`
+CREATE TABLE web_store_policy (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  policy_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE web_product_snoozes (
+  product_id TEXT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE web_order_updates (
+  store_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('CONFIRMED','REJECTED')),
+  total_minor INTEGER,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  PRIMARY KEY(store_id,id)
+);
+CREATE INDEX web_order_updates_pending_idx ON web_order_updates(store_id,sent_at,created_at);
+-- Force the first post-upgrade sync even when the old cache recorded this revision.
+UPDATE web_catalog_revision SET revision=revision+1 WHERE id=1;
+-- Configurable combos need an explicit re-publication after upgrade; normal
+-- products keep their historical publication state.
+UPDATE products SET web_published=0 WHERE combo_definition_json IS NOT NULL AND web_published=1;
+
+DROP TRIGGER IF EXISTS web_catalog_revision_products_update;
+CREATE TRIGGER web_catalog_revision_products_update AFTER UPDATE OF id, category_id, name, active, sort_order, stock_minor, combo_definition_json, web_published, half_and_half_group_override ON products
+WHEN (OLD.web_published = 1 OR NEW.web_published = 1) AND (
+  OLD.id IS NOT NEW.id OR OLD.category_id IS NOT NEW.category_id OR OLD.name IS NOT NEW.name
+  OR OLD.active IS NOT NEW.active OR OLD.sort_order IS NOT NEW.sort_order
+  OR OLD.combo_definition_json IS NOT NEW.combo_definition_json
+  OR OLD.web_published IS NOT NEW.web_published
+  OR OLD.half_and_half_group_override IS NOT NEW.half_and_half_group_override
+  OR ((coalesce(OLD.stock_minor,1000) < 1000) != (coalesce(NEW.stock_minor,1000) < 1000))
+  OR (json_extract((SELECT value_json FROM settings WHERE key='app'), '$.stockEnabled') = 1
+    AND (SELECT stock_control_enabled FROM categories WHERE id=OLD.category_id) = 1
+    AND (SELECT stock_control_enabled FROM categories WHERE id=NEW.category_id) = 1
+    AND coalesce(CAST(OLD.stock_minor / 1000 AS INTEGER), 2147483647)
+      IS NOT coalesce(CAST(NEW.stock_minor / 1000 AS INTEGER), 2147483647))
+)
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id = 1; END;
+
+CREATE TRIGGER web_catalog_revision_half_groups_update AFTER UPDATE OF half_and_half_groups_json, default_half_and_half_group_id ON categories
+WHEN OLD.half_and_half_groups_json IS NOT NEW.half_and_half_groups_json
+  OR OLD.default_half_and_half_group_id IS NOT NEW.default_half_and_half_group_id
+BEGIN UPDATE web_catalog_revision SET revision=revision+1 WHERE id=1; END;
+
+CREATE TRIGGER web_catalog_revision_half_settings_update AFTER UPDATE OF key,value_json ON settings
+WHEN (OLD.key='app' OR NEW.key='app') AND (OLD.key IS NOT NEW.key OR
+  json_extract(OLD.value_json,'$.halfAndHalfEnabled') IS NOT json_extract(NEW.value_json,'$.halfAndHalfEnabled') OR
+  json_extract(OLD.value_json,'$.halfAndHalfPricingMode') IS NOT json_extract(NEW.value_json,'$.halfAndHalfPricingMode'))
+BEGIN UPDATE web_catalog_revision SET revision=revision+1 WHERE id=1; END;
+
+CREATE TRIGGER web_catalog_revision_policy_insert AFTER INSERT ON web_store_policy
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+CREATE TRIGGER web_catalog_revision_policy_update AFTER UPDATE OF policy_json ON web_store_policy
+WHEN OLD.policy_json IS NOT NEW.policy_json
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+CREATE TRIGGER web_catalog_revision_policy_delete AFTER DELETE ON web_store_policy
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+CREATE TRIGGER web_catalog_revision_snooze_insert AFTER INSERT ON web_product_snoozes
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+CREATE TRIGGER web_catalog_revision_snooze_update AFTER UPDATE OF expires_at ON web_product_snoozes
+WHEN OLD.expires_at IS NOT NEW.expires_at
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+CREATE TRIGGER web_catalog_revision_snooze_delete AFTER DELETE ON web_product_snoozes
+BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
+`
+  },
 ];

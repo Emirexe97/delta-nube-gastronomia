@@ -6,6 +6,10 @@ type Options = {
   gate: UpdateInstallGate;
   readState: () => { permitted: boolean; cashOpen: boolean };
   confirm: (version: string) => Promise<boolean>;
+  // Runs only with exclusive admission. An unsuccessful launch must disarm
+  // the startup notice without discarding the successfully validated copy.
+  prepareInstall: (version: string) => Promise<void>;
+  onAborted?: () => Promise<void>;
 };
 
 /** Main-process confirmation; IPC itself is not a grant of installation consent. */
@@ -14,6 +18,8 @@ export function createUpdateInstallRequest({
   gate,
   readState,
   confirm,
+  prepareInstall,
+  onAborted,
 }: Options) {
   let inFlight = false;
   return async () => {
@@ -41,13 +47,27 @@ export function createUpdateInstallRequest({
       // During the dialog the POS may continue working; re-read and lock now,
       // synchronously. Hold the lock through verification and process creation.
       gate.beginInstall(readState);
+      let installing = false;
       try {
+        await prepareInstall(status.availableVersion);
+        const ready = updater.getStatus();
+        if (
+          !gate.installationInProgress ||
+          ready.state !== "READY" ||
+          ready.availableVersion !== status.availableVersion
+        )
+          throw new Error("La actualización ya no está lista para instalar.");
         const result = await updater.install();
-        if (result.state !== "INSTALLING") gate.cancelInstall();
+        installing = result.state === "INSTALLING";
         return result;
-      } catch (error) {
-        gate.cancelInstall();
-        throw error;
+      } finally {
+        if (!installing) {
+          try {
+            await onAborted?.();
+          } finally {
+            gate.cancelInstall();
+          }
+        }
       }
     } finally {
       inFlight = false;

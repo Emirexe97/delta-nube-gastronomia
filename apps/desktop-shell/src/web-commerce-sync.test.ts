@@ -59,11 +59,42 @@ function setup(overrides: Record<string, unknown> = {}) {
   return {
     sync,
     events,
+    repository,
+    client,
     get publishCount() {
       return publishCount;
     },
   };
 }
+
+test("sends a decision again after a lost response without dropping the original receipt", async () => {
+  const { sync, repository, client, events } = setup();
+  const decision = { id: "order-1", status: "CONFIRMED", totalMinor: 1200 };
+  let pending = true;
+  let attempts = 0;
+  Object.assign(repository, {
+    getWebOrderUpdates: () => pending ? [decision] : [],
+    markWebOrderUpdatesSent: (store: string, ids: string[]) => {
+      assert.equal(store, "store_a");
+      assert.deepEqual(ids, [decision.id]);
+      pending = false;
+    },
+  });
+  Object.assign(client, {
+    reportDecisions: async (store: string, rows: unknown[]) => {
+      assert.equal(store, "store_a");
+      assert.deepEqual(rows, [decision]);
+      if (++attempts === 1) throw Error("lost response");
+    },
+  });
+  assert.equal((await sync.run()).state, "ERROR");
+  assert.equal(pending, true);
+  assert.equal((await sync.run()).state, "SYNCED");
+  assert.equal(pending, false);
+  await sync.run();
+  assert.equal(attempts, 2);
+  assert.deepEqual(events, ["persist", "remote-ack", "mark-acked"]);
+});
 
 test("is unconfigured without secrets and does not open repository", async () => {
   let opened = false;

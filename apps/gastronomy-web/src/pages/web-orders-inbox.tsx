@@ -1,3 +1,4 @@
+import { SortHeader, useTableSort } from "../components/table-sort";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   BootstrapDto,
@@ -16,7 +17,9 @@ import {
   currentPosUnitPrice as itemPrice,
   hasCurrentPosPrice,
   originalRowIndices,
+  reviewableWebItemUnitPrice,
   reviewableWebTotal,
+  type ComplexWebOrderItem,
 } from "./web-order-ui";
 
 const WEB_ORDER_PRODUCT_OPTION_LIMIT = 100;
@@ -40,6 +43,7 @@ type WebOriginalItem = WebInboxEntry["original"]["submission"]["items"][number];
 const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
   index,
   item,
+  data,
   originalItem,
   type,
   filteredProducts,
@@ -50,6 +54,7 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
 }: {
   index: number;
   item: WebDraftItem;
+  data: BootstrapDto;
   originalItem: WebOriginalItem | undefined;
   type: WebOrderDraft["type"];
   filteredProducts: readonly IndexedWebProduct[];
@@ -76,7 +81,10 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
     item.productRef,
   ]);
 
-  const product = activeProductsById.get(item.productRef)?.product;
+  const product = data.products.find((candidate) => candidate.id === item.productRef);
+  const isComplexItem = Boolean(
+    item.secondHalfRef || item.selections !== undefined || product?.comboDefinition,
+  );
   return (
     <tr>
       <td data-label="Recibido en la web">
@@ -88,6 +96,19 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
             ? money(originalItem.unitPriceMinor) + " web / u."
             : "Ver solicitud original"}
         </small>
+        {item.secondHalfRef ? (
+          <div className="wb-complex-selection">
+            <small>Mitad y mitad: {product?.name ?? item.productRef} + {data.products.find((candidate) => candidate.id === item.secondHalfRef)?.name ?? item.secondHalfRef}</small>
+          </div>
+        ) : null}
+        {item.selections?.map((selection) => {
+          const slot = product?.comboDefinition?.slots.find((value) => value.id === selection.slotId);
+          const selected = data.products.find((candidate) => candidate.id === selection.productId);
+          return <div className="wb-complex-selection" key={selection.slotId}><small>{slot?.name ?? selection.slotId} × {slot?.quantity ?? 1}: {selected?.name ?? selection.productId}</small></div>;
+        })}
+        {product?.comboDefinition && !item.selections?.length ? (
+          <div className="wb-complex-selection"><small>El pedido no incluye las opciones del combo.</small></div>
+        ) : null}
       </td>
       <td data-label="Cantidad">
         <input
@@ -95,15 +116,27 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
           aria-label={`Cantidad artículo ${index + 1}`}
           type="number"
           min="1"
+          max="99"
           value={item.quantity}
           onChange={(e) =>
             onUpdateItem(index, {
-              quantity: Math.max(1, Number(e.target.value) || 1),
+              quantity: Math.min(99, Math.max(1, Math.floor(Number(e.target.value) || 1))),
             })
           }
         />
       </td>
       <td data-label="Producto POS">
+        {isComplexItem ? (
+          <div className="wb-select-price">
+            <strong>{product?.name ?? item.productRef}</strong>
+            <small>Selección del cliente · producto base bloqueado</small>
+            <small className="wb-cprice">
+              {reviewableWebItemUnitPrice(data, item as ComplexWebOrderItem, type) === null
+                ? "Selección o precio no válido"
+                : `${money(reviewableWebItemUnitPrice(data, item as ComplexWebOrderItem, type)!)} / u.`}
+            </small>
+          </div>
+        ) : (
         <div className="wb-select-price">
           <select
             aria-label={`Producto POS para artículo ${index + 1}`}
@@ -122,6 +155,7 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
               : "Sin precio POS"}
           </small>
         </div>
+        )}
       </td>
       <td data-label="Nota">
         <input
@@ -164,6 +198,7 @@ export function WebOrdersInbox({
   const [printOrderId, setPrintOrderId] = useState<string | null>(null);
   const [printOrderNumber, setPrintOrderNumber] = useState<number | null>(null);
   const [printJobId, setPrintJobId] = useState<string | null>(null);
+  const itemSort = useTableSort();
   const [rejectReason, setRejectReason] = useState("");
   const canReview =
     data.currentUser.permissions.includes("*") ||
@@ -235,16 +270,20 @@ export function WebOrdersInbox({
     () => new Map(activeProducts.map((entry) => [entry.product.id, entry])),
     [activeProducts],
   );
+  const selectableProducts = useMemo(
+    () => activeProducts.filter(({ product }) => !product.comboDefinition),
+    [activeProducts],
+  );
   const needsProductFilter =
-    activeProducts.length > WEB_ORDER_PRODUCT_OPTION_LIMIT;
+    selectableProducts.length > WEB_ORDER_PRODUCT_OPTION_LIMIT;
   const filteredActiveProducts = useMemo(() => {
-    if (!needsProductFilter) return activeProducts;
+    if (!needsProductFilter) return selectableProducts;
     const query = normalizeSearch(productFilter);
     const matching = query
-      ? activeProducts.filter((entry) => entry.searchText.includes(query))
-      : activeProducts;
+      ? selectableProducts.filter((entry) => entry.searchText.includes(query))
+      : selectableProducts;
     return matching.slice(0, WEB_ORDER_PRODUCT_OPTION_LIMIT);
-  }, [activeProducts, needsProductFilter, productFilter]);
+  }, [selectableProducts, needsProductFilter, productFilter]);
   const filteredActiveProductIds = useMemo(
     () => new Set(filteredActiveProducts.map((entry) => entry.product.id)),
     [filteredActiveProducts],
@@ -560,6 +599,12 @@ export function WebOrdersInbox({
                 </div>
                 <p className="wb-fine">
                   <b>Pago informado:</b>{" "}
+                  {delivery && selected.original.submission.fulfillment.location && (
+                    <span className="block">
+                      Punto indicado por el cliente: {selected.original.submission.fulfillment.location.latitude.toFixed(6)}, {selected.original.submission.fulfillment.location.longitude.toFixed(6)}
+                      {draft.deliveryAddress !== selected.original.submission.fulfillment.address && " · Dirección modificada: revisá el punto y el envío."}
+                    </span>
+                  )}
                   {paymentLabel(selected.original.submission.paymentMethod)} ·
                   No verificado
                 </p>
@@ -573,7 +618,7 @@ export function WebOrdersInbox({
                     <span className="wb-lab">
                       Buscar producto POS · Hasta{" "}
                       {WEB_ORDER_PRODUCT_OPTION_LIMIT} de{" "}
-                      {activeProducts.length} productos activos
+                      {selectableProducts.length} productos simples activos
                     </span>
                     <input
                       className="wb-field"
@@ -590,21 +635,30 @@ export function WebOrdersInbox({
                 >
                   <thead>
                     <tr>
-                      <th scope="col">Recibido en la web</th>
-                      <th scope="col">Cant.</th>
-                      <th scope="col">Producto POS</th>
-                      <th scope="col">Nota</th>
+                      <SortHeader sort={itemSort} column="original">Recibido en la web</SortHeader>
+                      <SortHeader sort={itemSort} column="quantity">Cant.</SortHeader>
+                      <SortHeader sort={itemSort} column="product">Producto POS</SortHeader>
+                      <SortHeader sort={itemSort} column="note">Nota</SortHeader>
                       <th scope="col">
                         <span className="sr-only">Acción</span>
                       </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {draft.items.map((item, index) => (
+                    {itemSort.rows(
+                      draft.items.map((item, index) => ({ item, index })),
+                      {
+                        original: ({ index }) => selected.original.submission.items[sourceRows[index] ?? -1]?.name,
+                        quantity: ({ item }) => item.quantity,
+                        product: ({ item }) => activeProductsById.get(item.productRef ?? "")?.product.name,
+                        note: ({ item }) => item.notes,
+                      },
+                    ).map(({ item, index }) => (
                       <WebOrderDraftItemRow
                         key={index}
                         index={index}
                         item={item}
+                        data={data}
                         type={draft.type}
                         originalItem={
                           selected.original.submission.items[

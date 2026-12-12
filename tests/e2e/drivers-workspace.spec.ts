@@ -245,6 +245,24 @@ test("Repartidores conserva saldos separados, filtros compartidos y revisión si
     name: /Seleccionar movimiento del pedido/,
   });
   await expect(pendingCheckboxes).toHaveCount(2);
+  const actions = ledger.getByRole("group", { name: "Liquidación de movimientos" });
+  const settle = actions.getByRole("button", { name: /^Liquidar/ });
+  const selectedAmounts = actions.getByRole("status");
+  const outgoing = ledger.locator("tr[data-ledger-id]").filter({
+    has: page.getByLabel(`Seleccionar movimiento del pedido ${fixture.outgoing.number}`),
+  });
+  await expect(settle).toBeDisabled();
+  await outgoing.getByText("Valentina Ríos", { exact: true }).click();
+  await expect(outgoing.getByRole("checkbox")).toBeChecked();
+  await expect(outgoing).toHaveAttribute("data-selected", "true");
+  await expect(selectedAmounts).toContainText("1 seleccionado");
+  await expect(selectedAmounts).toContainText("Valentina Ríos");
+  await expectMoney(selectedAmounts.locator(".rep-pay"), "2600");
+  await expect(selectedAmounts.locator(".rep-receive")).toHaveCount(0);
+  await outgoing.focus();
+  await page.keyboard.press("Space");
+  await expect(outgoing.getByRole("checkbox")).not.toBeChecked();
+  await expect(settle).toBeDisabled();
   await pendingCheckboxes.first().check();
   await expect(pendingCheckboxes.first()).toBeChecked();
   await page
@@ -252,7 +270,13 @@ test("Repartidores conserva saldos separados, filtros compartidos y revisión si
     .click();
   await page.getByRole("tab", { name: "Rendiciones", exact: true }).click();
   await expect(pendingCheckboxes.first()).not.toBeChecked();
+  await expect(settle).toBeDisabled();
   await page.getByRole("button", { name: "Seleccionar 2 pendientes" }).click();
+  await expect(selectedAmounts).toContainText("2 seleccionados");
+  await expect(selectedAmounts).toContainText("2 repartidores");
+  await expectMoney(selectedAmounts.locator(".rep-receive"), "20000");
+  await expectMoney(selectedAmounts.locator(".rep-pay"), "2600");
+  await expect(ledger.locator('tr[data-selected="true"]')).toHaveCount(2);
   await page
     .getByRole("button", { name: /Liquidar movimientos seleccionados/ })
     .click();
@@ -268,6 +292,10 @@ test("Repartidores conserva saldos separados, filtros compartidos y revisión si
   await confirmation.getByRole("button", { name: "Volver a revisar" }).click();
   await review.getByRole("button", { name: "Volver", exact: true }).click();
   await expect(review).toBeHidden();
+  await expect(selectedAmounts).toContainText("2 seleccionados");
+  await actions.getByRole("button", { name: "Quitar selección" }).click();
+  await expect(ledger.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(settle).toBeDisabled();
 
   // No confirmation means no ledger, order, or cash/report mutation.
   const after = await readSnapshot();

@@ -11,13 +11,18 @@ import { HelpTip } from "@gastronomy/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  countPendingCashOrders,
   formatMoney,
+  localDateValue,
   salesRowsForShift,
   statusLabels,
   typeLabels,
 } from "../lib";
 import { buildShiftSummary, type ShiftSummary } from "./shift-summary";
+import { OwnerWorkspace } from "./owner-workspace";
+import { OwnerDiningPerformance } from "./owner-dining-performance";
 import "./shift-summary.css";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 const clock = new Intl.DateTimeFormat("es-AR", {
   hour: "2-digit",
@@ -170,7 +175,6 @@ function CashRail({ data }: { data: BootstrapDto }) {
             <b>{formatMoney(dashboard.byType[type])}</b>
           </div>
         ))}
-        <p className="explain">Incluye pagos parciales y cuenta corriente.</p>
       </div>
       <Link
         className="cashfoot"
@@ -190,6 +194,16 @@ function PaymentLedger({
   orders: ReturnType<typeof salesRowsForShift>;
   hasSession: boolean;
 }) {
+  const sort = useTableSort();
+  const displayed = sort.rows(orders.slice(0, 12), {
+    number: ({ order }) => order.number,
+    type: ({ order }) => typeLabels[order.type],
+    table: ({ order }) => order.type === "DINE_IN" ? tableName(order) : order.customerNameSnapshot,
+    methods: ({ sale }) => sale.methodNames.join(" · "),
+    status: ({ order }) => order.type === "DINE_IN" && order.operationalStatus === "DELIVERED"
+      ? "Mesa cerrada" : statusLabels[order.operationalStatus],
+    amount: ({ sale }) => sale.amountMinor,
+  });
   return (
     <section className="card ledger" aria-label="Últimos pedidos con pago">
       <div className="pad titles">
@@ -206,26 +220,16 @@ function PaymentLedger({
           <table className="paytable" aria-label="Últimos pedidos con pago">
             <thead>
               <tr>
-                {[
-                  "Pedido",
-                  "Canal",
-                  "Mesa / cliente",
-                  "Medio de pago",
-                  "Estado",
-                  "Pago registrado",
-                ].map((label, index) => (
-                  <th
-                    key={label}
-                    scope="col"
-                    className={index === 5 ? "right" : undefined}
-                  >
-                    {label}
-                  </th>
-                ))}
+                <SortHeader sort={sort} column="number">Pedido</SortHeader>
+                <SortHeader sort={sort} column="type">Canal</SortHeader>
+                <SortHeader sort={sort} column="table">Mesa / cliente</SortHeader>
+                <SortHeader sort={sort} column="methods">Medio de pago</SortHeader>
+                <SortHeader sort={sort} column="status">Estado</SortHeader>
+                <SortHeader sort={sort} column="amount" className="right">Pago registrado</SortHeader>
               </tr>
             </thead>
             <tbody>
-              {orders.slice(0, 12).map(({ order, sale }) => (
+              {displayed.map(({ order, sale }) => (
                 <tr key={order.id} data-order-id={order.id}>
                   <td>
                     <b>#{order.number}</b>
@@ -262,7 +266,13 @@ function PaymentLedger({
   );
 }
 
-export function DashboardPage({ data }: { data: BootstrapDto }) {
+export function DashboardPage({
+  data,
+  summaryScope,
+}: {
+  data: BootstrapDto;
+  summaryScope: string;
+}) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const tick = () => setNow(Date.now());
@@ -273,11 +283,20 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
       window.removeEventListener("focus", tick);
     };
   }, []);
+  return (
+    <OwnerWorkspace data={data} now={now} scope={summaryScope}>
+      <ShiftOverview data={data} now={now} scope={summaryScope} />
+    </OwnerWorkspace>
+  );
+}
+
+function ShiftOverview({ data, now, scope }: { data: BootstrapDto; now: number; scope: string }) {
   const { dispatch, tables } = useMemo(
     () => buildShiftSummary(data.orders, now),
     [data.orders, now],
   );
   const session = data.cashSession;
+  const pending = countPendingCashOrders(data.orders, session?.id);
   const payments = useMemo(
     () => salesRowsForShift(data.orders, session?.salesByOrder),
     [data.orders, session?.salesByOrder],
@@ -287,7 +306,6 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
   );
   return (
     <div className="shift-summary panel-enter">
-      <div className="ey">Operación &nbsp;/&nbsp; Vista general</div>
       <div className="head">
         <div>
           <h2>Resumen del turno</h2>
@@ -304,6 +322,11 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
                 {clock.format(new Date(session.openedAt))}
               </time>
             </strong>
+            <p>
+              {pending
+                ? `${pending} ${pending === 1 ? "pedido abierto" : "pedidos abiertos"} antes del cierre`
+                : "Sin pedidos abiertos"}
+            </p>
           </div>
         )}
       </div>
@@ -313,7 +336,10 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
             <div className="pad titles">
               <div>
                 <div className="ey">Retiros y envíos</div>
-                <h3>Qué atender ahora</h3>
+                <div className="flex items-center gap-1">
+                  <h3>Qué atender ahora</h3>
+                  <HelpTip label="Prioridad de los pedidos del turno">Primero se muestran los atrasados y después los que ya están listos.</HelpTip>
+                </div>
               </div>
               <span className="tag">{dispatch.length} en curso</span>
             </div>
@@ -334,7 +360,6 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
                 {dispatch.length > 12
                   ? `Mostrando 12 de ${dispatch.length}. `
                   : ""}
-                Primero los atrasados; después, los que están listos.
               </span>
               <Link className="link" to="/pedidos">
                 Ver retiros y envíos <ArrowRight size={14} aria-hidden="true" />
@@ -402,6 +427,8 @@ export function DashboardPage({ data }: { data: BootstrapDto }) {
         <CashRail data={data} />
       </div>
       <PaymentLedger orders={payments} hasSession={!!session} />
+      {data.settings.modules.diningRoom && data.currentUser.permissions.some(p => p === "*" || p === "reports.view") &&
+        <OwnerDiningPerformance day={session?.businessDate ?? localDateValue(new Date(now))} scope={JSON.stringify([scope, data.currentUser.permissions])} />}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { useApiMutation } from "../api";
 import { humanError } from "../lib";
 import { OperationDialog, OperationFooter, OperationMetric, OperationNote, OperationSection } from "./operation-dialog";
 import { CSV_TEMPLATE, MAX_CSV_BYTES, decodeCatalogCsvBytes, parseCatalogCsv, type ImportRow } from "../catalog-import-csv";
+import { SortHeader, useTableSort } from "./table-sort";
 
 type Batch = { idempotencyKey: string; rows: ImportRow[] };
 export function CatalogImportModal({ open, onClose, categories, products }: { open: boolean; onClose(): void; categories: CategoryDto[]; products: ProductDto[] }) {
@@ -16,6 +17,7 @@ export function CatalogImportModal({ open, onClose, categories, products }: { op
   const [status, setStatus] = useState("");
   const [batch, setBatch] = useState<Batch | null>(null);
   const [visibleCount, setVisibleCount] = useState(100);
+  const sort = useTableSort();
   const busy = useRef(false);
   const approvalScope = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
@@ -31,9 +33,17 @@ export function CatalogImportModal({ open, onClose, categories, products }: { op
   const succeeded = useRef(false);
   const preview = useMemo(() => parseCatalogCsv(text, categories, products), [text, categories, products]);
   const usable = useMemo(() => preview.rows.filter((r) => r.data).length, [preview.rows]);
+  const sortedRows = sort.rows(preview.rows, {
+    line: (row) => row.line,
+    code: (row) => row.data?.code ?? row.values[0] ?? "",
+    name: (row) => row.data?.name ?? row.values[1] ?? "",
+    category: (row) => row.values[2] ?? "",
+    price: (row) => row.data?.basePriceMinor ?? row.values[3] ?? "",
+    status: (row) => row.errors.length ? "Con errores" : "Lista para importar",
+  });
   const visibleRows = useMemo(
-    () => (preview.rows.length > 100 ? preview.rows.slice(0, visibleCount) : preview.rows),
-    [preview.rows, visibleCount],
+    () => (sortedRows.length > 100 ? sortedRows.slice(0, visibleCount) : sortedRows),
+    [sortedRows, visibleCount],
   );
   const mutation = useApiMutation(
     (input: Batch) => window.gastronomy.importProducts(input),
@@ -190,13 +200,12 @@ export function CatalogImportModal({ open, onClose, categories, products }: { op
               <table className="min-w-full text-left text-xs">
                 <thead className="sticky top-0 bg-slate-100">
                   <tr>
-                    {["Fila", "Código", "Nombre", "Categoría", "Precio", "Estado"].map(
-                      (h) => (
-                        <th key={h} className="p-2">
-                          {h}
-                        </th>
-                      ),
-                    )}
+                    <SortHeader sort={sort} column="line" className="p-2">Fila</SortHeader>
+                    <SortHeader sort={sort} column="code" className="p-2">Código</SortHeader>
+                    <SortHeader sort={sort} column="name" className="p-2">Nombre</SortHeader>
+                    <SortHeader sort={sort} column="category" className="p-2">Categoría</SortHeader>
+                    <SortHeader sort={sort} column="price" className="p-2">Precio</SortHeader>
+                    <SortHeader sort={sort} column="status" className="p-2">Estado</SortHeader>
                   </tr>
                 </thead>
                 <tbody>

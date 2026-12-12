@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, Card, Field, HelpTip, Select } from "@gastronomy/ui";
 import type { BootstrapDto } from "@gastronomy/contracts";
 import { humanError } from "../lib";
+import { isDemoMode } from "../demo/install-demo";
 
 export function WaiterDeskPanel({
   data,
@@ -11,12 +12,13 @@ export function WaiterDeskPanel({
   data: BootstrapDto;
   active?: boolean;
 }) {
-  const allowed = data.currentUser.permissions.includes("settings.manage");
+  const { permissions } = data.currentUser;
+  const allowed = permissions.includes("settings.manage") || permissions.includes("*");
   const status = useQuery({
     queryKey: ["waiter-desk", data.currentUser.id],
     queryFn: () => window.gastronomy.getWaiterDeskStatus(),
-    enabled: allowed && active,
-    refetchInterval: active ? 5_000 : false,
+    enabled: allowed && active && !isDemoMode,
+    refetchInterval: active && !isDemoMode ? 5_000 : false,
     retry: false,
   });
   const waiters = data.users.filter((u) => u.active && u.roleCode === "WAITER");
@@ -55,6 +57,7 @@ export function WaiterDeskPanel({
     }
   }
   const ready =
+    !isDemoMode &&
     cashOpen &&
     data.settings.modules.diningRoom &&
     status.data?.configured &&
@@ -64,7 +67,9 @@ export function WaiterDeskPanel({
       <div>
         <h3 className="text-sm font-extrabold">Vincular teléfonos de mozos <HelpTip label="Código QR">Vence en 2 minutos y se usa una sola vez.</HelpTip></h3>
         <p className="text-xs text-slate-600">
-          Elegí al mozo y generá un QR para vincular su teléfono desde esta caja.
+          {isDemoMode
+            ? "En la demostración podés elegir un mozo. Para generar el QR y vincular su teléfono, usá la caja de escritorio."
+            : "Elegí al mozo y generá un QR para vincular su teléfono desde esta caja."}
         </p>
       </div>
       {!cashOpen && (
@@ -149,7 +154,7 @@ export function WaiterDeskPanel({
         <HelpTip label="Accesos de los teléfonos">Podés revocar el acceso si el mozo se retira. El sistema no comprueba si el teléfono sigue dentro del local.</HelpTip>
       </div>
       <p className="text-xs text-slate-600">Los accesos duran hasta el cierre de caja.</p>
-      {status.data && !status.data.sessions.length && (
+      {(isDemoMode || (status.data && !status.data.sessions.length)) && (
         <p className="text-xs">Ningún teléfono vinculado.</p>
       )}
       {status.data?.sessions.map((s) => (

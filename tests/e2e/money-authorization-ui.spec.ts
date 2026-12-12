@@ -65,19 +65,21 @@ test("cash withdrawal requires an authorization PIN and keeps the draft after PI
   ).toBe(375000);
   await page.getByRole("link", { name: "Auditoría", exact: true }).click();
   await page
-    .getByPlaceholder("Entidad, usuario o motivo", { exact: true })
+    .getByLabel("Buscar", { exact: true })
     .fill("Retiro de prueba UX");
   const auditRow = page
     .getByRole("row")
     .filter({ hasText: "Retiro de prueba UX" });
   await expect(auditRow).toBeVisible();
-  await expect(auditRow).toContainText("Autorizó:");
+  await auditRow.getByRole("button", { name: "Retiro de caja" }).click();
+  await expect(page.locator("dl > div").filter({ has: page.getByText("Autorizante", { exact: true }) }).locator("dd"))
+    .toHaveText("Administrador");
 });
 
 test("finance expense requests an authorization PIN and preserves entered details on rejection", async () => {
   await page.getByRole("link", { name: "Finanzas", exact: true }).click();
   await page.getByRole("button", { name: "Gastos y vencimientos" }).click();
-  await page.getByLabel("Categoría").fill("Prueba UX");
+  await page.getByLabel("Categoría", { exact: true }).fill("Prueba UX");
   await page.getByLabel("Concepto").fill("Gasto protegido");
   await page.getByLabel("Importe").fill("1500");
   await page.getByLabel("PIN de autorización").fill("0000");
@@ -146,7 +148,7 @@ test("finance expense shows authorization verification while IPC is pending", as
   });
   await page.getByRole("link", { name: "Finanzas", exact: true }).click();
   await page.getByRole("button", { name: "Gastos y vencimientos" }).click();
-  await page.getByLabel("Categoría").fill("Prueba UX");
+  await page.getByLabel("Categoría", { exact: true }).fill("Prueba UX");
   await page.getByLabel("Concepto").fill("Gasto pendiente UX");
   await page.getByLabel("Importe").fill("1500");
   await page.getByLabel("PIN de autorización").fill("748259");

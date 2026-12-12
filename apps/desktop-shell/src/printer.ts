@@ -125,7 +125,7 @@ function nativePrint(
         ? withTimeout(
             job,
             SILENT_PRINT_TIMEOUT_MS,
-            "Tiempo de espera agotado al imprimir sin intervención.",
+            "La impresora no confirmó el envío a tiempo. Verificá si salió el ticket antes de reintentar.",
           )
         : job;
     },
@@ -403,7 +403,7 @@ export async function printHtml(
   const auto = profile.autoPaper === true;
   const needsPicker = isMac || auto;
   const loadDevices = async (target?: string) => {
-    const devices = await getPrinters();
+    const devices = await withTimeout(getPrinters(), 10_000, "La lista de impresoras no respondió a tiempo.");
     return auto ? paperInventory(devices, target) : devices;
   };
   const showGraphicPreview = (message?: string) =>
@@ -440,7 +440,7 @@ export async function printHtml(
       () => loadDevices(profile.deviceName),
     );
   } catch (error) {
-    if (escPos || options.requireExplicitDevice) {
+    if (escPos || options.requireExplicitDevice || profile.deviceName) {
       throw new Error(`No se pudo consultar la lista de impresoras. Verificá la conexión del dispositivo e intentá nuevamente${error instanceof Error && error.message ? ` (${error.message})` : ""}.`);
     }
   }

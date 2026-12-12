@@ -117,7 +117,7 @@ async function capture(name: string, payload: unknown) {
 async function openNewOrder() {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press("F3");
-  return page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  return page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
 }
 
 async function createCustomer() {
@@ -147,7 +147,7 @@ test("QA02 conserva selector y dirección guardada tras alternar retiro y envío
   const customer = await createCustomer();
   const dialog = await openNewOrder();
   await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
   await expect(
@@ -170,12 +170,12 @@ test("QA02 conserva selector y dirección guardada tras alternar retiro y envío
   await expect(address).toHaveValue(customer.addresses[1]!.address);
 
   await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
   );
   await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     reopenedDelivery.getByLabel("Nombre del cliente *", { exact: true }),
   ).toHaveValue(customer.name);
@@ -210,7 +210,7 @@ test("QA03 conserva cliente elegido entre modalidades y requiere acción explíc
   const customer = await createCustomer();
   const dialog = await openNewOrder();
   await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
   await expect(
@@ -224,9 +224,9 @@ test("QA03 conserva cliente elegido entre modalidades y requiere acción explíc
   ).toHaveValue(customer.name);
 
   await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     reopenedDelivery.getByRole("combobox", { name: /Buscar cliente/ }),
   ).toHaveCount(0);
@@ -275,7 +275,7 @@ test("hydration failure preserves linked customer and shows recovery instead of 
   const customer = await createCustomer();
   const dialog = await openNewOrder();
   await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
   await expect(
@@ -297,7 +297,7 @@ test("hydration failure preserves linked customer and shows recovery instead of 
     });
   });
   await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(
     takeaway.getByText(/No se pudo recuperar la ficha/i),
   ).toBeVisible();
@@ -317,7 +317,7 @@ test("hydration failure preserves linked customer and shows recovery instead of 
     takeaway.getByText(/No se pudo recuperar la ficha/i),
   ).toHaveCount(0);
   await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const restored = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const restored = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(restored.getByRole("combobox", { name: /^Dirección guardada/ })).toBeVisible();
   await expect(restored.getByLabel("Dirección *", { exact: true })).toHaveValue(
     customer.addresses[0]!.address,

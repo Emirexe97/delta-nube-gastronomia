@@ -2,11 +2,12 @@ import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import type { LicenseStatusDto } from "@gastronomy/contracts";
+import type { BusinessSessionState, LicenseStatusDto } from "@gastronomy/contracts";
 import {
   leaseAccess,
   verifyLease,
   devicePublicKeyFingerprint,
+  deviceSupportCode,
   signDeviceProof,
   VERIFICATION_INTERVAL_MS,
 } from "@gastronomy/licensing";
@@ -26,6 +27,9 @@ type Persisted = {
   maxSeenWallClock: number;
   lastVerifiedAt: string | null;
   revision: number;
+  businessSession?: BusinessSessionState;
+  boundLicenseId?: string;
+  // Retain the bound identity across logout. Only an open session exposes it.
   accountEmail?: string | null;
 };
 type Config = { serverUrl?: string; publicKey?: string };
@@ -43,6 +47,8 @@ type Options = {
 };
 type DeviceIdentity = { schema: 1; publicKey: string; encryptedPrivateKey: string; enrollment?: NonNullable<LicenseStatusDto["enrollment"]> };
 type WebSiteChoice = { slug: string; whatsappNumber: string };
+const ACCOUNT_MISMATCH = "Esta instalación ya está vinculada a otra cuenta o negocio. Ingresá con la cuenta original.";
+export const BUSINESS_SIGN_IN_REQUIRED = "Iniciá sesión con la cuenta de tu negocio para continuar.";
 
 export class DesktopLicensing {
   private readonly now: () => number;
@@ -54,6 +60,8 @@ export class DesktopLicensing {
   private operationQueue: Promise<void> = Promise.resolve();
   private invalid = false;
   private configured = false;
+  private stateRecoveryError = false;
+  private stateCommitInProgress = false;
   private readonly file: string;
   private readonly identityFile: string;
   private identity: DeviceIdentity | null = null;
@@ -96,6 +104,7 @@ export class DesktopLicensing {
       }
     }
     this.configured = this.validConfig();
+    let stateWasMissing = false;
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Persisted;
       if (
@@ -104,11 +113,18 @@ export class DesktopLicensing {
         !parsed.installationId ||
         typeof parsed.maxSeenWallClock !== "number" ||
         typeof parsed.lastTrustedTime !== "number" ||
-        !Number.isSafeInteger(parsed.revision)
+        !Number.isSafeInteger(parsed.revision) ||
+        (parsed.businessSession !== undefined && !["SIGNED_OUT", "SIGNED_IN", "LEGACY"].includes(parsed.businessSession)) ||
+        (parsed.boundLicenseId !== undefined && (typeof parsed.boundLicenseId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(parsed.boundLicenseId))) ||
+        (parsed.accountEmail != null && (typeof parsed.accountEmail !== "string" || parsed.accountEmail.length > 254)) ||
+        (parsed.businessSession === "SIGNED_IN" && !parsed.accountEmail)
       )
         throw new Error("state");
       this.state = parsed;
-    } catch {
+    } catch (error) {
+      // Never replace an unreadable/corrupt binding with a fresh identity.
+      stateWasMissing = (error as NodeJS.ErrnoException)?.code === "ENOENT";
+      this.stateRecoveryError = !stateWasMissing;
       this.state = {
         schema: 1,
         installationId: randomUUID(),
@@ -118,7 +134,6 @@ export class DesktopLicensing {
         lastVerifiedAt: null,
         revision: 0,
       };
-      await this.persist();
     }
     this.anchorTrustedTime = Math.max(
       this.state.lastTrustedTime,
@@ -141,6 +156,25 @@ export class DesktopLicensing {
     } catch (error) {
       try { await readFile(this.identityFile); this.identityLoadError = "No se pudo recuperar de forma segura la identidad de este equipo. Contactá a soporte."; } catch { /* first run */ }
       this.identity = null; this.identityPrivateKey = null;
+    }
+    // A surviving identity without its state is not a first-run profile.
+    if (stateWasMissing && (this.identity || this.identityLoadError)) this.stateRecoveryError = true;
+    if (!this.stateRecoveryError) {
+      const lease = this.configured ? this.safeLease() : null;
+      const migration: Persisted = { ...this.state };
+      if (!migration.businessSession) {
+        migration.businessSession = lease
+          ? (migration.accountEmail ? "SIGNED_IN" : "LEGACY")
+          : (!migration.token && this.identity && ["PENDING", "APPROVED"].includes(this.enrollment.status ?? "") ? "LEGACY" : "SIGNED_OUT");
+      }
+      if (lease && !migration.boundLicenseId) migration.boundLicenseId = lease.licenseId;
+      // When the authority is misconfigured, do not freeze a lease's legacy
+      // migration; retry classification on restart after config is repaired.
+      if ((this.configured || !migration.token) &&
+        (this.state.businessSession !== migration.businessSession || this.state.boundLicenseId !== migration.boundLicenseId)) {
+        await this.persist(migration);
+        this.state = migration;
+      }
     }
   }
   private validConfig() {
@@ -165,13 +199,22 @@ export class DesktopLicensing {
   }
   private async persist(snapshot: Persisted = { ...this.state }) {
     const data = JSON.stringify(snapshot);
-    this.persistChain = this.persistChain.then(async () => {
+    this.persistChain = this.persistChain.catch(() => undefined).then(async () => {
       await mkdir(dirname(this.file), { recursive: true });
       const temp = `${this.file}.${randomUUID()}.tmp`;
       await writeFile(temp, data, { mode: 0o600 });
       await rename(temp, this.file);
     });
     return this.persistChain;
+  }
+  private async commitState(next: Persisted) {
+    this.stateCommitInProgress = true;
+    try {
+      await this.persist(next);
+      this.state = next;
+    } finally {
+      this.stateCommitInProgress = false;
+    }
   }
   private effectiveNow() {
     return Math.max(
@@ -187,6 +230,7 @@ export class DesktopLicensing {
     );
   }
   private async persistClockIfChanged() {
+    if (this.stateRecoveryError || this.stateCommitInProgress) return;
     const wall = this.now();
     const effective = this.effectiveNow();
     let changed = false;
@@ -206,6 +250,10 @@ export class DesktopLicensing {
   }
   async getStatus(): Promise<LicenseStatusDto> {
     await this.persistClockIfChanged();
+    return this.currentStatus();
+  }
+  /** Re-evaluate at the write boundary after asynchronous PIN preparation. */
+  currentStatus(): LicenseStatusDto {
     if (!this.options.isPackaged && !this.options.enforceLicense)
       return this.dto(
         "DEVELOPMENT",
@@ -220,6 +268,8 @@ export class DesktopLicensing {
         null,
         "La licencia aún no está configurada. Conectate con soporte.",
       );
+    if (this.stateRecoveryError)
+      return this.dto("INVALID", false, null, "No se pudo recuperar la licencia de este equipo. Contactá a soporte.");
     if (!this.state.token)
       return this.dto(
         "UNACTIVATED",
@@ -248,14 +298,15 @@ export class DesktopLicensing {
         "SUSPENDED",
         false,
         lease,
-        "Esta licencia está suspendida. Contactá a soporte.",
+        lease.transferred ? "La cuenta del negocio se trasladó a otra PC. Este equipo ya no está habilitado para vender." :
+          "Esta licencia está suspendida. Contactá a soporte.",
       );
     if (access === "EXPIRED")
       return this.dto(
         "EXPIRED",
         false,
         lease,
-        lease.trial ? "La prueba gratuita venció. Activá una licencia para continuar operando." : "El período de licencia y gracia venció. Renovala para continuar operando.",
+        lease.trial ? "Terminó tu prueba gratuita. Contratá una suscripción para iniciar nuevas ventas." : "Tu suscripción y el período de gracia vencieron. Renová para iniciar nuevas ventas.",
       );
     const message = this.lastFailure
       ? this.failureMessage("")
@@ -274,18 +325,16 @@ export class DesktopLicensing {
     if (this.lastFailure === "invalid")
       return "El servidor devolvió una licencia inválida. Contactá a soporte.";
     return fallback === "UNACTIVATED"
-      ? "Ingresá con la cuenta de tu negocio en Configuración → Licencia para activar este equipo."
+      ? "Ingresá con la cuenta de tu negocio para activar este equipo."
       : fallback;
   }
   private safeLease(): LicenseLease | null {
     try {
-      return this.state.token
-        ? verifyLease(
-            this.state.token,
-            this.config.publicKey!,
-            this.state.installationId,
-          )
-        : null;
+      if (!this.state.token) return null;
+      const lease = verifyLease(this.state.token, this.config.publicKey!, this.state.installationId);
+      if (this.state.boundLicenseId && lease.licenseId !== this.state.boundLicenseId)
+        throw new ResponseProblem("invalid");
+      return lease;
     } catch {
       this.invalid = true;
       return null;
@@ -297,26 +346,60 @@ export class DesktopLicensing {
     lease: LicenseLease | null,
     message: string,
   ): LicenseStatusDto {
+    const businessSession = this.businessSession();
+    const signedOut = businessSession === "SIGNED_OUT";
+    const { businessName: enrollmentBusinessName, ...enrollment } = this.enrollment;
     return {
       state,
       canOperate,
       installationId: this.state.installationId,
-      businessName: lease?.businessName ?? null,
+      businessName: signedOut ? null : lease?.businessName ?? null,
       paidThrough: lease?.paidThrough ?? null,
       graceUntil: lease?.graceUntil ?? null,
       ...(lease?.trial ? { trial: { ...lease.trial } } : {}),
+      ...(lease?.transferred ? { deviceTransferred: true } : {}),
+      ...(businessSession === "SIGNED_IN" ? { deviceSupportCode: deviceSupportCode(this.state.installationId) } : {}),
+      ...(businessSession === "SIGNED_IN" && lease?.transferSettings && !this.lastFailure &&
+        ["ACTIVE", "EXPIRED", "GRACE"].includes(state) && new Date(lease.paidThrough).getUTCFullYear() < 9999
+        ? { transferSettings: { ...lease.transferSettings } } : {}),
       lastVerifiedAt: this.state.lastVerifiedAt,
+      verificationFailed: !!this.lastFailure,
       verificationOverdue:
         !!lease &&
         this.effectiveNow() - Date.parse(this.state.lastVerifiedAt ?? "") >=
           VERIFICATION_INTERVAL_MS,
       message,
-      enrollment: { ...this.enrollment },
-      account: this.state.accountEmail ? { email: this.state.accountEmail } : null,
+      enrollment: { ...enrollment, ...(!signedOut && enrollmentBusinessName ? { businessName: enrollmentBusinessName } : {}) },
+      account: businessSession === "SIGNED_IN" && this.state.accountEmail ? { email: this.state.accountEmail } : null,
+      businessSession,
     };
   }
+  businessSession(): BusinessSessionState {
+    if (this.state.businessSession === "SIGNED_IN" || this.state.businessSession === "SIGNED_OUT" && !!this.state.accountEmail)
+      return this.state.businessSession;
+    if (!this.options.isPackaged && !this.options.enforceLicense) return "LEGACY";
+    return this.state.businessSession ?? "SIGNED_OUT";
+  }
+  hasBusinessSession(): boolean { return this.businessSession() !== "SIGNED_OUT"; }
+  assertBusinessSession() {
+    if (!this.hasBusinessSession()) throw new Error(BUSINESS_SIGN_IN_REQUIRED);
+  }
+  assertLegacyActivation() {
+    if (this.businessSession() !== "LEGACY") throw new Error(BUSINESS_SIGN_IN_REQUIRED);
+  }
+  signOutAccount(): Promise<LicenseStatusDto> {
+    return this.enqueue(async () => {
+      if (this.businessSession() === "SIGNED_IN")
+        await this.commitState({ ...this.state, businessSession: "SIGNED_OUT" });
+      return this.getStatus();
+    });
+  }
   activate(code: string) {
-    return this.enqueue(() => { this.lastFailure = null; return this.online("/v1/activate", { code }); });
+    return this.enqueue(() => {
+      this.assertLegacyActivation();
+      this.lastFailure = null;
+      return this.online("/v1/activate", { code });
+    });
   }
   setWebSiteProvisioner(handlers: { provision: (ticket: string, signup: WebSiteChoice) => Promise<{ state?: string }>; refreshAccess?: (ticket: string) => Promise<unknown>; getChoice: () => WebSiteChoice | null; selectChoice: (signup: WebSiteChoice) => Promise<unknown>; getStatus: () => { state?: string } }) {
     this.webSiteProvisioner = handlers.provision; this.refreshWebSiteAccess = handlers.refreshAccess ?? null; this.getWebSiteChoice = handlers.getChoice; this.selectWebSiteChoice = handlers.selectChoice; this.getWebSiteStatus = handlers.getStatus;
@@ -424,10 +507,12 @@ export class DesktopLicensing {
   }
   private async performAccountSignIn(input: { email: string; password: string }): Promise<LicenseStatusDto> {
     const email = input.email.trim().toLowerCase();
-    if (!/^[^\s@]{1,128}@[^\s@.]{1,128}(?:\.[^\s@.]{1,63})+$/.test(email) || email.length > 254 || typeof input.password !== "string" || input.password.length < 1 || input.password.length > 1024) throw new Error("Ingresá un email y contraseña válidos.");
-    if (!this.configured) throw new Error("La licencia aún no está configurada. Conectate con soporte.");
-    if (this.identityLoadError) throw new Error(this.identityLoadError);
     try {
+      if (!/^[^\s@]{1,128}@[^\s@.]{1,128}(?:\.[^\s@.]{1,63})+$/.test(email) || email.length > 254 || typeof input.password !== "string" || input.password.length < 1 || input.password.length > 128) throw new Error("account:Ingresá un email y contraseña válidos.");
+      if (!this.configured) throw new Error("account:La licencia aún no está configurada. Conectate con soporte.");
+      if (this.stateRecoveryError) throw new Error("account:No se pudo recuperar la licencia de este equipo. Contactá a soporte.");
+      if (this.identityLoadError) throw new Error(`account:${this.identityLoadError}`);
+      if (this.state.accountEmail && this.state.accountEmail !== email) throw new Error(`account:${ACCOUNT_MISMATCH}`);
       await this.ensureDeviceIdentity();
       const keyFingerprint = devicePublicKeyFingerprint(this.identity!.publicKey);
       const challenge = await this.postEnrollment("/v2/devices/challenge", { installationId: this.state.installationId, publicKey: this.identity!.publicKey, purpose: "lease" });
@@ -436,20 +521,28 @@ export class DesktopLicensing {
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       let response: Response; let raw: string;
       try {
-        response = await this.fetcher(new URL("/v2/accounts/activate", this.config.serverUrl), { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: input.password, installationId: this.state.installationId, publicKey: this.identity!.publicKey, challengeId: challenge.challengeId, signature, trialProtocol: 1 }), signal: controller.signal });
+        response = await this.fetcher(new URL("/v2/accounts/activate", this.config.serverUrl), { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: input.password, installationId: this.state.installationId, publicKey: this.identity!.publicKey, challengeId: challenge.challengeId, signature, trialProtocol: 1, supportsTrial20: true }), signal: controller.signal });
         raw = await this.readBoundedBody(response, controller.signal);
       } finally { clearTimeout(timer); }
-      if (!response.ok) { let code = ""; try { code = String((JSON.parse(raw) as any).error ?? ""); } catch {} throw new Error(`account:${accountError(code, response.status)}`); }
+      if (!response.ok) {
+        let problem: { error?: string; deviceTransferPending?: boolean } | undefined;
+        try { problem = JSON.parse(raw); } catch { /* fall through to generic message */ }
+        if (response.status === 409 && problem?.error === "installation_mismatch" && problem.deviceTransferPending === true)
+          throw new Error(`account:Esta cuenta no puede activarse en esta instalación todavía. El cambio de PC quedó pendiente de aprobación. Indicá a soporte el código ${deviceSupportCode(this.state.installationId)}. Volvé a iniciar sesión cuando te avisen. La solicitud dura 24 horas.`);
+        throw new Error(`account:${accountError(problem?.error ?? "", response.status)}`);
+      }
       const result = JSON.parse(raw) as any;
       this.validateRequest(result, keyFingerprint);
-      if (result.request.status !== "APPROVED" || typeof result.token !== "string" || result.account?.email?.toLowerCase() !== email) throw new ResponseProblem("invalid");
-      const verifiedLease = verifyLease(result.token, this.config.publicKey!, this.state.installationId);
+      if (result.request.status !== "APPROVED" || typeof result.token !== "string") throw new ResponseProblem("invalid");
+      const verifiedLease = this.validateIncomingLease(result.token, true);
       if (result.request.licenseId !== verifiedLease.licenseId || typeof result.account?.email !== "string" || result.account.email.length > 254 || result.account.email.toLowerCase() !== email) throw new ResponseProblem("invalid");
       if (result.webSiteTicket !== undefined && (typeof result.webSiteTicket !== "string" || !/^[A-Za-z0-9._~+\/-]{20,4096}={0,2}$/.test(result.webSiteTicket))) throw new ResponseProblem("invalid");
-      await this.acceptToken(result.token);
-      this.state.accountEmail = email; await this.persist();
-      this.enrollment = { requestId: result.request.id, status: "APPROVED", keyFingerprint, businessName: result.request.businessName };
-      this.identity!.enrollment = this.enrollment; await this.persistIdentity();
+      const enrollment = { requestId: result.request.id, status: "APPROVED" as const, keyFingerprint, businessName: result.request.businessName };
+      const identity = { ...this.identity!, enrollment };
+      await this.persistIdentity(identity);
+      await this.commitLease(result.token, verifiedLease, email);
+      this.identity = identity;
+      this.enrollment = enrollment;
       if (typeof result.webSiteTicket === "string") await this.acceptWebSiteTicket(result.webSiteTicket);
       if (result.request.status === "APPROVED" && typeof result.token === "string" && typeof result.waiterTicket === "string") await this.acceptWaiterTicket(result.waiterTicket);
       return this.getStatus();
@@ -483,7 +576,10 @@ export class DesktopLicensing {
     return this.refresh();
   }
   requestLicenseAccess(input: { businessName: string; webSite?: WebSiteChoice }) {
-    return this.enqueue(() => this.performLicenseAccessRequest(input));
+    return this.enqueue(() => {
+      this.assertLegacyActivation();
+      return this.performLicenseAccessRequest(input);
+    });
   }
   private async performLicenseAccessRequest(input: { businessName: string; webSite?: WebSiteChoice }) {
     this.lastFailure = null;
@@ -540,9 +636,9 @@ export class DesktopLicensing {
     const request = value?.request;
     if (!request || typeof request.id !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(request.id) || request.installationId !== this.state.installationId || request.keyFingerprint !== fingerprint || !["PENDING", "APPROVED", "REJECTED"].includes(request.status) || typeof request.businessName !== "string" || !Number.isFinite(Date.parse(request.createdAt)) || !(request.licenseId === null || typeof request.licenseId === "string")) throw new ResponseProblem("invalid");
   }
-  private async persistIdentity() {
+  private async persistIdentity(snapshot = this.identity) {
     const temp = `${this.identityFile}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(this.identity), { mode: 0o600 }); await rename(temp, this.identityFile);
+    await writeFile(temp, JSON.stringify(snapshot), { mode: 0o600 }); await rename(temp, this.identityFile);
   }
   refresh() {
     return this.enqueue(() => {
@@ -564,6 +660,13 @@ export class DesktopLicensing {
       const signature = signDeviceProof({ purpose: "lease", challengeId: challenge.challengeId, nonce: challenge.nonce, installationId: this.state.installationId, keyFingerprint }, this.identityPrivateKey!);
       const result = await this.postEnrollment("/v2/devices/lease", { installationId: this.state.installationId, publicKey: this.identity!.publicKey, challengeId: challenge.challengeId, signature });
       this.validateRequest(result, keyFingerprint);
+      if (result.request.status === "REJECTED" && typeof result.token === "string") {
+        const lease = this.validateIncomingLease(result.token);
+        if (!lease.transferred || lease.status !== "SUSPENDED" || lease.licenseId !== result.request.licenseId)
+          throw new ResponseProblem("invalid");
+        await this.commitLease(result.token, lease);
+        return this.getStatus();
+      }
       const nextEnrollment: NonNullable<LicenseStatusDto["enrollment"]> = {
         requestId: result.request.id,
         status: result.request.status,
@@ -612,13 +715,45 @@ export class DesktopLicensing {
     void Promise.resolve().then(() => this.waiterProvisioner?.(ticket, identity)).catch(() => { /* A later successful online lease supplies a fresh ticket. */ });
   }
   private scheduleWebSiteRetry() { this.webSiteFailures++; this.webSiteRetryAt = this.now() + Math.min(15_000 * 2 ** Math.min(this.webSiteFailures - 1, 5), 5 * 60_000); }
-  private async acceptToken(token: string) {
-    const lease = verifyLease(token, this.config.publicKey!, this.state.installationId);
+  private validateIncomingLease(token: string, authenticated = false) {
+    let lease: LicenseLease;
+    try { lease = verifyLease(token, this.config.publicKey!, this.state.installationId); }
+    catch { throw new ResponseProblem("invalid"); }
     const currentLease = this.safeLease();
+    const boundLicenseId = this.state.boundLicenseId ?? currentLease?.licenseId;
+    if (boundLicenseId && boundLicenseId !== lease.licenseId) {
+      if (authenticated) throw new Error(`account:${ACCOUNT_MISMATCH}`);
+      throw new ResponseProblem("invalid");
+    }
+    // A new credential+challenge exchange may yield exactly the same signed
+    // snapshot (same millisecond). Lease-only endpoints still reject repeats.
+    if (authenticated && token === this.state.token) return lease;
     if (lease.revision < this.state.revision || (currentLease && lease.issuedAt <= currentLease.issuedAt)) throw new ResponseProblem("invalid");
     const issuedAt = Date.parse(lease.issuedAt);
     if (!Number.isFinite(issuedAt) || issuedAt + ROLLBACK_TOLERANCE < this.state.lastTrustedTime) throw new ResponseProblem("invalid");
-    this.state.token = token; this.state.revision = lease.revision; this.state.lastVerifiedAt = new Date(Math.max(issuedAt, this.effectiveNow())).toISOString(); this.state.lastTrustedTime = Math.max(this.state.lastTrustedTime, issuedAt); this.state.maxSeenWallClock = Math.max(this.state.maxSeenWallClock, this.now()); this.invalid = false; this.anchorTrustedTime = Math.max(this.effectiveNow(), issuedAt); this.anchorMonotonic = this.monotonicNow(); await this.persist(); this.lastFailure = null;
+    return lease;
+  }
+  private async acceptToken(token: string) {
+    await this.commitLease(token, this.validateIncomingLease(token));
+  }
+  private async commitLease(token: string, lease: LicenseLease, accountEmail?: string) {
+    const issuedAt = Date.parse(lease.issuedAt);
+    const effective = Math.max(this.effectiveNow(), issuedAt);
+    await this.commitState({
+      ...this.state,
+      token,
+      revision: lease.revision,
+      boundLicenseId: lease.licenseId,
+      lastVerifiedAt: new Date(effective).toISOString(),
+      lastTrustedTime: Math.max(this.state.lastTrustedTime, issuedAt),
+      maxSeenWallClock: Math.max(this.state.maxSeenWallClock, this.now()),
+      ...(accountEmail ? { accountEmail, businessSession: "SIGNED_IN" as const } : {}),
+    });
+    this.invalid = false;
+    // Do not drop elapsed trusted time while the disk write was pending.
+    this.anchorTrustedTime = Math.max(this.effectiveNow(), issuedAt);
+    this.anchorMonotonic = this.monotonicNow();
+    this.lastFailure = null;
   }
   private online(
     path: string,
@@ -696,48 +831,7 @@ export class DesktopLicensing {
       }
       if (typeof result.token !== "string")
         throw new ResponseProblem("invalid");
-      let lease: LicenseLease;
-      try {
-        lease = verifyLease(
-          result.token,
-          this.config.publicKey!,
-          this.state.installationId,
-        );
-      } catch {
-        throw new ResponseProblem("invalid");
-      }
-      const currentLease = this.safeLease();
-      if (
-        lease.revision < this.state.revision ||
-        (currentLease && lease.issuedAt <= currentLease.issuedAt)
-      )
-        throw new ResponseProblem("invalid");
-      const issuedAt = Date.parse(lease.issuedAt);
-      if (
-        !Number.isFinite(issuedAt) ||
-        issuedAt + ROLLBACK_TOLERANCE < this.state.lastTrustedTime
-      )
-        throw new ResponseProblem("invalid");
-      this.state.token = result.token;
-      this.state.revision = lease.revision;
-      this.state.lastVerifiedAt = new Date(
-        Math.max(issuedAt, this.effectiveNow()),
-      ).toISOString();
-      this.state.lastTrustedTime = Math.max(
-        this.state.lastTrustedTime,
-        issuedAt,
-      );
-      this.state.maxSeenWallClock = Math.max(
-        this.state.maxSeenWallClock,
-        this.now(),
-      );
-      this.invalid = false;
-      // Re-anchoring must preserve elapsed monotonic time, even when the wall
-      // clock or the server is slightly behind the effective trusted clock.
-      this.anchorTrustedTime = Math.max(this.effectiveNow(), issuedAt);
-      this.anchorMonotonic = this.monotonicNow();
-      await this.persist();
-      this.lastFailure = null;
+      await this.acceptToken(result.token);
       return await this.getStatus();
     } catch (error) {
       this.lastFailure =

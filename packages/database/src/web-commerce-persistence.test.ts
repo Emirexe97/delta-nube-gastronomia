@@ -196,6 +196,7 @@ test("web order draft refuses unresolved option selection and never creates paym
     assert.equal(result.created, true);
     assert.equal(result.order.totalMinor, actualPrice);
     assert.equal(result.order.paymentStatus, "UNPAID");
+    assert.deepEqual(repo.getWebOrderUpdates("store-1"), [{ id: plain.id, status: "CONFIRMED", totalMinor: actualPrice }]);
     assert.equal(
       repo.confirmWebOrder("store-1", {
         id: plain.id,
@@ -212,6 +213,13 @@ test("web order draft refuses unresolved option selection and never creates paym
       ).n,
       0,
     );
+    repo.markWebOrderUpdatesSent("store-1", [plain.id]);
+    assert.deepEqual(repo.getWebOrderUpdates("store-1"), []);
+    const rejected = record(randomUUID(), 3);
+    repo.ingestWebOrder("store-1", rejected);
+    const rejectedEntry = repo.listWebOrders("store-1").find(row => row.original.id === rejected.id)!;
+    repo.rejectWebOrder("store-1", { id: rejected.id, revision: rejectedEntry.revision, reason: "Sin disponibilidad" });
+    assert.deepEqual(repo.getWebOrderUpdates("store-1"), [{ id: rejected.id, status: "REJECTED" }]);
   } finally {
     repo.close();
     for (const suffix of ["", "-wal", "-shm"])

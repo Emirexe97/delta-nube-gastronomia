@@ -31,6 +31,9 @@ test("catalog migration groups existing pizza formats and leaves prior order sna
       prices: [{ priceListCode: "SALON", amountMinor: 900000 }],
     });
     repo.db.exec(`
+      -- The legacy schema predates the web catalog triggers that read these columns.
+      DROP TRIGGER web_catalog_revision_half_groups_update;
+      DROP TRIGGER web_catalog_revision_products_update;
       ALTER TABLE categories DROP COLUMN half_and_half_groups_json;
       ALTER TABLE categories DROP COLUMN default_half_and_half_group_id;
       ALTER TABLE products DROP COLUMN half_and_half_group_override;

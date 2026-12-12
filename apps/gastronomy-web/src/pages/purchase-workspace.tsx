@@ -125,12 +125,7 @@ export function PurchaseWorkspace(props: BoardProps) {
     <>
       <header className="pur-head">
         <div>
-          <p className="pur-kicker">Gestión &nbsp;/&nbsp; Inventario</p>
           <h2>Compras e ingresos</h2>
-          <p className="pur-copy">
-            Consultá los ingresos de mercadería, sus comprobantes y los costos
-            de cada proveedor.
-          </p>
         </div>
         <Button variant="secondary" onClick={props.create}>
           <Plus size={16} weight="bold" /> Registrar ingreso

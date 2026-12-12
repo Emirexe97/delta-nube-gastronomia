@@ -18,6 +18,7 @@ import type {
   PriceBooksDto,
 } from "@gastronomy/contracts";
 import "./price-books-overview.css";
+import { SortHeader, useTableSort } from "./table-sort";
 
 export const priceBookChannels = [
   { code: "SALON", label: "Salón", Icon: ForkKnife },
@@ -133,6 +134,13 @@ export function PriceBooksOverview({
   onDiscard,
 }: OverviewProps) {
   const locked = busy || dirty;
+  const sort = useTableSort();
+  const sortedBooks = sort.rows(data.books, {
+    name: (book) => book.name,
+    variation: (book) => book.adjustmentBps,
+    rounding: (book) => book.roundingIncrementMinor ?? 1,
+    type: (book) => book.isBase ? "Lista base" : "Lista derivada",
+  });
   return (
     <section className="pb-view" aria-label="Listas de precios">
       <header className="pb-top">
@@ -178,14 +186,14 @@ export function PriceBooksOverview({
             <table aria-label="Reglas de las listas de precios">
               <thead>
                 <tr>
-                  <th scope="col">Lista</th>
-                  <th scope="col">Variación</th>
-                  <th scope="col">Redondeo</th>
+                  <SortHeader sort={sort} column="name">Lista</SortHeader>
+                  <SortHeader sort={sort} column="variation">Variación</SortHeader>
+                  <SortHeader sort={sort} column="rounding">Redondeo</SortHeader>
                   <th scope="col">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {data.books.map((book) => {
+                {sortedBooks.map((book) => {
                   const Icon = book.isBase ? BookOpen : Stack;
                   return (
                     <tr

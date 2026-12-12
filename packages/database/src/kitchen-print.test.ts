@@ -24,6 +24,60 @@ function withRepository(
   }
 }
 
+test("la primera cuenta no es una reimpresión de cocina y viceversa", () => {
+  for (const first of ["CUSTOMER_BILL", "KITCHEN_ORDER"] as const) {
+    withRepository((repo) => {
+      const id = makeOrder(repo);
+      const second = first === "KITCHEN_ORDER" ? "CUSTOMER_BILL" : "KITCHEN_ORDER";
+      repo.markPrintJob(repo.queuePrint(id, first).jobId, "PRINTED");
+      const job = repo.queuePrint(id, second);
+      assert.equal(repo.getPrintOrder(job.jobId).isReprint, false);
+      repo.markPrintJob(job.jobId, "PRINTED");
+      assert.equal(repo.getPrintOrder(repo.queuePrint(id, second).jobId).isReprint, true);
+    });
+  }
+});
+
+test("confirmar que salió no reenvía, no duplica intentos y conserva el alcance original", () => {
+  withRepository((repo) => {
+    const id = makeOrder(repo);
+    const job = repo.queuePrint(id, "KITCHEN_ORDER");
+    const item = repo.getOrder(id).items[0]!;
+    repo.updateOrderItemQuantity({ orderId: id, itemId: item.id, quantity: 2 });
+    repo.confirmPrintReceived(job.jobId);
+    assert.throws(() => repo.confirmPrintReceived(job.jobId), /resuelto/);
+    assert.equal(repo.getOrder(id).kitchenPrintedQuantities?.[item.id], 1);
+    const next = repo.queuePrint(id, "KITCHEN_ORDER", "ADDED");
+    assert.equal(repo.getPrintOrder(next.jobId).items[0]?.quantity, 1);
+    repo.markPrintJob(next.jobId, "FAILED", "Tiempo agotado");
+    repo.confirmPrintReceived(next.jobId);
+    const saved = repo.getOrder(id);
+    assert.equal(saved.printCount, 2);
+    assert.equal(saved.printAttemptCount, 2);
+    assert.equal(saved.kitchenPrintedQuantities?.[item.id], 2);
+    assert.equal(saved.payments.length, 0);
+    assert.equal(repo.bootstrap().printJobs.filter(j => j.status === "PRINTED").length, 2);
+    assert.equal((repo.db.prepare("SELECT count(*) AS n FROM audit_log WHERE action='PRINT_RECEIPT_CONFIRMED'").get() as { n: number }).n, 2);
+  });
+});
+
+test("cancelar la vista previa de un reintento conserva el pendiente y sus intentos", () => {
+  withRepository((repo) => {
+    const id = makeOrder(repo);
+    const failed = repo.queuePrint(id, "KITCHEN_ORDER");
+    repo.markPrintJob(failed.jobId, "FAILED", "Impresora desconectada");
+    const pending = repo.queuePrint(id, "CUSTOMER_BILL");
+    for (const job of [failed, pending]) {
+      const prior = repo.bootstrap().printJobs.find(j => j.id === job.jobId)!;
+      const retry = repo.preparePrintRetry(job.jobId);
+      assert.throws(() => repo.confirmPrintReceived(job.jobId), /resuelto|curso/);
+      repo.discardPrintJob(job.jobId, retry.previousStatus);
+      assert.deepEqual(repo.bootstrap().printJobs.find(j => j.id === job.jobId), prior);
+    }
+    assert.equal(repo.getOrder(id).printCount, 0);
+  });
+});
+
 function makeOrder(repository: SqliteGastronomyRepository) {
   const session = repository.openCashSession({ openingAmountMinor: 0 });
   const order = repository.createOrder({

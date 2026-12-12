@@ -8,6 +8,8 @@ import type {
 } from "@gastronomy/contracts";
 import type { Permission } from "@gastronomy/domain";
 import { countPendingCashOrders, formatMoney, localDateValue } from "./lib";
+import { ownerAnswer, type OwnerReaders } from "./pos-assistant-owner";
+import { rankProductSales } from "./product-ranking";
 
 export type PosAssistantCategory = "caja" | "ventas" | "operacion" | "guia";
 export interface PosAssistantQuestion {
@@ -19,7 +21,7 @@ export interface PosAssistantQuestion {
 
 export const POS_ASSISTANT_QUESTIONS: readonly PosAssistantQuestion[] = POS_AI_INTENTS;
 
-export interface PosAssistantContext {
+export interface PosAssistantContext extends Partial<OwnerReaders> {
   data: BootstrapDto;
   getDetailedReport?: (filters: ReportFilters) => Promise<DetailedReportDto>;
   getCashSessionReport?: (
@@ -77,6 +79,9 @@ export async function answerPosQuestion(
   const session = data.cashSession;
   const today = session?.businessDate ?? localDateValue();
 
+  if (question.id.startsWith("owner-")) {
+    return result(await ownerAnswer(question.id, context, today), question.id, "report");
+  }
   if (question.id === "cash-status") {
     return result(
       session
@@ -199,13 +204,10 @@ export async function answerPosQuestion(
       "report",
     );
   }
-  const products = [...report.byProduct].sort(
-    (a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, "es"),
-  );
+  const products = rankProductSales(report.byProduct, 5);
   return result(
     products.length
       ? `Productos más vendidos (${dayLabel(filters.dateFrom)} a ${dayLabel(filters.dateTo)}): ${products
-          .slice(0, 5)
           .map((item) => `${item.name}: ${item.quantity.toLocaleString("es-AR")} ${item.quantity === 1 ? "unidad" : "unidades"}`)
           .join(" · ")}`
       : `No hay productos vendidos entre ${dayLabel(filters.dateFrom)} y ${dayLabel(filters.dateTo)}.`,

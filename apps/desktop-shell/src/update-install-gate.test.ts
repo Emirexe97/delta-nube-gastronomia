@@ -47,3 +47,15 @@ test("restore blocks update admission; install error releases admission for subs
   gate.beginInstall(closed);
   assert.equal(gate.installationInProgress, true);
 });
+test("business sign-out atomically excludes data work, restores and updates", () => {
+  const gate = new UpdateInstallGate();
+  const completed = gate.enterOperation();
+  assert.throws(() => gate.beginBusinessSignOut(), /termine la operación/);
+  completed();
+  const signOutFinished = gate.beginBusinessSignOut();
+  assert.throws(() => gate.enterOperation(), /cerrando la sesión/);
+  assert.throws(() => gate.beginRestore(), /operación actual/);
+  assert.throws(() => gate.beginInstall(() => ({ permitted: true, cashOpen: false })), /terminen las operaciones/);
+  signOutFinished();
+  gate.enterOperation()();
+});

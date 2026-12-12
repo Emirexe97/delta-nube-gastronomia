@@ -132,8 +132,19 @@ export function handleWaiterRequest(
         repo.revokeWaiterSession(token);
         return { revoked: true };
       case "waiter.submitBatch": {
-        const result = repo.submitWaiterBatch(token, readBatch(p));
+        const input = readBatch(p);
+        const result = repo.submitWaiterBatch(token, input);
         if (result.created && result.printJobId) dispatch(result.printJobId);
+        if (result.created && result.orderId) {
+          // The mutation already committed. A failed, changed or oversized
+          // table read must never turn the receipt into a rejection.
+          try {
+            const table = repo.getWaiterTable(token, { tableId: input.tableId });
+            if (table.orderId === result.orderId && table.tableId === input.tableId &&
+                Buffer.byteLength(JSON.stringify(table)) <= 128 * 1024)
+              return { ...result, table };
+          } catch { /* Mobile falls back to its usual authorized table read. */ }
+        }
         return result;
       }
       default:

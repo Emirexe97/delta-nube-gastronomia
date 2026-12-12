@@ -11,6 +11,8 @@ const expected: Record<string, string> = {
   CUSTOMER_MERGE_RECEIVED: "Datos de cliente incorporados",
   FINANCE_EXPENSE_PAID: "Gasto pagado",
   FINANCE_RECURRING_STOPPED: "Gasto recurrente detenido",
+  WAITER_BATCH_CONFIRMED: "Comanda del mozo confirmada",
+  WAITER_BATCH_REJECTED: "Comanda del mozo rechazada",
 };
 describe("vocabulario de auditoría", () => {
   for (const [action, label] of Object.entries(expected))
@@ -25,13 +27,15 @@ describe("vocabulario de auditoría", () => {
       expect(auditActionLabel(action), action).not.toBe(fallback);
     }
   });
-  it("traduce entidades financieras y mantiene visible un código futuro desconocido", () => {
+  it("traduce los registros sin mostrar códigos internos en las filas", () => {
+    expect(auditEntityLabel("FINANCE_BOOK")).toBe("Libro de gestión financiera");
+    expect(auditEntityLabel("WAITER_BATCH")).toBe("Comanda del mozo");
     expect(auditEntityLabel("FINANCE_EXPENSE")).toBe("Gasto");
     expect(auditEntityLabel("FINANCE_RECURRING")).toBe("Gasto recurrente");
     expect(auditEntityLabel("CASH_MOVEMENT")).toBe("Movimiento de caja");
     expect(auditEntityLabel("ORDER_ITEM")).toBe("Producto del pedido");
     expect(auditActionLabel("FUTURE_EVENT")).toBe("Future event");
-    expect(auditEntityLabel("FUTURE_ENTITY")).toBe("FUTURE_ENTITY");
+    expect(auditEntityLabel("FUTURE_ENTITY")).toBe("Otro registro");
   });
   it("explica permisos existentes sin alterar autorización", () => {
     expect(permissionLabel("finance.manage")).toBe(
@@ -40,6 +44,7 @@ describe("vocabulario de auditoría", () => {
     expect(permissionLabel("customers.manage")).toBe("Administrar clientes");
     expect(permissionLabel("orders.edit")).toBe("Editar pedidos");
     expect(permissionLabel(null)).toBe("—");
-    expect(permissionLabel("future.permission")).toBe("future.permission");
+    expect(permissionLabel("orders.create")).toBe("Crear pedidos");
+    expect(permissionLabel("future.permission")).toBe("Otro permiso");
   });
 });

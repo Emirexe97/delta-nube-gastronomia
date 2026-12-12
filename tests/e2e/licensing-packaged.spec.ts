@@ -1,11 +1,12 @@
 import { launchConfiguredPos } from "./pos-fixture";
 import {
+  _electron,
   test,
   expect,
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { randomBytes, generateKeyPairSync } from "node:crypto";
+import { randomBytes, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   createServer as createHttpServer,
   request as httpRequest,
@@ -88,6 +89,8 @@ test.beforeAll(async () => {
   await readFile(join(appDirectory, "dist", "main.js"));
   await readFile(join(appDirectory, "renderer", "index.html"));
   await readFile(packageApp);
+  // This disposable --dir fixture must never contact the configured update feed.
+  await writeFile(join(appDirectory, "updates-config.json"), JSON.stringify({ enabled: false }));
 
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   adminToken = randomBytes(48).toString("base64url");
@@ -236,12 +239,38 @@ test("packaged runtime enforces expired writes, preserves read access, and resum
   await rename(originalExe, renamed);
   const userData = join(profile, "packaged-user-data");
   await mkdir(userData, { recursive: true });
+  // Seed the exact pre-session-schema profile shape with a lease minted by
+  // this disposable authority. Omitted businessSession must migrate to LEGACY.
+  // Boot once before minting the short 30-second grace lease so Windows cold
+  // start time cannot consume the expiration window.
+  app = await _electron.launch({
+    executablePath: renamed,
+    args: [`--user-data-dir=${userData}`], cwd: buildOutput,
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: join(profile, "ca.cert.pem"), GASTRONOMY_WEB_PROVISION_URL: panelUrl, GASTRONOMY_WAITER_PROVISION_URL: panelUrl, GASTRONOMY_WEB_ORDERS_URL: panelUrl },
+  });
+  await app.firstWindow();
+  await app.close();
+  app = undefined;
+  const legacyInstallationId = randomUUID();
+  const legacyActivation = await fetch(`http://127.0.0.1:${servicePort}/v1/activate`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: activationCode, installationId: legacyInstallationId }),
+  });
+  expect(legacyActivation.status).toBe(200);
+  const { token: legacyToken } = await legacyActivation.json() as { token: string };
+  const { verifyLease } = await import(pathToFileURL(resolve(root, "packages/licensing/dist/index.js")).href);
+  const legacyLease = verifyLease(legacyToken, JSON.parse(await readFile(join(buildOutput, "resources", "app", "licensing-config.json"), "utf8")).publicKey, legacyInstallationId);
+  await writeFile(join(userData, "license-state.json"), JSON.stringify({
+    schema: 1, installationId: legacyInstallationId, token: legacyToken,
+    lastTrustedTime: Date.now(), maxSeenWallClock: Date.now(),
+    lastVerifiedAt: legacyLease.issuedAt, revision: legacyLease.revision,
+  }));
   // Require the app's real packaged state before any test writes through IPC.
   app = await launchConfiguredPos({
     executablePath: renamed,
     args: [`--user-data-dir=${userData}`],
     cwd: buildOutput,
-    env: { ...process.env, NODE_EXTRA_CA_CERTS: join(profile, "ca.cert.pem") },
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: join(profile, "ca.cert.pem"), GASTRONOMY_WEB_PROVISION_URL: panelUrl, GASTRONOMY_WAITER_PROVISION_URL: panelUrl, GASTRONOMY_WEB_ORDERS_URL: panelUrl },
     dumpio: true,
   });
   const packagedApp = app;
@@ -302,12 +331,10 @@ test("packaged runtime enforces expired writes, preserves read access, and resum
   const status0 = await packagedPage.evaluate(() =>
     window.gastronomy.getLicenseStatus(),
   );
-  expect(status0).toMatchObject({ state: "UNACTIVATED", canOperate: false });
-  const activated = await packagedPage.evaluate(
-    (code) => window.gastronomy.activateLicense({ code }),
-    activationCode,
-  );
-  expect(activated).toMatchObject({ state: "GRACE", canOperate: true });
+  expect(status0).toMatchObject({ state: "GRACE", canOperate: true, businessSession: "LEGACY" });
+  expect(JSON.parse(await readFile(join(userData, "license-state.json"), "utf8"))).toMatchObject({
+    businessSession: "LEGACY", boundLicenseId: licenseId,
+  });
   const opened = await packagedPage.evaluate(() =>
     window.gastronomy.openCashSession({
       openingAmountMinor: 0,
@@ -317,7 +344,7 @@ test("packaged runtime enforces expired writes, preserves read access, and resum
   const snapshot = await packagedPage.evaluate(() =>
     window.gastronomy.bootstrap(),
   );
-  const expiresAt = Date.parse(activated.graceUntil!);
+  const expiresAt = Date.parse(status0.graceUntil!);
   while (Date.now() < expiresAt)
     await delay(Math.min(500, Math.max(50, expiresAt - Date.now())));
   let expired:
@@ -446,7 +473,7 @@ test("packaged runtime enforces expired writes, preserves read access, and resum
   );
 });
 
-test("owner panel approves a packaged device without codes, suspends it and preserves offline access", async ({
+test("legacy pending packaged request can be approved; suspension and offline access persist", async ({
   browser,
 }, testInfo) => {
   await app?.close();
@@ -461,49 +488,66 @@ test("owner panel approves a packaged device without codes, suspends it and pres
       env: {
         ...process.env,
         NODE_EXTRA_CA_CERTS: join(profile, "ca.cert.pem"),
+        GASTRONOMY_WEB_PROVISION_URL: panelUrl,
+        GASTRONOMY_WAITER_PROVISION_URL: panelUrl,
+        GASTRONOMY_WEB_ORDERS_URL: panelUrl,
       },
     });
+  // Create the old encrypted identity using this Electron build's real
+  // safeStorage/DPAPI, then record a genuine pending request at the local API.
+  const seedApp = await _electron.launch({
+    executablePath: join(buildOutput, "GastronomyLicenseTest.exe"),
+    args: [`--user-data-dir=${userData}`], cwd: buildOutput,
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: join(profile, "ca.cert.pem"), GASTRONOMY_WEB_PROVISION_URL: panelUrl, GASTRONOMY_WAITER_PROVISION_URL: panelUrl },
+  });
+  app = seedApp;
+  await seedApp.firstWindow();
+  const device = generateKeyPairSync("ed25519");
+  const publicKey = device.publicKey.export({ type: "spki", format: "pem" }).toString();
+  const privateKey = device.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const encryptedPrivateKey = await seedApp.evaluate(({ safeStorage }, pem: string) =>
+    safeStorage.encryptString(pem).toString("base64"), privateKey,
+  );
+  await seedApp.close();
+  app = undefined;
+  const installationId = randomUUID();
+  const { devicePublicKeyFingerprint, signDeviceProof } = await import(pathToFileURL(resolve(root, "packages/licensing/dist/index.js")).href);
+  const keyFingerprint = devicePublicKeyFingerprint(publicKey);
+  const challengeResponse = await fetch(`http://127.0.0.1:${servicePort}/v2/devices/challenge`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ installationId, publicKey, purpose: "request" }),
+  });
+  expect(challengeResponse.status).toBe(200);
+  const challenge = await challengeResponse.json() as { challengeId: string; nonce: string };
+  const signature = signDeviceProof({ purpose: "request", challengeId: challenge.challengeId, nonce: challenge.nonce, installationId, keyFingerprint, businessName: "E2E Panel Café" }, privateKey);
+  const requestResponse = await fetch(`http://127.0.0.1:${servicePort}/v2/devices/request`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ installationId, publicKey, businessName: "E2E Panel Café", challengeId: challenge.challengeId, signature }),
+  });
+  expect(requestResponse.status).toBe(200);
+  const requestResult = await requestResponse.json() as { request: { id: string; status: "PENDING" } };
+  await writeFile(join(userData, "license-state.json"), JSON.stringify({
+    schema: 1, installationId, token: null, lastTrustedTime: 0,
+    maxSeenWallClock: Date.now(), lastVerifiedAt: null, revision: 0,
+  }));
+  await writeFile(join(userData, "device-identity.json"), JSON.stringify({
+    schema: 1, publicKey, encryptedPrivateKey,
+    enrollment: { requestId: requestResult.request.id, status: "PENDING", keyFingerprint, businessName: "E2E Panel Café" },
+  }));
   app = await launch();
   expect(await app.evaluate(({ app }) => app.isPackaged)).toBe(true);
   page = await app.firstWindow();
+  const pending = await page.evaluate(() => window.gastronomy.getLicenseStatus());
+  expect(pending).toMatchObject({ state: "UNACTIVATED", canOperate: false, businessSession: "LEGACY", enrollment: { status: "PENDING" } });
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().forEach((w) => w.hide()),
   );
   await page.getByRole("link", { name: "Configuración", exact: true }).click();
   await page.getByRole("tab", { name: "Licencia", exact: true }).click();
   const client = page.locator("#settings-license");
-  await expect(client.getByPlaceholder("Código de activación")).toHaveCount(0);
-  await client.getByPlaceholder("Nombre del negocio").fill("E2E Panel Café");
-  await client
-    .getByRole("checkbox", { name: "Crear mi página de pedidos al habilitar el negocio" })
-    .uncheck();
-  await client
-    .getByRole("button", { name: "Solicitar habilitación", exact: true })
-    .click();
-  await expect
-    .poll(
-      async () =>
-        (await page!.evaluate(() => window.gastronomy.getLicenseStatus()))
-          .enrollment?.status,
-    )
-    .toBe("PENDING");
-  const pending = await page.evaluate(() =>
-    window.gastronomy.getLicenseStatus(),
-  );
-  expect(pending).toMatchObject({
-    state: "UNACTIVATED",
-    canOperate: false,
-    enrollment: { status: "PENDING" },
-  });
-  expect(pending.enrollment?.keyFingerprint).toHaveLength(64);
-  await expect(
-    page.evaluate(() =>
-      window.gastronomy.openCashSession({
-        openingAmountMinor: 0,
-        note: "Should remain denied",
-      }),
-    ),
-  ).rejects.toThrow(/licencia|habilitación/i);
+  const pendingStatus = await page.evaluate(() => window.gastronomy.getLicenseStatus());
+  expect(pendingStatus).toMatchObject({ businessSession: "LEGACY", enrollment: { status: "PENDING" } });
+  expect(pendingStatus.enrollment?.keyFingerprint).toHaveLength(64);
   const identityBytes = await readFile(
     join(userData, "device-identity.json"),
     "utf8",
@@ -523,18 +567,16 @@ test("owner panel approves a packaged device without codes, suspends it and pres
   await expect(
     owner.getByRole("heading", { name: "Licencias", exact: true }),
   ).toBeVisible();
+  const dialog = owner.getByRole("dialog");
   const requestedRow = owner
     .locator("#requestsBody tr")
     .filter({ hasText: pending.installationId });
   await expect(requestedRow).toContainText(pending.enrollment!.keyFingerprint!);
   await requestedRow.getByRole("button", { name: "Revisar" }).click();
-  const dialog = owner.getByRole("dialog");
   await dialog.getByRole("checkbox", { name: /Comparé esta huella/ }).check();
   await dialog.getByLabel("Cómo asignar la licencia").selectOption("new");
   await dialog.locator('[name="reason"]').fill("Aprobación de prueba aislada");
-  await dialog
-    .getByRole("button", { name: "Aprobar solicitud", exact: true })
-    .click();
+  await dialog.getByRole("button", { name: "Aprobar solicitud", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await owner.locator("details.legacy-licenses > summary").click();
   const licenseRow = owner
@@ -543,7 +585,6 @@ test("owner panel approves a packaged device without codes, suspends it and pres
   await expect(licenseRow).toContainText("Sin vencimiento");
   await client
     .getByRole("button", { name: "Verificar habilitación", exact: true })
-    .last()
     .click();
   await expect
     .poll(
@@ -552,9 +593,7 @@ test("owner panel approves a packaged device without codes, suspends it and pres
           .state,
     )
     .toBe("ACTIVE");
-  await expect(
-    client.getByText("Sin vencimiento", { exact: true }).first(),
-  ).toBeVisible();
+  await expect(client.getByText("Sin vencimiento", { exact: true }).first()).toBeVisible();
   const encryptedIdentityBeforeRestart =
     JSON.parse(identityBytes).encryptedPrivateKey;
 

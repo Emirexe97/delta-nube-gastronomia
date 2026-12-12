@@ -112,7 +112,7 @@ const expectedByRole: Record<string, string> = {
   ADMIN: "Acceso total",
   WAITER: "Crear pedidos · Editar pedidos · Reimprimir comandas",
   CASHIER:
-    "Crear pedidos · Editar pedidos · Reimprimir comandas · Abrir caja · Cerrar caja · Registrar gastos · Registrar retiros · Ver informes",
+    "Crear pedidos · Editar pedidos · Reimprimir comandas · Cobrar pedidos · Abrir caja · Cerrar caja · Registrar gastos · Registrar retiros · Ver informes",
   MANAGER: "Todas las operaciones excepto administrar usuarios",
   DELIVERY_DRIVER: "Sin permisos asignados",
 };

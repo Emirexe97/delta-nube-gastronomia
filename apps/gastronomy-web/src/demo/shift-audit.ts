@@ -11,6 +11,7 @@ import type {
   ShiftOrderAuditDto,
   ShiftOrderAuditInput,
 } from "@gastronomy/contracts";
+import { sortShiftOrders, sortShiftMovements } from "@gastronomy/domain";
 
 export type DemoOrderEvent = Pick<
   AuditEntryDto,
@@ -270,8 +271,8 @@ export function getShiftAudit(s: State, input: ShiftAuditInput): ShiftAuditDto {
     );
   return {
     session: summary,
-    orders: rows.slice(start, start + pageSize),
-    movements: events.slice(start, start + pageSize),
+    orders: sortShiftOrders(rows, input.sort).slice(start, start + pageSize),
+    movements: sortShiftMovements(events, input.sort).slice(start, start + pageSize),
     totalCount,
     page,
     pageSize,

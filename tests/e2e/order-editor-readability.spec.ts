@@ -733,7 +733,7 @@ test("Nueva orden: ayuda y modos rápido/programado legibles; cancelar conserva 
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   const baseline = await snapshot();
   await page.keyboard.press("F3");
-  const create = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const create = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(create).toBeVisible();
   await settle();
   const observations = [];

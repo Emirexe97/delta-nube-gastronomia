@@ -58,7 +58,7 @@ test.afterAll(async () => {
 
 async function openHarness(
   page: Page,
-  permissions: "reports" | "limited" = "reports",
+  permissions: "reports" | "limited" | "finance" = "reports",
 ) {
   const requests: string[] = [];
   page.on("request", (request) => {
@@ -228,6 +228,35 @@ test("una intención restringida o desconocida no revela datos del informe", asy
   ).toHaveLength(0);
 });
 
+test("sugiere el ranking local de siete días sin inventar un período ni gastar otra consulta", async ({
+  page,
+}) => {
+  const { assistant, requests } = await openHarness(page);
+  await sendAi(page, "¿Cuál es el producto más vendido?", {
+    ok: true,
+    questionId: null,
+    remaining: { user: 3, merchant: 8 },
+  });
+  await expect(assistant.getByRole("status")).toContainText("últimos 7 días");
+  await expect(assistant.locator(".pos-assistant__answer")).toHaveCount(0);
+  await assistant
+    .getByRole("button", { name: /Cuáles fueron los productos más vendidos/ })
+    .click();
+  await expect(assistant.locator(".pos-assistant__answer")).toContainText(
+    "01/11/2026 y 07/11/2026",
+  );
+  await assistant.getByRole("button", { name: "Fijar en Resumen" }).click();
+  await expect(
+    assistant.getByRole("button", { name: "Quitar de Resumen" }),
+  ).toBeVisible();
+  const counts = await page.evaluate(() => {
+    const harness = (window as any).__posAssistantHarness;
+    return [harness.aiCalls.length, harness.reportCalls.length];
+  });
+  expect(counts).toEqual([1, 1]);
+  expect(requests).toEqual([]);
+});
+
 test("un 429 deja disponibles las preguntas frecuentes locales", async ({
   page,
 }) => {
@@ -260,4 +289,129 @@ test("un 429 deja disponibles las preguntas frecuentes locales", async ({
     ),
   ).toHaveLength(1);
   expect(requests).toEqual([]);
+});
+
+test("la IA selecciona los cuatro indicadores de Resumen y consulta sólo datos locales autorizados", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const { assistant, requests } = await openHarness(page, "finance");
+  const today = await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+  const indicators = [
+    {
+      id: "owner-channel-margin",
+      question:
+        "¿Qué canal deja más margen bruto este mes: salón, retiro o envío?",
+      terms: ["margen bruto total estimado: Salón", "retiro", "50%"],
+      method: "financeReportCalls",
+      expectedInput: {
+        from: `${today.slice(0, 7)}-01`,
+        to: today,
+        readOnly: true,
+      },
+    },
+    {
+      id: "owner-pace",
+      question:
+        "¿Cómo viene el ritmo de pedidos de este turno comparado con otros días a esta hora?",
+      terms: ["12 pedidos", "turnos comparables", "50%"],
+      method: "ownerPaceCalls",
+    },
+    {
+      id: "owner-dining",
+      question:
+        "¿Cuántos comensales hubo hoy, cuánto consumieron por persona y cuánto tiempo ocuparon la mesa?",
+      terms: ["9 comensales", "permanencia típica: 45 min"],
+      method: "diningPerformanceCalls",
+    },
+    {
+      id: "owner-exceptions",
+      question:
+        "¿Cuánto hubo en descuentos, devoluciones y pedidos cancelados hoy?",
+      terms: ["descuentos de pedido: 1", "devoluciones: 1", "cancelaciones: 1"],
+      method: "ownerExceptionsCalls",
+    },
+  ] as const;
+
+  for (const indicator of indicators) {
+    await sendAi(page, indicator.question, {
+      ok: true,
+      questionId: indicator.id,
+      remaining: { user: 4, merchant: 9 },
+    });
+    const answer = assistant.locator(".pos-assistant__answer");
+    for (const term of indicator.terms)
+      await expect(answer).toContainText(new RegExp(term, "i"));
+    const data = await page.evaluate(
+      () => (window as any).__posAssistantHarness,
+    );
+    expect(data.aiCalls).toHaveLength(indicators.indexOf(indicator) + 1);
+    expect(Object.keys(data.aiCalls.at(-1)).sort()).toEqual([
+      "pin",
+      "requestId",
+      "staffNumber",
+      "text",
+    ]);
+    expect(data.aiCalls.at(-1).text).toBe(indicator.question);
+    expect(data[indicator.method]).toHaveLength(1);
+    if ("expectedInput" in indicator)
+      expect(data[indicator.method][0]).toEqual(indicator.expectedInput);
+    await assistant
+      .getByRole("searchbox", { name: "Buscar una pregunta" })
+      .fill("");
+  }
+  expect(requests).toEqual([]);
+});
+
+test("el indicador de margen requiere finance.view y no expone datos financieros", async ({
+  page,
+}) => {
+  const { assistant, requests } = await openHarness(page, "reports");
+  await sendAi(page, "¿Qué canal me deja más?", {
+    ok: true,
+    questionId: "owner-channel-margin",
+    remaining: { user: 4, merchant: 9 },
+  });
+  await expect(assistant.getByRole("status")).toContainText(
+    "no está disponible para tu usuario",
+  );
+  const data = await page.evaluate(() => (window as any).__posAssistantHarness);
+  expect(data.financeReportCalls).toHaveLength(0);
+  expect(data.aiCalls).toHaveLength(1);
+  expect(Object.keys(data.aiCalls[0]).sort()).toEqual([
+    "pin",
+    "requestId",
+    "staffNumber",
+    "text",
+  ]);
+  expect(requests).toEqual([]);
+});
+
+test("si la IA no reconoce un pedido de anulaciones ofrece períodos explícitos sin gastar otro cupo", async ({
+  page,
+}) => {
+  const { assistant } = await openHarness(page);
+  await sendAi(page, "¿Qué anulaciones hubo ayer?", {
+    ok: true,
+    questionId: null,
+    remaining: { user: 3, merchant: 8 },
+  });
+  await expect(assistant.getByRole("status")).toContainText(
+    "sin gastar otro cupo",
+  );
+  await expect(assistant.locator(".pos-assistant__answer")).toHaveCount(0);
+  await assistant
+    .getByRole("button", { name: /descuentos.*últimos 7 días/i })
+    .click();
+  await expect(assistant.locator(".pos-assistant__answer")).toContainText(
+    "01/11/2026 – 07/11/2026",
+  );
+  const data = await page.evaluate(() => (window as any).__posAssistantHarness);
+  expect(data.ownerExceptionsCalls).toEqual([
+    { dateFrom: "2026-11-01", dateTo: "2026-11-07" },
+  ]);
+  expect(data.aiCalls).toHaveLength(1);
 });

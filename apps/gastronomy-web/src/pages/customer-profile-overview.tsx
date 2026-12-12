@@ -12,6 +12,7 @@ import {
   statusLabels,
   typeLabels,
 } from "../lib";
+import { SortHeader, type TableSort } from "../components/table-sort";
 
 export function CustomerProfileHeading({
   customer,
@@ -98,6 +99,7 @@ export function CustomerProfileHistory({
   onPageChange,
   canRepeat,
   onRepeat,
+  sort,
 }: {
   history?: CustomerProfileDto["history"];
   page: number;
@@ -106,6 +108,7 @@ export function CustomerProfileHistory({
   onPageChange: (page: number) => void;
   canRepeat: (order: OrderDto) => boolean;
   onRepeat: (order: OrderDto) => void;
+  sort: TableSort;
 }) {
   const current = history?.page === page ? history : undefined;
   return (
@@ -131,18 +134,12 @@ export function CustomerProfileHistory({
           <table aria-label="Pedidos del cliente">
             <thead>
               <tr>
-                {[
-                  "Pedido",
-                  "Fecha y hora",
-                  "Canal",
-                  "Estado",
-                  "Pago",
-                  "Total",
-                ].map((col) => (
-                  <th scope="col" key={col}>
-                    {col}
-                  </th>
-                ))}
+                <SortHeader scope="col" sort={sort} column="number">Pedido</SortHeader>
+                <SortHeader scope="col" sort={sort} column="date">Fecha y hora</SortHeader>
+                <SortHeader scope="col" sort={sort} column="channel">Canal</SortHeader>
+                <SortHeader scope="col" sort={sort} column="status">Estado</SortHeader>
+                <SortHeader scope="col" sort={sort} column="payment">Pago</SortHeader>
+                <SortHeader scope="col" sort={sort} column="total">Total</SortHeader>
               </tr>
             </thead>
             <tbody>

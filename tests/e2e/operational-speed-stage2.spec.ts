@@ -30,7 +30,7 @@ test.afterEach(async () => {
 async function startDraft(type: "TAKEAWAY" | "DELIVERY" = "TAKEAWAY") {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press(type === "DELIVERY" ? "F4" : "F3");
-  const create = page.getByRole("dialog", { name: type === "DELIVERY" ? "Nuevo Envío" : "Nuevo Para retirar" });
+  const create = page.getByRole("dialog", { name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar" });
   await create.getByRole("button", { name: "Cargar productos primero", exact: true }).click();
   const editor = page.getByRole("dialog", { name: new RegExp(type === "DELIVERY" ? "Pedido #\\d+ · Envío" : "Pedido #\\d+ · Para retirar") });
   await expect(editor).toBeVisible();

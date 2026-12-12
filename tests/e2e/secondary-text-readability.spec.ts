@@ -367,7 +367,7 @@ for (const width of [1100, 1366]) {
     await page.getByLabel("Hasta", { exact: true }).fill(fixture.date);
     await page.getByRole("combobox").selectOption("CASH_EXPENSE");
     await page
-      .getByPlaceholder("Entidad, usuario o motivo")
+      .getByLabel("Buscar", { exact: true })
       .fill("US07 gasto de caja para auditoría");
     await expect(
       page.getByText("US07 gasto de caja para auditoría", { exact: true }),

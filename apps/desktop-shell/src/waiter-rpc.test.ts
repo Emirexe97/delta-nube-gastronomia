@@ -95,6 +95,20 @@ test("waiter RPC forwards print mode, table reads, and dispatches successful rep
   assert.deepEqual(dispatched, ["job-1"]);
 });
 
+test("new batch can return its authorized table without another round trip or changing the receipt on failure", () => {
+  const req = request([line()]);
+  const receipt = { created: true, orderId: "order-1", status: "QUEUED", printJobId: "job" };
+  const table = { tableId: "table-1", orderId: "order-1", items: [] };
+  const run = (getWaiterTable: () => unknown, result = receipt) =>
+    handleWaiterRequest({ submitWaiterBatch: () => result, getWaiterTable } as any, req, () => {});
+  assert.deepEqual(run(() => table), { ...receipt, table });
+  assert.deepEqual(run(() => { throw new Error("closed"); }), receipt);
+  assert.deepEqual(run(() => ({ ...table, orderId: "other" })), receipt);
+  assert.deepEqual(run(() => ({ ...table, items: ["x".repeat(512 * 1024)] })), receipt);
+  const duplicate = { ...receipt, created: false };
+  assert.deepEqual(run(() => table, duplicate), duplicate);
+});
+
 test("waiter RPC rejects invalid print modes and reprint scopes", () => {
   const repo = { submitWaiterBatch: () => ({ created: false }), reprintWaiterTable: () => ({ created: false }) } as any;
   const invalidBatch = request([line()]);

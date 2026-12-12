@@ -80,6 +80,7 @@
 #orders-panel-web .wb-items th:nth-child(4) { width: 26%; }
 #orders-panel-web .wb-items th:nth-child(5) { width: 6%; }
 #orders-panel-web .wb-iname { font-size: 13px; font-weight: 650; }
+#orders-panel-web .wb-complex-selection { display: grid; margin-top: 3px; font-size: 11px; line-height: 1.4; color: #385565; }
 #orders-panel-web .wb-quiet { color: #607580; font-size: 11px; }
 #orders-panel-web .wb-blank { color: #84939a; }
 #orders-panel-web .wb-del { display: inline-flex; align-items: center; justify-content: center; color: #6d7d84; background: #fff; border: 1px solid #d8e1e5; border-radius: 5px; padding: 6px; }

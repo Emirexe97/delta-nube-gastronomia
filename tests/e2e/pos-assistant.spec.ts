@@ -102,7 +102,7 @@ test("el asistente offline se abre desde la topbar, resuelve una pregunta y perm
     name: "Buscar una pregunta",
   });
   await expect(search).toBeFocused();
-  await expect(assistant.getByRole("listitem")).toHaveCount(10);
+  await expect(assistant.getByRole("listitem")).toHaveCount(16);
 
   const question = assistant.getByRole("button", {
     name: "¿Cuánto vendimos hoy?",
@@ -130,6 +130,28 @@ test("el asistente offline se abre desde la topbar, resuelve una pregunta y perm
     });
   }
 
+  await search.fill("¿Cómo viene el turno?");
+  await assistant.getByRole("button", { name: /ritmo de pedidos/ }).click();
+  await expect(answer).toContainText("1 pedido confirmado");
+  await expect(answer).toContainText("mínimo de 3 turnos");
+  await search.fill("devoluciones");
+  await assistant
+    .getByRole("button", { name: /descuentos.*cancelados hoy/ })
+    .click();
+  await expect(answer).toContainText("Devoluciones: 0");
+  await search.fill("cubiertos");
+  await assistant.getByRole("button", { name: /Cuántos comensales/ }).click();
+  await expect(answer).toContainText("no hay mesas finalizadas");
+  await search.fill("margen");
+  await assistant.getByRole("button", { name: /Qué canal deja más/ }).click();
+  await expect(answer).toContainText(/Faltan costos|un solo canal/);
+  await assistant.getByRole("button", { name: "Fijar en Resumen" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "Vista general" }).click();
+  await expect(
+    page.getByRole("region", { name: "Mis consultas" }),
+  ).toContainText(/Faltan costos|un solo canal/);
+  await trigger.click();
   await search.fill("caja");
   const matchingLocalQuestions = await assistant.getByRole("listitem").count();
   expect(matchingLocalQuestions).toBeGreaterThan(0);
@@ -147,7 +169,9 @@ test("el asistente offline se abre desde la topbar, resuelve una pregunta y perm
     assistant.getByLabel("Número de personal", { exact: false }),
   ).toBeVisible();
   await expect(assistant.getByLabel("PIN", { exact: true })).toBeVisible();
-  await expect(assistant.getByRole("listitem")).toHaveCount(matchingLocalQuestions);
+  await expect(assistant.getByRole("listitem")).toHaveCount(
+    matchingLocalQuestions,
+  );
   // This test installation is not enrolled; these synthetic values never leave the device.
   await page.context().setOffline(false);
   await assistant.getByLabel("Número de personal").fill("99999999");
@@ -158,7 +182,9 @@ test("el asistente offline se abre desde la topbar, resuelve una pregunta y perm
   await expect(assistant.getByRole("status")).toContainText(
     "no está disponible",
   );
-  await expect(assistant.getByRole("listitem")).toHaveCount(matchingLocalQuestions);
+  await expect(assistant.getByRole("listitem")).toHaveCount(
+    matchingLocalQuestions,
+  );
   await assistant
     .getByRole("button", { name: "¿Cómo está la caja actual?", exact: true })
     .click();

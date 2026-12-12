@@ -1,7 +1,10 @@
 import type { OrderDto } from "./index";
-import type { WebOrderRecord } from "@gastronomy/web-orders";
+import type { WebOrderRecord, WebStorePolicy } from "@gastronomy/web-orders";
 export type {
   WebOrderRecord,
+  WebStorePolicy,
+  WebOrderUpdate,
+  WebDeliveryPolicy,
   WebCatalogSnapshot,
 } from "@gastronomy/web-orders";
 
@@ -12,7 +15,11 @@ export interface WebOrderDraft {
   deliveryAddress: string;
   deliveryFeeMinor: number;
   notes: string;
-  items: Array<{ productRef: string; quantity: number; notes: string }>;
+  items: Array<{
+    productRef: string; quantity: number; notes: string;
+    secondHalfRef?: string;
+    selections?: Array<{ slotId: string; productId: string }>;
+  }>;
 }
 export interface WebInboxEntry {
   original: WebOrderRecord;
@@ -72,6 +79,10 @@ export interface WebSitePreviewLink {
   qrDataUrl: string;
 }
 export interface WebCommerceApi {
+  getWebStorePolicy(): Promise<WebStorePolicy>;
+  saveWebStorePolicy(policy: WebStorePolicy): Promise<void>;
+  getWebSnoozes(): Promise<string[]>;
+  setWebSnooze(input: { productId: string; paused: boolean }): Promise<void>;
   getWebSiteStatus(): Promise<WebSiteStatus>;
   /** Acts on the canonical site of this installation, never a renderer-supplied URL. */
   shareWebSite(action: "open" | "copy" | "qr"): Promise<{ completed: boolean }>;

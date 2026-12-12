@@ -3715,7 +3715,7 @@ test("no desactiva un repartidor con envíos activos hasta reasignarlos", () => 
 
 test("permite desactivar un repartidor si el pedido pendiente pertenece a una caja cerrada", () => {
   withRepository((repository) => {
-    repository.openCashSession({ openingAmountMinor: 0 });
+    const legacyCash = repository.openCashSession({ openingAmountMinor: 0 });
     const driver = repository.createDriver({
       fullName: "Repartidor con pedido histórico",
       authorizerPin: "2468",
@@ -3730,12 +3730,9 @@ test("permite desactivar un repartidor si el pedido pendiente pertenece a una ca
       productId: "starter-muzza-grande",
     });
     repository.confirmOrder({ orderId: order.id });
-    repository.closeCashSession({
-      countedAmountMinor: 0,
-      force: true,
-      reason: "Cerrar turno de prueba",
-      authorizerPin: "2468",
-    });
+    // Reproduce a legacy closed shift with an active order without using the
+    // current close API, which now rejects this state.
+    repository.db.prepare("UPDATE cash_sessions SET status='CLOSED', closed_at=datetime('now'), expected_amount_minor=0, counted_amount_minor=0 WHERE id=?").run(legacyCash.id);
 
     const deactivated = repository.updateUser({
       userId: driver.id,
@@ -4770,6 +4767,7 @@ test("informe netea devoluciones de forma coherente por medio, producto y catego
         },
       ],
     });
+    repository.updateOrderStatus(order.id, "DELIVERED");
     const transfer = paid.payments.find(
       (payment) => payment.methodCode === "TRANSFER",
     )!;

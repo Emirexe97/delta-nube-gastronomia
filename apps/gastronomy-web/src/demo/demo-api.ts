@@ -15,6 +15,7 @@ import type {
   CashSessionReportDto,
   CashSessionReportFilters,
   CashSessionHistoryItemDto,
+  CashHistoryInput,
   CashSessionHistoryPageDto,
   CashMovementType,
   OrderDto,
@@ -52,12 +53,17 @@ import type {
   AdjustCustomerAccountInput,
 } from "@gastronomy/contracts";
 import { assertTutorialProgressInput, isPriceBookRoundingIncrementMinor, normalizeImportProductsInput } from "@gastronomy/contracts";
-import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses } from "@gastronomy/domain";
+import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses, sortTableRows } from "@gastronomy/domain";
 import { demoFinanceBookSources, applyDemoFinanceBookChange } from "./finance-book-sources";
 import { createDemoBootstrap, emptyDashboard } from "./demo-data";
+import { beginDemoDining, trackDemoRelease, buildDemoDiningPerformance, type DemoDiningVisits } from "./owner-dining";
+import { buildDemoOwnerExceptions } from "./owner-exceptions";
+import { buildDemoOwnerPace } from "./owner-pace";
+import { assertOwnerPeriod } from "@gastronomy/contracts";
 import { populateRepeatedDemoOrder } from "./repeat-order";
 import { getShiftAudit as getDemoShiftAudit, getShiftOrderAudit as getDemoShiftOrderAudit, snapshotOrdersAtClose } from "./shift-audit";
 import { projectDemoShipments } from "./delivery-shipments";
+import { auditActionLabel, paymentStatusLabels, statusLabels, typeLabels } from "../lib";
 import {
   assertOffPremiseCustomer,
   assertOrderTransition,
@@ -149,6 +155,7 @@ export interface DemoStorage {
 }
 
 interface DemoState {
+  diningVisits?: DemoDiningVisits;
   completedOrderReceipts?: Record<string, { fingerprint: string; orderId: string }>;
   version: 13;
   tutorialProgress?: Record<string, TutorialProgressDto>;
@@ -1213,7 +1220,7 @@ function audit(
   if (!SENSITIVE_DEMO_AUDIT_ACTIONS.has(action)) return;
   state.audit.unshift({
     id, timestamp,
-    businessDate: today(),
+    businessDate: state.data.cashSession?.businessDate ?? today(),
     operatorName: state.data.currentUser.fullName,
     authorizerName: permissionUsed ? state.data.currentUser.fullName : null,
     permissionUsed,
@@ -1555,6 +1562,10 @@ export function createDemoApi(
     storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
   };
   const output = <T>(value: T) => clone(value);
+  function requireOwnerPermission(permission: string) {
+    if (!state.data.currentUser.permissions.some(p => p === "*" || p === permission))
+      throw new Error("No tenés permiso para esta operación.");
+  }
   const financeExpenseDto = (expense: FinanceExpenseDto): FinanceExpenseDto => {
     const returned = (state.financeExpenseReturns ?? []).find((item) => item.expenseId === expense.id);
     return {
@@ -2376,6 +2387,8 @@ export function createDemoApi(
     },
 
     async createOrder(input) {
+      if (input.diningGuests != null && (input.type !== "DINE_IN" || !Number.isSafeInteger(input.diningGuests) || input.diningGuests < 1 || input.diningGuests > 999))
+        throw new Error("Indicá entre 1 y 999 comensales para la mesa.");
       const cash = state.data.cashSession;
       if (!cash || cash.status !== "OPEN")
         throw new Error("Abrí una caja antes de crear pedidos.");
@@ -2479,6 +2492,10 @@ export function createDemoApi(
       };
       (state.orderNumbersByCashSession ??= {})[cash.id] = orderNumber;
       state.data.orders.unshift(order);
+      if (order.type === "DINE_IN") {
+        order.diningGuests = input.diningGuests ?? null;
+        beginDemoDining(state.diningVisits ??= {}, order, cash.businessDate, order.createdAt);
+      }
       audit(state, "ORDER", order.id, "PEDIDO_CREADO");
       save();
       return output(order);
@@ -2883,6 +2900,7 @@ export function createDemoApi(
         (candidate) => candidate.id !== orderId,
       );
       audit(state, "ORDER", order.id, "BORRADOR_DESCARTADO");
+      trackDemoRelease(state.diningVisits, order.id, false, now());
       save();
       return { discarded: true };
     },
@@ -3365,6 +3383,7 @@ export function createDemoApi(
           "El repartidor no existe, está inactivo o no tiene el rol de repartidor.",
         );
       order.operationalStatus = input.status;
+      trackDemoRelease(state.diningVisits, order.id, !["CANCELLED","DELIVERED"].includes(input.status), now());
       if (
         input.status === "DELIVERED" &&
         order.type === "DELIVERY" &&
@@ -3539,6 +3558,7 @@ export function createDemoApi(
           order.collectedByDriver = false;
         }
         if (order.operationalStatus === "DELIVERED") order.operationalStatus = "IN_PREPARATION";
+        trackDemoRelease(state.diningVisits, order.id, true, now());
         order.reopenedInCashSessionId = cash.id;
         order.version = (order.version ?? 0) + 1;
         order.updatedAt = now();
@@ -4104,6 +4124,7 @@ export function createDemoApi(
       assertOrderAction(order, "CANCEL");
       if (order.lifecycleStatus === "CONFIRMED") releaseOrderStock(order);
       order.operationalStatus = "CANCELLED";
+      trackDemoRelease(state.diningVisits, order.id, false, now());
       audit(
         state,
         "ORDER",
@@ -4142,10 +4163,13 @@ export function createDemoApi(
       }
 
       const previousTableNumber = order.tableNumber;
+      const justSeated = order.type !== "DINE_IN";
       order.tableId = targetTable.id;
       order.tableNumber = targetTable.number;
       order.type = "DINE_IN";
       order.updatedAt = new Date().toISOString();
+      if (justSeated && state.data.cashSession)
+        beginDemoDining(state.diningVisits ??= {}, order, state.data.cashSession.businessDate, order.updatedAt);
 
       refreshTables(state.data);
       audit(
@@ -4231,6 +4255,10 @@ export function createDemoApi(
       return { jobId: job.id, status: job.status };
     },
 
+    async getCashReportPaper() {
+      return null;
+    },
+
     async printCashSessionReport(input) {
       const report = sessionReport(state, input.filters);
       return {
@@ -4255,7 +4283,13 @@ export function createDemoApi(
         : 1;
       const page = pageCount ? Math.min(requestedPage, pageCount) : 1;
       return output({
-        items: matches.slice((page - 1) * pageSize, page * pageSize),
+        items: sortTableRows(matches, input.sort, {
+          name: row => row.name,
+          address: row => row.addresses[0]?.address ?? "",
+          activity: row => row.orderCount ?? 0,
+          paid: row => row.totalPaidMinor ?? 0,
+          debt: row => row.outstandingMinor ?? 0,
+        }).slice((page - 1) * pageSize, page * pageSize),
         total,
         page,
         pageSize,
@@ -4394,6 +4428,14 @@ export function createDemoApi(
       const allOrders = state.data.orders
         .filter((order) => order.customerId === customer.id)
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      const historyOrders = sortTableRows(allOrders, input.sort, {
+        number: row => row.number,
+        date: row => row.createdAt,
+        channel: row => typeLabels[row.type],
+        status: row => row.lifecycleStatus === "DRAFT" ? "Borrador" : statusLabels[row.operationalStatus],
+        payment: row => paymentStatusLabels[row.paymentStatus],
+        total: row => row.totalMinor,
+      });
       const metricOrders = allOrders
         .filter(
           (order) =>
@@ -4553,7 +4595,7 @@ export function createDemoApi(
               )?.id ?? null,
           })),
         history: {
-          items: allOrders.slice((page - 1) * pageSize, page * pageSize),
+          items: historyOrders.slice((page - 1) * pageSize, page * pageSize),
           total: allOrders.length,
           page,
           pageSize,
@@ -5372,7 +5414,7 @@ export function createDemoApi(
         sessionsById.get(order.cashSessionCreatedId)?.businessDate ??
         businessDateFromOpening(order.createdAt);
       let month = input.from.slice(0, 7);
-      while (month <= input.to.slice(0, 7)) {
+      while (!input.readOnly && month <= input.to.slice(0, 7)) {
         const [year, number] = month.split("-").map(Number);
         for (const rule of recurring.filter(
           (item) =>
@@ -5796,7 +5838,7 @@ export function createDemoApi(
         purchasesTotal += BigInt(amount);
         if (purchasesTotal > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("El total de compras excede el rango permitido.");
       }
-      save();
+      if (!input.readOnly) save();
       return output(withFinanceBookResults({
         orderMoneyDetails, productMargins, channelMargins, unknownCostSalesMinor, commercialRefundsMinor, paidAgenda,
         unknownCostOrders: [...unknownOrders.values()], dueAgenda: agendaItems,
@@ -7326,6 +7368,7 @@ export function createDemoApi(
             "No se puede eliminar una mesa con consumo, pagos o impresiones.",
           );
         order.operationalStatus = "CANCELLED";
+        trackDemoRelease(state.diningVisits, order.id, false, now());
         audit(state, "ORDER", order.id, "PEDIDO_VACIO_CANCELADO");
       }
       table.active = false;
@@ -7351,12 +7394,18 @@ export function createDemoApi(
       );
     },
 
-    async listCashSessionHistoryPage(input?: { page?: number; pageSize?: number; search?: string }): Promise<CashSessionHistoryPageDto> {
+    async listCashSessionHistoryPage(input?: CashHistoryInput): Promise<CashSessionHistoryPageDto> {
       const size = input?.pageSize ?? 20;
       const wanted = input?.page ?? 1;
       const pageSize = Number.isFinite(size) ? Math.min(100, Math.max(1, Math.floor(size))) : 20;
       const q = input?.search?.trim().replace(/^#/, "").toLowerCase();
-      const sessions = state.historicalSessions.filter(s => !q || [s.number,s.businessDate,s.openedByName,s.closedByName].some(v=>String(v??"").toLowerCase().includes(q)));
+      const sessions = sortTableRows(state.historicalSessions.filter(s => !q || [s.number,s.businessDate,s.openedByName,s.closedByName].some(v=>String(v??"").toLowerCase().includes(q))), input?.sort, {
+        number: row => row.number,
+        businessDate: row => row.businessDate,
+        openedAt: row => row.openedAt,
+        closedAt: row => row.closedAt,
+        salesTotalMinor: row => row.salesTotalMinor ?? 0,
+      });
       const totalCount = sessions.length;
       const page = Number.isFinite(wanted) ? Math.min(Math.max(1, Math.ceil(totalCount / pageSize)), Math.max(1, Math.floor(wanted))) : 1;
       const start = (page - 1) * pageSize;
@@ -7553,9 +7602,37 @@ export function createDemoApi(
       return { ok: false, code: "unavailable" } as const;
     },
 
+    async getOwnerPace(input) {
+      requireOwnerPermission("reports.view");
+      return buildDemoOwnerPace(state, input);
+    },
+    async getOwnerExceptions(input) {
+      requireOwnerPermission("reports.view");
+      assertOwnerPeriod(input?.dateFrom, input?.dateTo);
+      return buildDemoOwnerExceptions(state, input);
+    },
+    async getDiningPerformance(input) {
+      requireOwnerPermission("reports.view");
+      assertOwnerPeriod(input?.from, input?.to);
+      return buildDemoDiningPerformance(state.diningVisits ?? {}, state.data.orders,
+        [...state.historicalSessions, ...(state.data.cashSession ? [state.data.cashSession] : [])], input);
+    },
+    async setDiningGuests({ orderId, guests }) {
+      requireOwnerPermission("orders.edit");
+      const order = orderById(orderId);
+      if (order.type !== "DINE_IN" || ["CANCELLED", "DELIVERED"].includes(order.operationalStatus))
+        throw new Error("Solo se pueden editar los comensales de una mesa abierta.");
+      if (guests !== null && (!Number.isSafeInteger(guests) || guests < 1 || guests > 999))
+        throw new Error("Indicá entre 1 y 999 comensales para la mesa.");
+      order.diningGuests = guests;
+      order.version = (order.version ?? 0) + 1;
+      order.updatedAt = now();
+      save();
+      return output(order);
+    },
     async getAuditLog(input) {
       return output(
-        state.audit
+        sortTableRows(state.audit
           .filter(
             (entry) =>
               SENSITIVE_DEMO_AUDIT_ACTIONS.has(entry.action) &&
@@ -7565,7 +7642,11 @@ export function createDemoApi(
               (!input.action || entry.action === input.action) &&
               (!input.search?.trim() || [entry.operatorName, entry.authorizerName, entry.action, entry.entityType, entry.entityId, entry.reason].some((value) => value?.toLocaleLowerCase("es-AR").includes(input.search!.trim().toLocaleLowerCase("es-AR")))),
           )
-          .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id.localeCompare(a.id))
+          .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id.localeCompare(a.id)), input.sort, {
+            timestamp: row => row.timestamp,
+            event: row => auditActionLabel(row.action),
+            operator: row => row.operatorName ?? "",
+          })
           .slice(Math.max(0, Math.floor(input.offset ?? 0)), Math.max(0, Math.floor(input.offset ?? 0)) + Math.min(Math.max(input.limit ?? 200, 1), 1000)),
       );
     },
@@ -7770,10 +7851,17 @@ export function createDemoApi(
     async signInLicenseAccount() {
       throw new Error("La demostración no inicia sesión en cuentas reales.");
     },
+    async signOutLicenseAccount() { return this.getLicenseStatus(); },
     async requestLicenseAccess(_input) { return this.getLicenseStatus(); },
     async refreshLicense() {
       return this.getLicenseStatus();
     },
+    async getWebStorePolicy() {
+      return { paused: false, pauseOffline: false, weeklyHours: [], upsells: [], delivery: null };
+    },
+    async saveWebStorePolicy() { throw new Error("La demo no publica cambios en una tienda real."); },
+    async getWebSnoozes() { return []; },
+    async setWebSnooze() { throw new Error("La demo no publica cambios en una tienda real."); },
     async setWebPublication({ productId, enabled }) {
       const product = state.data.products.find((item) => item.id === productId);
       if (!product) throw new Error("No se encontró el producto.");

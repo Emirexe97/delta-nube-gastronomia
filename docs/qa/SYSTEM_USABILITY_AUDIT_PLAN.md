@@ -1,5 +1,11 @@
 # Auditoría del sistema: utilidad de las secciones y facilidad de uso
 
+> Validación del 12/12/2026: [Estabilidad del POS ante cortes, impresoras, desconexión, copias e histórico](ESTABILIDAD_POS.md).
+>
+> Windows, 12/12/2026: [Primer inicio, actualización 0.1.47 → 0.1.49 y recuperación ante fallo de migración](WINDOWS_PROFILE_UPGRADE_QA.md).
+>
+> Windows, 12/12/2026: [Instaladores reales 0.1.38 → 0.1.39 en VM, reinicio y reinstalación](WINDOWS_VM_NSIS_QA_20261212.md). Piloto privado aprobado; la sesión por correo y la copia previa de la versión actual siguen pendientes con NSIS.
+
 Fecha de inicio: 2026-10-05. Base revisada: `4fa6747`, versión `0.1.19`.
 
 ## Conclusión de la primera pasada

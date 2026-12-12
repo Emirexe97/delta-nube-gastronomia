@@ -57,11 +57,6 @@
   color: var(--pur-accent);
   line-height: 1.4;
 }
-.pur-copy {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--pur-muted);
-}
 .pur-head button,
 .pur-list-foot button,
 .pur-tools button {

@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-const out = join(
+const out = process.env.BACKUP_E2E_OUTPUT ? resolve(process.env.BACKUP_E2E_OUTPUT) : join(
   process.cwd(),
   "docs/qa/evidence/system-usability-us25-fix-2026-10-06",
 );
@@ -62,7 +62,7 @@ async function pickDestination(file: string, canceled = false) {
       // File selection only is stubbed; the application, IPC, backup and filesystem are real.
       dialog.showSaveDialog = async () => ({
         canceled,
-        filePath: canceled ? undefined : file,
+        filePath: canceled ? "" : file,
       });
     },
     { profile, file, canceled },

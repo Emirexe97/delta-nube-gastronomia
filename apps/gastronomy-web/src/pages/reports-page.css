@@ -18,7 +18,6 @@
 .reports-page__tabs button,
 .reports-page__export,
 .reports-period__title,
-.reports-period__help,
 .reports-cash__heading,
 .reports-cash__difference,
 .reports-cash__foot {
@@ -44,10 +43,6 @@
   font-weight: 750;
   letter-spacing: -0.04em;
   line-height: 1.1;
-}
-.reports-page__subtitle {
-  font-size: 14px;
-  color: var(--rp-muted);
 }
 .reports-page__export {
   gap: 7px;
@@ -109,7 +104,7 @@
   font-weight: 650;
   margin-right: 4px;
 }
-.reports-period__title svg {
+.reports-period__title > svg {
   padding: 5px;
   border: 1px solid #d8e1e6;
   border-radius: 7px;
@@ -136,16 +131,6 @@
   font-weight: 550;
   color: var(--rp-ink);
 }
-.reports-period__help {
-  gap: 7px;
-  margin-left: auto;
-  min-width: 0;
-  max-width: 610px;
-  color: var(--rp-muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.reports-period__help svg,
 .reports-cash__foot svg {
   flex: none;
 }
@@ -302,11 +287,6 @@
   font-size: 14px;
   font-weight: 650;
 }
-@media (max-width: 1200px) {
-  .reports-period__help {
-    flex: 1 1 230px;
-  }
-}
 @media (max-width: 899px) {
   .reports-page {
     padding-inline: 0;
@@ -322,9 +302,6 @@
   }
 }
 @media (max-width: 650px) {
-  .reports-period__help {
-    flex-basis: 100%;
-  }
   .reports-page__head,
   .reports-cash__heading {
     align-items: flex-start;

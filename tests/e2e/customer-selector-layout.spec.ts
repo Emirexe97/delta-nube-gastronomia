@@ -136,7 +136,7 @@ async function capture(name: string, payload: unknown) {
 async function openNewTakeaway() {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press("F3");
-  const dialog = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const dialog = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -149,7 +149,7 @@ test("selector y Crear cliente alinean bordes inferiores; formulario alcanza con
       let dialog = await openNewTakeaway();
       await dialog.getByLabel("Modalidad del pedido").selectOption(type);
       dialog = page.getByRole("dialog", {
-        name: type === "DELIVERY" ? "Nuevo Envío" : "Nuevo Para retirar",
+        name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar",
       });
       await settle();
       const search = dialog.getByPlaceholder("Ej.: Ana o 11 4444");
@@ -245,7 +245,7 @@ test("Enter/clic explícitos seleccionan cliente; Escape no cierra ni altera ped
   });
   const dialog = await openNewTakeaway();
   await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill("US10 Selector");
   await expect(
@@ -285,7 +285,7 @@ test("Enter/clic explícitos seleccionan cliente; Escape no cierra ni altera ped
   await savedAddress.selectOption(fixture.customer.addresses[1]!.id);
   await expect(address).toHaveValue("Calle Dos 20");
   await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
   );
@@ -369,7 +369,7 @@ test("crear inline guarda y selecciona sin pedido; cancelar no crea pedido", asy
 test("productos primero conserva borrador y validación al confirmar sin datos de cliente", async () => {
   const create = await openNewTakeaway();
   await create.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const delivery = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     delivery.getByRole("button", { name: "Crear pedido", exact: true }),
   ).toBeDisabled();
@@ -387,7 +387,7 @@ test("productos primero conserva borrador y validación al confirmar sin datos d
   expect(baseline.orders[0]!.lifecycleStatus).toBe("DRAFT");
   expect(baseline.orders[0]!.items).toHaveLength(1);
   await editor
-    .getByRole("button", { name: "Volver a datos del cliente y envío" })
+    .getByRole("button", { name: "Cliente y envío", exact: true })
     .click();
   const metadata = page.getByRole("region", { name: "Datos del cliente y envío" });
   await expect(

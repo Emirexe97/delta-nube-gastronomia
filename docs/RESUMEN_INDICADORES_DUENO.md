@@ -1,0 +1,12 @@
+# Cómo leer los cuatro indicadores de Resumen
+
+Se consultan en las pestañas existentes. No hace falta preguntarle a la IA y abrir un indicador no cambia pedidos, cobros ni caja.
+
+| Pestaña | Qué podés decidir | Cómo leer el dato |
+| --- | --- | --- |
+| **Vista general → Para revisar** | ¿Este turno viene más movido que de costumbre? | Compara pedidos confirmados de la caja actual, desde su apertura hasta la hora indicada, contra el promedio de esa misma franja en los cuatro días equivalentes de semanas anteriores. Necesita al menos tres jornadas con cobertura continua de caja. Una jornada sin caja no es una jornada con cero pedidos. Cuenta pedidos, no cobros; excluye borradores y cancelados. |
+| **Dinero → Qué canal deja más** | ¿Qué aportan salón, retiro y envío al margen del mes? | Mirá ventas, cantidad de pedidos, margen bruto estimado en pesos, porcentaje y margen por pedido. El destacado compara el **aporte total**; el margen por pedido permite contrastar canales de distinto volumen. No se declara ganador si faltan costos, hay empate o sólo vendió un canal. No es ganancia neta después de alquiler y sueldos. |
+| **Control** | ¿Qué descuentos, devoluciones o cancelaciones conviene revisar? | Elegí día, últimos siete días o mes a la fecha. Cada grupo tiene su cantidad, importe y acceso al pedido. El descuento es el vigente a nivel pedido confirmado, sin sumar ediciones ni descuentos de línea. Una devolución comercial no es un vuelto. El importe de un pedido cancelado no equivale a dinero devuelto: **no sumes los tres grupos como pérdidas**. «Actividad reciente» es una muestra de auditoría, no la fuente de los totales. |
+| **Turno → Rendimiento del salón** | ¿Cuánto consume cada persona y cuánto tiempo suele ocuparse una mesa? | Al abrir la mesa podés ingresar la cantidad real de comensales o completarla en el pedido abierto. El consumo por persona divide el consumo de grupos finalizados con dato por sus comensales, después de descuentos y antes de señas. La permanencia es la mediana de los intervalos de ocupación: pagar no libera la mesa, trasladarla no reinicia el reloj y el tiempo entre liberación y reapertura no se cuenta. |
+
+**Sobre el historial del salón.** Los grupos se atribuyen a la jornada en la que abrieron mesa. Los pedidos anteriores sin seguimiento se conservan, pero no se infieren comensales a partir de la capacidad ni minutos a partir de la hora de pago. El bloque sólo aparece si el módulo Salón está activo y el usuario puede ver informes; el margen por canal requiere acceso a Finanzas.

@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { useTableSort } from "../components/table-sort";
 import { CustomerDirectoryBoard } from "./customer-directory-board";
 
 type Board = ComponentProps<typeof CustomerDirectoryBoard>;
@@ -34,7 +35,7 @@ const contact: Board["rows"][number] = {
 };
 function render(overrides: Partial<Board> = {}) {
   const noop = () => {};
-  const data: Board = {
+  const data: Omit<Board, "sort"> = {
     rows: [contact],
     total: 1,
     status: "ACTIVE",
@@ -55,7 +56,11 @@ function render(overrides: Partial<Board> = {}) {
     addressLabel: (label) => label,
     ...overrides,
   };
-  return renderToStaticMarkup(<CustomerDirectoryBoard {...data} />);
+  function Directory() {
+    const sort = useTableSort();
+    return <CustomerDirectoryBoard {...data} sort={sort} />;
+  }
+  return renderToStaticMarkup(<Directory />);
 }
 
 describe("Directorio de clientes", () => {

@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Field, Input, confirmPosAction } from "@gastronomy/ui";
 import type { ProductDto, WebSiteStatus } from "@gastronomy/contracts";
 import { humanError } from "../lib";
+import { isDemoMode } from "../demo/install-demo";
 import { normalizeSiteSlug, siteChoice } from "./web-site-input";
 import { getMerchantShareUrl } from "@gastronomy/contracts";
 import {
@@ -17,6 +18,7 @@ import {
   normalizeSiteImage,
 } from "./web-site-banner";
 import { getStorefrontProductPrice } from "./web-site-products";
+import { WebStorePolicyPanel } from "./web-store-policy-panel";
 import {
   renderStorefrontCover,
   renderStorefrontProductPreview,
@@ -353,11 +355,7 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
       setBannerChanged(normalized !== (status?.bannerDataUrl ?? null));
     } catch (value) {
       if (requestId !== bannerRequestId.current) return;
-      setBannerError(
-        value instanceof Error
-          ? value.message
-          : "No se pudo procesar la imagen.",
-      );
+      setBannerError(humanError(value, "No se pudo procesar la imagen."));
     } finally {
       if (requestId === bannerRequestId.current) setBannerBusy(false);
     }
@@ -476,10 +474,7 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
           : productPhotoRequestId.current)
       )
         return;
-      const message =
-        value instanceof Error
-          ? value.message
-          : "No se pudo procesar la imagen.";
+      const message = humanError(value, "No se pudo procesar la imagen.");
       kind === "logo" ? setLogoError(message) : setProductPhotoError(message);
     } finally {
       if (
@@ -508,11 +503,7 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
       setProductPhotoReadState("pos");
     } catch (value) {
       if (requestId !== productPhotoRequestId.current) return;
-      setProductPhotoError(
-        value instanceof Error
-          ? value.message
-          : "No se pudo preparar la foto del POS.",
-      );
+      setProductPhotoError(humanError(value, "No se pudo preparar la foto del producto."));
     } finally {
       if (requestId === productPhotoRequestId.current)
         setProductPhotoBusy(false);
@@ -607,9 +598,6 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
     <Card id="settings-website" className="scroll-mt-20 overflow-hidden p-0">
       <div className="border-b border-slate-100 bg-gradient-to-r from-brand-50/70 to-white px-4 py-4">
         <h3 className="text-sm font-bold">Página web</h3>
-        <p className="mt-1 text-xs text-slate-600">
-          Gestioná el subdominio y la presentación básica de tu negocio.
-        </p>
       </div>
       <div className="grid gap-4 p-4">
         {query.isPending && !status ? (
@@ -650,7 +638,10 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
                 {status.message}
               </p>
             ) : null}
-            {status.state === "UNCONFIGURED" ? (
+            {status.state === "ACTIVE" ? (
+              <WebStorePolicyPanel products={products} />
+            ) : null}
+            {status.state === "UNCONFIGURED" && !isDemoMode ? (
               <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
                 La página web no está configurada en esta instalación. Esto no
                 afecta la solicitud ni el uso de la licencia.
@@ -670,10 +661,6 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
               >
                 <p className="text-xs font-bold text-slate-800">
                   Compartí tu carta
-                </p>
-                <p className="text-xs text-slate-600">
-                  La carta está activa. Abrila, copiá el enlace o descargá un
-                  código QR para compartirlo.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -712,10 +699,10 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
             {canRegister && status.state !== "ACTIVE" ? (
               <div className="grid gap-3 rounded-xl border border-slate-200 p-3">
                 <p className="text-xs font-bold text-slate-800">
-                  Subdominio y pedidos
+                  Dirección de tu carta
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Subdominio">
+                  <Field label="Subdominio" hint="Es la primera parte de la dirección de tu carta, antes de .deltanubeweb.com.">
                     <div className="flex min-w-0 items-center rounded-lg border border-slate-200 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100">
                       <Input
                         aria-label="Subdominio"
@@ -764,8 +751,7 @@ export function WebSitePanel({ products }: { products: ProductDto[] }) {
                     Portada de tu carta
                   </h4>
                   <p className="mt-1 text-sm text-slate-600">
-                    Probá una foto y revisá cómo queda en un celular. Tus
-                    clientes no verán el borrador hasta que publiques.
+                    Tus clientes no verán el borrador hasta que publiques.
                   </p>
                 </div>
                 <div className="grid content-start gap-3">

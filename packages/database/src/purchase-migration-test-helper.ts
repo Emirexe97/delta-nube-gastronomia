@@ -10,6 +10,21 @@ export function rewindPurchaseTestSchema(
   db: InstanceType<typeof Database>,
   targetVersion: number,
 ) {
+  if (targetVersion < 64) {
+    db.exec(`DROP TRIGGER IF EXISTS web_catalog_revision_half_groups_update;
+      DROP TRIGGER IF EXISTS web_catalog_revision_half_settings_update;
+      DROP TRIGGER IF EXISTS web_catalog_revision_products_update;
+      DROP TABLE IF EXISTS web_store_policy;
+      DROP TABLE IF EXISTS web_product_snoozes;
+      DROP TABLE IF EXISTS web_order_updates;`);
+  }
+  if (targetVersion < 63) {
+    db.exec("DROP TABLE IF EXISTS dining_service_orders; DROP TABLE IF EXISTS dining_services;");
+    const columns = db.prepare("PRAGMA table_info(orders)").all() as Array<{ name: string }>;
+    for (const column of ["dining_service_id", "dining_guests"])
+      if (columns.some(({ name }) => name === column))
+        db.exec(`ALTER TABLE orders DROP COLUMN ${column}`);
+  }
   if (targetVersion < 62) {
     for (const [table, column] of [
       ["orders", "reopened_in_cash_session_id"],

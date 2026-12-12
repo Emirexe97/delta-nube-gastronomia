@@ -1,10 +1,11 @@
 import { join, resolve } from "node:path";
+import { operatorPermission } from "./operator-permissions";
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, session, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { GastronomyApplication } from "@gastronomy/application";
-import { GASTRONOMY_PORTAL_URL, getPrinterPaperPreset } from "@gastronomy/contracts";
+import { GASTRONOMY_PORTAL_URL, GASTRONOMY_RECOVER_URL, GASTRONOMY_REGISTER_URL, GASTRONOMY_SUBSCRIBE_URL, getPrinterPaperPreset } from "@gastronomy/contracts";
 import type {
   AppSettingsDto,
   CashSessionReportFilters,
@@ -17,18 +18,22 @@ import type { WaiterDeskApi, WebSiteBrandingEdit, WebSitePreviewDraft } from "@g
 import { createWaiterRelay, waiterRelayConfig, WaiterRequestError } from "./waiter-relay";
 import { handleWaiterRequest } from "./waiter-rpc";
 import { createWebCommerceSync } from "./web-commerce-sync";
+import { parseWebStorePolicy } from "@gastronomy/web-orders";
 import { formatMoney, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
 import { SqliteGastronomyRepository } from "@gastronomy/database";
 import { printHtml } from "./printer";
 import { paperInventory } from "./printer-inventory";
+import { printerProblem } from "./printer-routing";
 import { createPrintDiagnostics, type PrintDiagnostics } from "./print-diagnostics";
 import { cashSessionReportHtml } from "./cash-session-ticket";
 import { scheduledOrderBadge } from "./scheduled-order-ticket.cjs";
 import { createValidatedBackup } from "./safe-backup.cjs";
+import { AutomaticBackups } from "./automatic-backups";
 import { comboComponentsHtml } from "./combo-ticket";
 import { restoreValidatedCopy } from "./safe-restore.cjs";
 import { isBackgroundTest } from "./e2e-background.cjs";
 import { DesktopLicensing } from "./licensing";
+import { canFinishExpiredShift } from "./expired-shift";
 import { localPilotLicenseOptions } from "./local-pilot-config";
 import { WebSiteProvisioning } from "./web-site-provisioning";
 import { WaiterProvisioning } from "./waiter-provisioning";
@@ -39,6 +44,7 @@ import { POS_AI_INTENTS } from "@gastronomy/licensing";
 import { UpdateInstallGate } from "./update-install-gate";
 import { createUpdateRuntime } from "./update-runtime";
 import { createUpdateInstallRequest } from "./update-install-request";
+import { WindowsUpdateRecovery } from "./windows-update-recovery";
 import type { DesktopUpdater } from "./app-updater";
 
 let mainWindow: BrowserWindow | null = null;
@@ -61,6 +67,38 @@ let lastLicensePollAt = 0;
 let nextLicensePollAt = 0;
 let licenseOfflineFailures = 0;
 const operationGate = new UpdateInstallGate();
+let automaticBackups: AutomaticBackups;
+let dailyBackupTimer: ReturnType<typeof setInterval> | undefined;
+let pendingBackups = 0;
+let quitAfterBackup = false;
+
+async function runBackup(trigger: "daily" | "close" | "manual", sessionId?: string) {
+  const release = operationGate.enterOperation();
+  pendingBackups++;
+  try {
+    const result = await automaticBackups.run(trigger, sessionId);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gastronomy:automaticBackupProblem", !!result.lastError);
+    return result;
+  } catch (error) {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gastronomy:automaticBackupProblem", true);
+    throw error;
+  } finally {
+    release();
+    if (--pendingBackups === 0 && quitAfterBackup) setImmediate(() => app.quit());
+  }
+}
+
+// The cash transaction has already committed. Never ask the operator to retry it
+// because a drive was disconnected. The coordinator records the failure in Settings.
+async function scheduleBackup(trigger: "daily" | "close", sessionId?: string) {
+  try {
+    if (quitAfterBackup || !licensing?.hasBusinessSession() || !repository || repository.isInitialAdminPinSetupRequired()) return;
+    if (trigger === "daily" && repository.canOfferFirstRunRestore()) return;
+    await runBackup(trigger, sessionId);
+  } catch {
+    console.warn("No se pudo iniciar o registrar la copia automática.");
+  }
+}
 const electronSafeStorage = { isAvailable: () => safeStorage.isEncryptionAvailable(), encryptString: (value: string) => safeStorage.encryptString(value), decryptString: (value: Buffer) => safeStorage.decryptString(value) };
 function createDesktopLicensing(options: Omit<ConstructorParameters<typeof DesktopLicensing>[0], "safeStorage">) {
   return new DesktopLicensing({ ...options, safeStorage: electronSafeStorage });
@@ -73,6 +111,7 @@ const waiterOrigin = process.env.GASTRONOMY_WAITER_PROVISION_URL ?? process.env.
 const hasManualConnector = Boolean(process.env.GASTRONOMY_WEB_ORDERS_TOKEN || process.env.GASTRONOMY_WEB_ORDERS_URL || process.env.GASTRONOMY_WEB_ORDERS_STORE_ID);
 let waiterProvisioning: WaiterProvisioning | null = null;
 function currentWaiterConfig() {
+  if (!licensing?.hasBusinessSession()) return null;
   const automatic = !hasManualConnector && waiterProvisioning?.credential();
   if (automatic) return waiterRelayConfig({
     GASTRONOMY_WEB_ORDERS_URL: waiterOrigin,
@@ -86,7 +125,7 @@ const webCommerce = createWebCommerceSync({
   getRepository: () => services().localRepository,
   getInstallationId: () => webInstallationId,
   env: webCommerceEnv,
-  isEnabled: () => !hostedPilotMode,
+  isEnabled: () => !hostedPilotMode && licensing?.hasBusinessSession() === true,
   stateFilePath: join(app.getPath("userData"), "web-commerce-sync-state.json"),
 });
 const waiterRelay = createWaiterRelay({
@@ -96,7 +135,7 @@ const waiterRelay = createWaiterRelay({
     const release = operationGate.enterOperation();
     try {
       if (repository?.isInitialAdminPinSetupRequired()) throw new WaiterRequestError("pos_unavailable", "Configurá el PIN inicial del administrador antes de operar.");
-      if (!(await licensing?.getStatus())?.canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
+      if (!licensing?.hasBusinessSession() || !(await licensing.getStatus()).canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
       const result = handleWaiterRequest(services().localRepository, request, dispatchWaiterPrint);
       if (request.method === "waiter.submitBatch" && result && typeof result === "object" && "status" in result) {
         if (result.status === "PENDING_REVIEW")
@@ -116,7 +155,7 @@ let webSite: WebSiteProvisioning | null = null;
 // Scheduled work uses the same admission gate and license as an IPC write.
 // An unconfigured installation does not start network or database work.
 async function pollWebCommerce() {
-  if (!webCommerce.getStoreId() || !repository || !licensing || repository.isInitialAdminPinSetupRequired()) return;
+  if (!webCommerce.getStoreId() || !repository || !licensing?.hasBusinessSession() || repository.isInitialAdminPinSetupRequired()) return;
   let release: (() => void) | undefined;
   try {
     release = operationGate.enterOperation();
@@ -126,6 +165,7 @@ async function pollWebCommerce() {
   finally { release?.(); }
 }
 let updater: DesktopUpdater | null = null;
+let updateRecovery: WindowsUpdateRecovery | undefined;
 let updateTimer: ReturnType<typeof setInterval> | null = null;
 let updateStartupTimer: ReturnType<typeof setTimeout> | null = null;
 let updateQuitRequested = false;
@@ -153,7 +193,7 @@ async function pollLicensing() {
   let status: Awaited<ReturnType<DesktopLicensing["refresh"]>> | undefined;
   try {
     status = await licensing.refresh();
-    offline = status.message.includes("No se pudo conectar");
+    offline = status.verificationFailed === true;
   } catch {
     offline = true;
     /* retain the last locally verified lease */
@@ -186,7 +226,7 @@ async function pollLicensing() {
   }
 }
 async function pollWebSiteProvisioning() {
-  if (!licensing || !webSite || repository?.isInitialAdminPinSetupRequired()) return;
+  if (!licensing?.hasBusinessSession() || !webSite || repository?.isInitialAdminPinSetupRequired()) return;
   let release: (() => void) | undefined;
   try { release = operationGate.enterOperation(); await licensing.retryWebSiteProvisioning(); }
   catch { /* installer/restore admission or offline provisioning is retried later */ }
@@ -359,6 +399,7 @@ function dispatchWaiterPrint(jobId:string) {
 async function executePrintJob(
   jobId: string,
   kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
+  previousStatus?: "FAILED" | "QUEUED",
 ) {
   const { localRepository } = services();
   const order = localRepository.getPrintOrder(jobId);
@@ -372,7 +413,7 @@ async function executePrintJob(
       localRepository.isWaiterPrintJob(jobId),
     );
     if (outcome === "SKIPPED") {
-      localRepository.discardPrintJob(jobId);
+      localRepository.discardPrintJob(jobId, previousStatus);
       return { jobId, status: "SKIPPED" };
     }
     localRepository.markPrintJob(jobId, "PRINTED");
@@ -391,22 +432,7 @@ function currentUserHasPermission(
   localRepository: SqliteGastronomyRepository,
   permissionCode: string,
 ): boolean {
-  const userExists = localRepository.db
-    .prepare(
-      `SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? LIMIT 1`,
-    )
-    .get("user-admin");
-  if (!userExists) throw new Error("No existe el usuario operativo.");
-  return Boolean(
-    localRepository.db
-      .prepare(
-        `SELECT 1 FROM role_permissions rp
-         JOIN users u ON u.role_id = rp.role_id
-         WHERE u.id = ? AND rp.permission_code = ?
-         LIMIT 1`,
-      )
-      .get("user-admin", permissionCode),
-  );
+  return localRepository.currentUser().permissions.includes(permissionCode);
 }
 
 function isCashSessionOpen(
@@ -420,33 +446,70 @@ function isCashSessionOpen(
 }
 
 function registerIpcHandlers() {
-  const pinSetupAllowedChannels = new Set([
-    "gastronomy:isInitialAdminPinSetupRequired", "gastronomy:setInitialAdminPin",
+  const accountChannels = new Set([
     "gastronomy:getLicenseStatus", "gastronomy:signInLicenseAccount",
-    "gastronomy:requestLicenseAccess", "gastronomy:activateLicense", "gastronomy:refreshLicense",
+    "gastronomy:refreshLicense",
   ]);
+  const legacyActivationChannels = new Set([
+    "gastronomy:requestLicenseAccess", "gastronomy:activateLicense",
+  ]);
+  const pinSetupAllowedChannels = new Set([
+    ...accountChannels, ...legacyActivationChannels,
+    "gastronomy:isInitialAdminPinSetupRequired", "gastronomy:setInitialAdminPin",
+  ]);
+  const operatorChannels = new Set([
+    "gastronomy:getOperatorSession", "gastronomy:switchOperator", "gastronomy:lockOperator",
+  ]);
+  let changingOperator = false;
+  let pendingDesktopOperations = 0;
   // Licensing IPC is admitted too: no state persistence can race the installer.
   const handleOperation: typeof ipcMain.handle = (channel, listener) => {
     ipcMain.handle(channel, async (...args) => {
       const release = operationGate.enterOperation();
       try {
+        if (legacyActivationChannels.has(channel)) licensing!.assertLegacyActivation();
+        else if (!accountChannels.has(channel)) licensing!.assertBusinessSession();
         if (!pinSetupAllowedChannels.has(String(channel)) && services().localRepository.isInitialAdminPinSetupRequired())
           throw new Error("Configurá el PIN inicial del administrador antes de continuar.");
-        return await listener(...args);
+        if (pinSetupAllowedChannels.has(channel) || operatorChannels.has(channel)) return await listener(...args);
+        if (changingOperator) throw new Error("Se está cambiando de operador. Esperá un momento.");
+        const repo = services().localRepository;
+        repo.assertOperatorAvailable();
+        const permission = operatorPermission(channel.slice("gastronomy:".length));
+        if (permission && !currentUserHasPermission(repo, permission))
+          throw new Error("El operador no tiene permiso para esta operación.");
+        pendingDesktopOperations++;
+        try { return await listener(...args); }
+        finally { pendingDesktopOperations--; }
       } finally { release(); }
     });
+  };
+  const assertLicensed = (method: string, input: unknown, status: ReturnType<DesktopLicensing["currentStatus"]>) => {
+    if (licenseAllowsMethod(method, status.canOperate)) return;
+    if (canFinishExpiredShift(services().localRepository.db, status, method, input)) return;
+    throw new Error(status.message);
   };
   const handleData: typeof ipcMain.handle = (channel, listener) => {
     handleOperation(channel, async (...args) => {
       const method = String(channel).slice("gastronomy:".length);
       const status = await licensing!.getStatus();
-      if (!licenseAllowsMethod(method, status.canOperate))
-        throw new Error(status.message);
+      assertLicensed(method, args[1], status);
       return listener(...args);
     });
   };
   handleOperation("gastronomy:isInitialAdminPinSetupRequired", () =>
     services().localRepository.isInitialAdminPinSetupRequired());
+  handleOperation("gastronomy:getOperatorSession", () => services().localRepository.getOperatorSession());
+  const changeOperator = async (change: () => void | Promise<void>) => {
+    if (changingOperator || pendingDesktopOperations > 0 || activePrints.size > 0)
+      throw new Error("Esperá a que termine la operación en curso antes de cambiar de operador.");
+    changingOperator = true;
+    try { await change(); } finally { changingOperator = false; }
+  };
+  handleOperation("gastronomy:switchOperator", (_event, input) =>
+    changeOperator(() => services().localRepository.switchOperator(input)));
+  handleOperation("gastronomy:lockOperator", () =>
+    changeOperator(() => services().localRepository.lockOperator()));
   handleOperation("gastronomy:setInitialAdminPin", (_event, input: { currentPin: string; newPin: string }) =>
     services().localRepository.withPreparedUserPins(input, () =>
       services().localRepository.setInitialAdminPin(input)));
@@ -466,14 +529,22 @@ function registerIpcHandlers() {
     | keyof WebCommerceApi
     | "printOrder"
     | "printCashSessionReport"
+    | "getCashReportPaper"
     | "retryPrint"
+    | "confirmPrintReceived"
     | "exportSalesCsv"
     | "createBackup"
+    | "getAutomaticBackups"
+    | "onAutomaticBackupProblem"
+    | "configureAutomaticBackups"
+    | "chooseBackupDirectory"
+    | "runAutomaticBackup"
     | "restoreBackup"
     | "listPrinters"
     | "testPrinter"
     | "getLicenseStatus"
     | "signInLicenseAccount"
+    | "signOutLicenseAccount"
     | "activateLicense"
     | "requestLicenseAccess"
     | "refreshLicense"
@@ -482,6 +553,9 @@ function registerIpcHandlers() {
     | "installAppUpdate"
     | "askPosAssistantAi"
     | "isInitialAdminPinSetupRequired"
+    | "getOperatorSession"
+    | "switchOperator"
+    | "lockOperator"
     | "setInitialAdminPin"
     | "getTutorialProgress"
     | "saveTutorialProgress"
@@ -603,19 +677,40 @@ function registerIpcHandlers() {
     "saveSettings",
     "getDashboard",
     "getDetailedReport",
+    "getOwnerExceptions",
+    "getOwnerPace",
+    "getDiningPerformance",
+    "setDiningGuests",
     "getAuditLog",
   ] as const);
   // Updates remain available with an expired license (e.g. to recover a licensing bug).
-  ipcMain.handle("gastronomy:getAppUpdateStatus", () => updater!.getStatus());
-  handleOperation("gastronomy:checkAppUpdate", () => {
+  const updateStatus = () => ({ ...updater!.getStatus(), ...updateRecovery?.status });
+  ipcMain.handle("gastronomy:getAppUpdateStatus", updateStatus);
+  handleOperation("gastronomy:checkAppUpdate", async () => {
     if (!currentUserHasPermission(services().localRepository, "settings.manage"))
       throw new Error("No tenés permiso para buscar actualizaciones.");
-    return updater!.check();
+    await updater!.check();
+    return updateStatus();
   });
   const requestUpdateInstall = createUpdateInstallRequest({
     updater: updater!,
     gate: operationGate,
+    prepareInstall: async (version) => {
+      if (process.platform !== "win32") return;
+      if (!updateRecovery) throw new Error("No se pudo preparar la copia previa.");
+      const { localRepository } = services();
+      // SQLite's logical size includes committed pages still in the WAL.
+      const pages = localRepository.db.pragma("page_count", { simple: true }) as number;
+      const size = localRepository.db.pragma("page_size", { simple: true }) as number;
+      await updateRecovery.prepare(app.getVersion(), version, {
+        databaseBytes: BigInt(pages) * BigInt(size),
+        backupTo: path => localRepository.backupTo(path),
+        validate: path => SqliteGastronomyRepository.validateDatabase(path),
+      });
+    },
+    onAborted: async () => updateRecovery?.clearPending(),
     readState: () => {
+      licensing!.assertBusinessSession();
       const { localRepository } = services();
       if (localRepository.isInitialAdminPinSetupRequired())
         throw new Error("Configurá el PIN inicial del administrador antes de continuar.");
@@ -631,7 +726,7 @@ function registerIpcHandlers() {
         type: "question",
         title: "Instalar actualización",
         message: `¿Instalar Delta Nube Gastronomía ${version}?`,
-        detail: "La aplicación se cerrará para instalar. La caja debe estar cerrada y no puede haber operaciones en curso.",
+        detail: "Con la caja cerrada, guardaremos una copia de los datos antes de instalar. Solo se reemplazará la copia de la actualización anterior. Después, el programa se cerrará.",
         buttons: ["Cancelar", "Instalar y reiniciar"],
         defaultId: 0,
         cancelId: 0,
@@ -641,10 +736,11 @@ function registerIpcHandlers() {
     },
   });
   // Only the main window may request confirmation; IPC alone cannot grant it.
-  ipcMain.handle("gastronomy:installAppUpdate", (event) => {
+  ipcMain.handle("gastronomy:installAppUpdate", async (event) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
       throw new Error("Solicitud de actualización no autorizada.");
-    return requestUpdateInstall();
+    await requestUpdateInstall();
+    return updateStatus();
   });
   handleOperation("gastronomy:getLicenseStatus", () => licensing!.getStatus());
   handleOperation(
@@ -736,7 +832,25 @@ function registerIpcHandlers() {
   handleOperation("gastronomy:signInLicenseAccount", (_event, input: { email?: unknown; password?: unknown }) => {
     if (typeof input?.email !== "string" || input.email.length > 254 || typeof input.password !== "string" || input.password.length > 128)
       throw new Error("Ingresá el correo y la contraseña de tu cuenta.");
-    return licensing!.signInAccount({ email: input.email, password: input.password });
+    return licensing!.signInAccount({ email: input.email, password: input.password }).then(status => {
+      waiterRelay.wake();
+      void scheduleBackup("daily");
+      return status;
+    });
+  });
+  ipcMain.handle("gastronomy:signOutLicenseAccount", async () => {
+    const release = operationGate.beginBusinessSignOut();
+    try {
+      const repo = services().localRepository;
+      if (!repo.isInitialAdminPinSetupRequired() && !currentUserHasPermission(repo, "settings.manage"))
+        throw new Error("El operador no tiene permiso para cerrar la sesión del negocio.");
+      const status = await licensing!.signOutAccount();
+      if (status.businessSession === "SIGNED_OUT") {
+        if (repo.getOperatorSession().identified) repo.lockOperator();
+        waiterRelay.reset();
+      }
+      return status;
+    } finally { release(); }
   });
   handleOperation(
     "gastronomy:activateLicense",
@@ -821,6 +935,17 @@ function registerIpcHandlers() {
   };
   handleData("gastronomy:getWebSyncStatus", () => webCommerce.status());
   handleData("gastronomy:retryWebSync", () => webCommerce.run(true));
+  handleData("gastronomy:getWebStorePolicy", () => services().localRepository.getWebStorePolicy());
+  handleData("gastronomy:saveWebStorePolicy", (_event, input) => {
+    services().localRepository.saveWebStorePolicy(parseWebStorePolicy(input));
+    void pollWebCommerce();
+  });
+  handleData("gastronomy:getWebSnoozes", () => services().localRepository.getWebSnoozes());
+  handleData("gastronomy:setWebSnooze", (_event, input) => {
+    if (typeof input?.productId !== "string" || typeof input?.paused !== "boolean") throw new Error("Elegí un producto de la carta.");
+    services().localRepository.setWebSnooze(input);
+    void pollWebCommerce();
+  });
   handleData("gastronomy:setWebPublication", (_event, input) => {
     services().localRepository.setWebPublication(input);
     void pollWebCommerce();
@@ -830,8 +955,11 @@ function registerIpcHandlers() {
     return storeId ? services().localRepository.listWebOrders(storeId) : [];
   });
   for (const method of ["saveWebOrderDraft", "rejectWebOrder", "confirmWebOrder"] as const) {
-    handleData(`gastronomy:${method}`, (_event, input) =>
-      services().localRepository[method](requireWebStore(), input));
+    handleData(`gastronomy:${method}`, (_event, input) => {
+      const result = services().localRepository[method](requireWebStore(), input);
+      if (method !== "saveWebOrderDraft") void pollWebCommerce();
+      return result;
+    });
   }
   handleData("gastronomy:listDelayedWaiterBatches", () => services().localRepository.listDelayedWaiterBatches());
   const checkBatchId = (input: { requestId?: unknown }) => {
@@ -919,15 +1047,19 @@ function registerIpcHandlers() {
       ) {
         payload.terminalId = require("node:os").hostname();
       }
-      const invoke = () => target.call(appService, payload);
       // Prepare bcrypt only for this command; the repository still resolves
       // identity and permissions inside the synchronous write transaction.
       const hasAuthorizerPin = payload !== null && typeof payload === "object" &&
         Object.prototype.hasOwnProperty.call(payload, "authorizerPin");
       const result = userWrites.has(method) || hasAuthorizerPin
-        ? await localRepository.withPreparedUserPins(payload, invoke)
-        : await invoke();
+        ? await localRepository.withPreparedUserPins(payload, () => {
+            assertLicensed(method, payload, licensing!.currentStatus());
+            return target.call(appService, payload);
+          })
+        : await target.call(appService, payload);
       if (catalogWrites.has(method)) void pollWebCommerce();
+      if (method === "openCashSession") void scheduleBackup("daily");
+      if (method === "closeCashSession") void scheduleBackup("close", (result as { id: string }).id);
       return result;
     });
   }
@@ -942,6 +1074,17 @@ function registerIpcHandlers() {
       return executePrintJob(job.jobId, payload.kind);
     },
   );
+  handleData("gastronomy:getCashReportPaper", async () => {
+    const profile = services().localRepository.getSettings().printing.bill;
+    if (!profile.autoPaper || !mainWindow) return null;
+    const printers = await paperInventory(
+      await mainWindow.webContents.getPrintersAsync(), profile.deviceName,
+    );
+    const target = printers.find((printer) =>
+      profile.deviceName ? printer.name === profile.deviceName : printer.isDefault,
+    );
+    return target?.detectedPaperWidth ?? null;
+  });
   handleData(
     "gastronomy:printCashSessionReport",
     async (
@@ -968,7 +1111,7 @@ function registerIpcHandlers() {
         printed: outcome === "PRINTED",
         message:
           outcome === "PRINTED"
-            ? "Informe impreso."
+            ? "Informe enviado a imprimir. Verificá la salida del ticket."
             : "Impresión cancelada. No se imprimió nada.",
       };
     },
@@ -981,6 +1124,7 @@ function registerIpcHandlers() {
       name: printer.name,
       displayName: printer.displayName || printer.name,
       isDefault: Boolean(printer.isDefault),
+      problem: printerProblem(printer),
       detectedPaperWidth: printer.detectedPaperWidth,
     }));
   });
@@ -1021,9 +1165,13 @@ function registerIpcHandlers() {
       const { appService } = services();
       if (activePrints.has(payload.jobId)) throw new Error("La comanda se está imprimiendo.");
       const job = appService.preparePrintRetry(payload);
-      return executePrintJob(job.jobId, job.kind);
+      return executePrintJob(job.jobId, job.kind, job.previousStatus);
     },
   );
+  handleData("gastronomy:confirmPrintReceived", (_event, input: { jobId: string }) => {
+    if (activePrints.has(input.jobId)) throw new Error("Esta impresión sigue en curso. Esperá el resultado.");
+    services().appService.confirmPrintReceived(input);
+  });
   handleData(
     "gastronomy:exportSalesCsv",
     async (_event, filters?: import("@gastronomy/contracts").ReportFilters) => {
@@ -1042,6 +1190,33 @@ function registerIpcHandlers() {
       return { path: result.filePath };
     },
   );
+  const requireBackupAccess = () => {
+    if (!currentUserHasPermission(services().localRepository, "settings.manage"))
+      throw new Error("No tenés permiso para administrar copias de seguridad.");
+  };
+  handleData("gastronomy:getAutomaticBackups", () => {
+    requireBackupAccess();
+    return automaticBackups.status();
+  });
+  handleData("gastronomy:configureAutomaticBackups", (_event, input) => {
+    requireBackupAccess();
+    return automaticBackups.configure({ daily: input?.daily, onClose: input?.onClose, keep: input?.keep });
+  });
+  handleData("gastronomy:chooseBackupDirectory", async () => {
+    requireBackupAccess();
+    const selection = await dialog.showOpenDialog(mainWindow!, {
+      title: "Elegir carpeta para copias automáticas", properties: ["openDirectory", "createDirectory"],
+    });
+    requireBackupAccess();
+    const current = await automaticBackups.status();
+    const directory = selection.filePaths[0];
+    if (selection.canceled || !directory) return current;
+    return automaticBackups.configure({ ...current, directory });
+  });
+  handleData("gastronomy:runAutomaticBackup", () => {
+    requireBackupAccess();
+    return runBackup("manual");
+  });
   handleData("gastronomy:createBackup", async () => {
     const { localRepository } = services();
     const result = await dialog.showSaveDialog(mainWindow!, {
@@ -1068,23 +1243,42 @@ function registerIpcHandlers() {
     });
     return { path: result.filePath };
   });
-  ipcMain.handle("gastronomy:restoreBackup", async (_event, pin: string) => {
+  ipcMain.handle("gastronomy:restoreBackup", async (_event, input: unknown) => {
+    const preUpdate = typeof input === "object" && input !== null &&
+      "source" in input && input.source === "BEFORE_UPDATE" && "pin" in input;
+    const pin = preUpdate ? input.pin : input;
+    if (typeof pin !== "string") throw new Error("Solicitud de restauración no válida.");
+    // The daily backup starts with the shift. Report the actionable blocker
+    // instead of asking the operator to retry a restore that cannot succeed.
+    // This is a rejection only; the exclusive checks below remain authoritative.
+    if (pendingBackups && repository && licensing?.hasBusinessSession() &&
+        currentUserHasPermission(repository, "settings.manage") && isCashSessionOpen(repository))
+      throw new Error("Cerrá la caja antes de restaurar una copia de seguridad.");
     operationGate.beginRestore();
     try {
+      licensing!.assertBusinessSession();
       const { localRepository } = services();
       // Validate only after acquiring the restore gate and before showing the
       // picker, so neither a concurrent cash-open nor an unauthorized chooser
       // can race into a database replacement.
+      if (!currentUserHasPermission(localRepository, "settings.manage"))
+        throw new Error("El operador no tiene permiso para restaurar una copia.");
       await localRepository.withPreparedUserPins({ authorizerPin: pin }, () =>
         localRepository.authorizeBackupRestore(pin),
       );
-      const selection = await dialog.showOpenDialog(mainWindow!, {
-        title: "Restaurar copia de seguridad",
-        properties: ["openFile"],
-        filters: [{ name: "Copia de seguridad", extensions: ["sqlite", "db"] }],
-      });
-      const source = selection.filePaths[0];
-      if (selection.canceled || !source) return { path: null, restored: false };
+      let source: string;
+      if (preUpdate) {
+        if (!updateRecovery) throw new Error("La copia previa no está disponible.");
+        source = await updateRecovery.restoreSource();
+      } else {
+        const selection = await dialog.showOpenDialog(mainWindow!, {
+          title: "Restaurar copia de seguridad",
+          properties: ["openFile"],
+          filters: [{ name: "Copia de seguridad", extensions: ["sqlite", "db"] }],
+        });
+        if (selection.canceled || !selection.filePaths[0]) return { path: null, restored: false };
+        source = selection.filePaths[0];
+      }
       const result = await restoreValidatedCopy({
         source,
         databasePath,
@@ -1094,7 +1288,7 @@ function registerIpcHandlers() {
           const choice = await dialog.showMessageBox(mainWindow!, {
             type: "warning",
             title: "Restaurar copia de seguridad",
-            message: "¿Restaurar esta copia?",
+            message: preUpdate ? "¿Volver a los datos anteriores a la actualización?" : "¿Restaurar esta copia?",
             detail: `Archivo: ${fileName}\nÚltima modificación del archivo: ${modifiedAt.toLocaleString("es-AR")}\n\nSe reemplazará la información actual por los datos de esta copia. No se combinarán. Se guardará una copia de los datos actuales para poder recuperarlos.`,
             buttons: ["Cancelar", "Restaurar copia"],
             defaultId: 0,
@@ -1164,10 +1358,19 @@ async function createWindow() {
       backgroundThrottling: backgroundE2e ? false : undefined,
     },
   });
+  const officialLinks = new Set([GASTRONOMY_PORTAL_URL, GASTRONOMY_REGISTER_URL, GASTRONOMY_RECOVER_URL, GASTRONOMY_SUBSCRIBE_URL]);
+  // The POS uses in-page routing. Never navigate its privileged window to an
+  // external document, including by following a server-side redirect.
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    // Reloading the currently loaded document (including a demo reset) is safe.
+    const current = mainWindow?.webContents.getURL().split("#")[0];
+    if (!current || url.split("#")[0] !== current) event.preventDefault();
+  });
+  mainWindow.webContents.on("will-redirect", (event) => event.preventDefault());
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    // Open only the official portal, and keep external content out of the POS.
-    if (url === GASTRONOMY_PORTAL_URL) {
-      void shell.openExternal(GASTRONOMY_PORTAL_URL).catch((error) => {
+    // External pages must never share the POS preload. Match full URLs.
+    if (officialLinks.has(url)) {
+      void shell.openExternal(url).catch((error) => {
         console.warn("No se pudo abrir el portal de Gastronomía.", error);
       });
     }
@@ -1211,6 +1414,12 @@ app.on("before-quit", (event) => {
     event.preventDefault();
     return;
   }
+  if (pendingBackups) {
+    event.preventDefault();
+    quitAfterBackup = true;
+    return;
+  }
+  if (dailyBackupTimer) clearInterval(dailyBackupTimer);
   if (updateTimer) clearInterval(updateTimer);
   if (waiterTimer) clearInterval(waiterTimer);
   waiterRelay.reset();
@@ -1240,6 +1449,10 @@ app
       app.quit();
       return;
     }
+    if (process.platform === "win32") {
+      updateRecovery = new WindowsUpdateRecovery(app.getPath("userData"));
+      await updateRecovery.initialize(app.getVersion());
+    }
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       callback({
         responseHeaders: {
@@ -1255,6 +1468,10 @@ app
       seedStarterCatalog: shouldSeedStarterCatalog(),
     });
     application = new GastronomyApplication(repository);
+    automaticBackups = new AutomaticBackups(app.getPath("userData"), (file) => createValidatedBackup(file, {
+      backupTo: (path) => services().localRepository.backupTo(path),
+      validate: (path) => SqliteGastronomyRepository.validateDatabase(path),
+    }));
     const pilotLicenseOptions = await localPilotLicenseOptions({ enabled: process.env.GASTRONOMY_LOCAL_PILOT, hostedOrigin: process.env.GASTRONOMY_HOSTED_PILOT_ORIGIN, isPackaged: app.isPackaged, userDataPath: app.getPath("userData") });
     // This is set only after localPilotLicenseOptions has validated the explicit
     // unpackaged temporary profile and matching HTTPS hosted origin.
@@ -1268,7 +1485,7 @@ app
     await licensing.initialize();
     webSite = new WebSiteProvisioning({ userDataPath: app.getPath("userData"), baseUrl: process.env.GASTRONOMY_WEB_PROVISION_URL ?? "https://pedidos.deltanubeweb.com", env: webCommerceEnv, safeStorage: electronSafeStorage, installationId: () => webInstallationId, onConfigured: () => { webCommerce.invalidate(); void pollWebCommerce(); } });
     await webSite.initialize();
-    licensing.setWebSiteProvisioner({ provision: (ticket, signup) => webSite!.provision(ticket, signup), refreshAccess: (ticket) => webSite!.refreshAccess(ticket), getChoice: () => webSite!.selectedSignup(), selectChoice: (signup) => webSite!.select(signup), getStatus: () => webSite!.status() });
+    licensing.setWebSiteProvisioner({ provision: (ticket, signup) => webSite!.provision(ticket, signup), refreshAccess: (ticket) => webSite!.refreshAccess(ticket), getChoice: () => licensing?.hasBusinessSession() ? webSite!.selectedSignup() : null, selectChoice: (signup) => webSite!.select(signup), getStatus: () => licensing?.hasBusinessSession() ? webSite!.status() : {} });
     webInstallationId = (await licensing.getStatus()).installationId;
     if (!hasManualConnector && !hostedPilotMode) {
       const connector = new WaiterProvisioning({
@@ -1278,10 +1495,12 @@ app
       waiterProvisioning = connector;
       await connector.initialize().catch(() => { /* optional service; the local POS remains available */ });
       licensing.setWaiterProvisioner(async (ticket, identity) => {
-        if (identity.installationId !== webInstallationId || identity.licenseId !== licensing?.waiterIdentity()?.licenseId) return;
+        if (!licensing?.hasBusinessSession() || identity.installationId !== webInstallationId || identity.licenseId !== licensing.waiterIdentity()?.licenseId) return;
         // A previously configured shop keeps its working relay (and its paired phones).
         if (!connector.credential() && waiterRelayConfig(webCommerceEnv, webInstallationId)) return;
-        await connector.provision(ticket);
+        const release = operationGate.enterOperation();
+        try { await connector.provision(ticket); }
+        finally { release(); }
       });
     }
     updater = await createUpdateRuntime({
@@ -1305,6 +1524,8 @@ app
     waiterRelay.wake();
     waiterTimer = setInterval(() => { void waiterRelay.tick(); }, 1000);
     registerIpcHandlers();
+    void scheduleBackup("daily");
+    dailyBackupTimer = setInterval(() => { void scheduleBackup("daily"); }, 15 * 60_000);
     // Always run the lightweight scheduler: provisioned credentials can arrive after approval.
     webSyncTimer = setInterval(() => { void pollWebCommerce(); }, 15_000);
     void pollWebCommerce();
@@ -1314,13 +1535,19 @@ app
       licensingTimer = setInterval(() => { void pollLicensing(); }, 60_000);
     }
     await createWindow();
+    await updateRecovery?.clearPending();
     if (updater.getStatus().state !== "DISABLED") {
       // Background failures never prevent startup, sales, printing or license checks.
       updateStartupTimer = setTimeout(() => { void updater?.check(); }, 30_000);
       updateTimer = setInterval(() => { void updater?.check(); }, 6 * 60 * 60_000);
     }
   })
-  .catch((error) => {
+  .catch(async (error) => {
     console.error("No se pudo iniciar Delta Nube Gastronomía", error);
+    if (app.isPackaged && updateRecovery?.awaitingStartup) {
+      try {
+        if (await updateRecovery.guideFailedStart(options => dialog.showMessageBox(options))) app.relaunch();
+      } catch { /* Do not trap an unsuccessful launch in a restart loop. */ }
+    }
     app.quit();
   });

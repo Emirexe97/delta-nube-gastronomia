@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 import { Button, Card } from "@gastronomy/ui";
 import { humanError } from "../lib";
+import { isDemoMode } from "../demo/install-demo";
 
 import { appUpdateQueryKey, useAppUpdateStatus } from "../hooks/use-app-update-status";
 export { appUpdateQueryKey, useAppUpdateStatus } from "../hooks/use-app-update-status";
@@ -43,7 +44,7 @@ export function AppUpdatePanel() {
     status?.state === "INSTALLING";
   const stateLabels: Record<AppUpdateStatusDto["state"], string> = {
     DISABLED: "No disponible en esta instalación",
-    IDLE: "Al día para consultar",
+    IDLE: "Listo para buscar actualizaciones",
     CHECKING: "Buscando actualizaciones…",
     CURRENT: "La aplicación está actualizada",
     DOWNLOADING: "Descargando actualización…",
@@ -56,11 +57,16 @@ export function AppUpdatePanel() {
     <Card id="settings-updates" className="scroll-mt-20 overflow-hidden p-0">
       <div className="border-b border-slate-100 bg-gradient-to-r from-brand-50/70 to-white px-4 py-4">
         <h3 className="text-sm font-bold">Actualizaciones</h3>
-        <p className="mt-1 text-xs text-slate-600">
-          Consultá y prepará una versión nueva sin interrumpir la operación.
-        </p>
       </div>
-      <div className="grid gap-4 p-4">
+      {isDemoMode ? (
+        <p className="p-4 text-sm text-slate-600">Las actualizaciones se consultan desde la aplicación de escritorio.</p>
+      ) : <div className="grid gap-4 p-4">
+        {status?.previousUpdateIncomplete && (
+          <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
+            La versión anterior sigue instalada. Podés seguir trabajando sin restaurar datos.
+            {status.state === "DISABLED" ? " Si necesitás actualizar, contactá a soporte." : " Con la caja cerrada, volvé a intentar la actualización."}
+          </p>
+        )}
         {statusQuery.isPending && !status ? (
           <p role="status" className="text-xs text-slate-600">
             Consultando estado de actualizaciones…
@@ -123,14 +129,16 @@ export function AppUpdatePanel() {
           </p>
         )}
         {(actionError || statusQuery.isError) && (
-          <p
+          <div
             role="alert"
-            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
           >
-            <WarningCircle className="mr-1 inline" />
-            {actionError ??
-              `No se pudo consultar: ${humanError(statusQuery.error)}`}
-          </p>
+            <p className="font-semibold">
+              <WarningCircle className="mr-1 inline" />
+              {actionError?.replace(/^Error:\s*/, "") ??
+                `No se pudo consultar: ${humanError(statusQuery.error)}`}
+            </p>
+          </div>
         )}
         <div className="flex flex-wrap gap-2">
           <Button
@@ -153,8 +161,14 @@ export function AppUpdatePanel() {
               disabled={busy}
               aria-describedby="settings-update-install-help"
             >
-              <DownloadSimple className="mr-1 inline" />
-              Instalar y reiniciar
+              {install.isPending ? (
+                "Preparando actualización…"
+              ) : (
+                <>
+                  <DownloadSimple className="mr-1 inline" />
+                  Instalar y reiniciar
+                </>
+              )}
             </Button>
           )}
         </div>
@@ -163,12 +177,11 @@ export function AppUpdatePanel() {
             id="settings-update-install-help"
             className="text-xs leading-5 text-slate-600"
           >
-            Cerrá la caja, esperá a que se impriman los comprobantes y guardá el
-            trabajo pendiente. La aplicación te pedirá confirmación antes de
-            instalar y reiniciar.
+            Con la caja cerrada, al confirmar se guarda una copia local de los datos.
+            Solo se reemplaza la copia de la actualización anterior, después de validar la nueva.
           </p>
         )}
-      </div>
+      </div>}
     </Card>
   );
 }

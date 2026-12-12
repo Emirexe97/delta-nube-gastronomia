@@ -21,6 +21,7 @@ import {
   FinanceBookEntry,
   type BookAction,
 } from "./finance-book-entry";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 type Section = "overview" | "expenses" | "treasury" | "results";
 interface PanelProps {
@@ -50,29 +51,35 @@ function Panel({
     </Card>
   );
 }
+const settlementLabels = { expected: "Previsto", credited: "Acreditado", reconciled: "Conciliado" };
+
 function LedgerTable({
   headers,
   rows,
   empty,
+  lastColumnIsAction = false,
 }: {
   headers: string[];
-  rows: { id: string; cells: ReactNode[] }[];
+  lastColumnIsAction?: boolean;
+  rows: { id: string; cells: ReactNode[]; sortValues: (string | number | null | undefined)[] }[];
   empty: string;
 }) {
+  const sort = useTableSort();
+  const sortedRows = sort.rows(rows, (row, column) => row.sortValues[headers.indexOf(column)]);
   return rows.length ? (
     <div className="max-h-96 overflow-auto">
       <table className="w-full text-left text-xs">
         <thead className="sticky top-0 bg-slate-100">
           <tr>
-            {headers.map((h) => (
-              <th key={h} scope="col" className="px-3 py-2">
-                {h}
-              </th>
+            {headers.map((h, index) => lastColumnIsAction && index === headers.length - 1 ? (
+              <th key={h} scope="col" className="px-3 py-2">{h}</th>
+            ) : (
+              <SortHeader key={h} sort={sort} column={h} className="px-3 py-2">{h}</SortHeader>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {sortedRows.map((row) => (
             <tr key={row.id} className="border-t">
               {row.cells.map((cell, i) => (
                 <td key={headers[i]} className="px-3 py-2 tabular-nums">
@@ -299,6 +306,7 @@ export function FinanceBooksPanel({
             />
           </Field>
           <LedgerTable
+            lastColumnIsAction
             headers={[
               "Proveedor / comprobante",
               "Vencimiento",
@@ -326,6 +334,7 @@ export function FinanceBooksPanel({
               )
               .map((o) => ({
                 id: o.id,
+                sortValues: [o.supplierName + " " + (o.documentNumber || o.description), o.dueAt ?? null, o.currentPurchaseAmountMinor ?? o.amountMinor, o.paidMinor, o.creditBalanceMinor ? -o.creditBalanceMinor : o.outstandingMinor],
                 cells: [
                   <>
                     {o.supplierName}
@@ -420,6 +429,7 @@ export function FinanceBooksPanel({
               empty="Creá una cuenta con el saldo inicial de tu banco, billetera o caja mayor."
               rows={books.accounts.map((a) => ({
                 id: a.id,
+                sortValues: [a.name, { cash: "Caja mayor", bank: "Banco", wallet: "Billetera" }[a.kind], a.openingBalanceMinor, a.balanceMinor],
                 cells: [
                   a.name,
                   { cash: "Caja mayor", bank: "Banco", wallet: "Billetera" }[
@@ -467,6 +477,7 @@ export function FinanceBooksPanel({
               empty="Los cobros digitales del POS se pueden agrupar en un lote para controlar su acreditación."
               rows={books.settlements.map((s) => ({
                 id: s.id,
+                sortValues: [s.occurredAt, account(s.accountId), s.grossMinor, s.commissionMinor ?? s.deductionsMinor, s.withheldMinor ?? 0, s.expectedNetMinor, s.actualNetMinor, s.differenceMinor, settlementLabels[s.status]],
                 cells: [
                   s.occurredAt.slice(0, 10),
                   <>
@@ -516,13 +527,7 @@ export function FinanceBooksPanel({
                     ? "—"
                     : formatMoney(s.differenceMinor),
                   <>
-                    {
-                      {
-                        expected: "Previsto",
-                        credited: "Acreditado",
-                        reconciled: "Conciliado",
-                      }[s.status]
-                    }{" "}
+                    {settlementLabels[s.status]}{" "}
                     {s.reconciledAt && (
                       <small className="block">
                         {s.reconciledAt.slice(0, 10)}
@@ -548,6 +553,7 @@ export function FinanceBooksPanel({
               rows={[
                 ...recvs.map((c) => ({
                   id: "c" + c.id,
+                  sortValues: ["Cuenta de cliente", c.name, c.outstandingMinor],
                   cells: [
                     <Link
                       to={"/clientes?ver=" + encodeURIComponent(c.id)}
@@ -561,6 +567,7 @@ export function FinanceBooksPanel({
                 })),
                 ...driverDebt.map((r) => ({
                   id: "d" + r.id,
+                  sortValues: [r.direction === "DRIVER_OWES_BUSINESS" ? "Por rendir al local" : "Por pagar al repartidor", r.driverName + " · Pedido #" + r.orderNumber, r.amountDueMinor - r.settledAmountMinor],
                   cells: [
                     data.settings.modules?.delivery !== false ? (
                       <Link
@@ -591,10 +598,12 @@ export function FinanceBooksPanel({
           </Panel>
           <Panel title="Movimientos del período">
             <LedgerTable
+              lastColumnIsAction
               headers={["Fecha", "Operación", "Concepto", "Autorizó", "Acción"]}
               empty="Sin movimientos de tesorería en el período."
               rows={[...books.entries].reverse().map((e) => ({
                 id: e.id,
+                sortValues: [e.input.date, bookActionLabels[e.input.kind], financeMovementReference(e, books), e.actorName],
                 cells: [
                   e.input.date,
                   bookActionLabels[e.input.kind],
@@ -647,6 +656,7 @@ export function FinanceBooksPanel({
               rows={books.inventoryCounts.flatMap((c) =>
                 c.items.map((i) => ({
                   id: c.id + i.itemId,
+                  sortValues: [c.occurredAt, books.sources.theoreticalInventory.find(p => p.itemId === i.itemId)?.name ?? data.products.find(p => p.id === i.itemId)?.name ?? i.itemId, i.theoreticalQuantity, i.actualQuantity, i.theoreticalUsage, i.actualUsage, i.wasteQuantity, i.unexplainedUsage],
                   cells: [
                     c.occurredAt.slice(0, 10),
                     books.sources.theoreticalInventory.find(
@@ -675,6 +685,7 @@ export function FinanceBooksPanel({
             }
           >
             <LedgerTable
+              lastColumnIsAction
               headers={[
                 "Mes",
                 "Cerrado el",
@@ -685,6 +696,7 @@ export function FinanceBooksPanel({
               empty="Sin cierres de gestión registrados."
               rows={books.monthlyClosures.map((c) => ({
                 id: c.id,
+                sortValues: [c.month, c.closedAt, c.pnlSnapshot.netMinor, c.adjustmentIds.length],
                 cells: [
                   c.month,
                   c.closedAt.slice(0, 10),

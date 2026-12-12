@@ -1,9 +1,6 @@
 import type {
   CashSessionDto,
   OrderDto,
-  OrderOperationalStatus,
-  OrderType,
-  PaymentStatus,
   ProductDto,
 } from "@gastronomy/contracts";
 import { formatMoney as domainFormatMoney } from "@gastronomy/domain";
@@ -46,123 +43,13 @@ export function formatElapsed(value: string | null) {
   return `${minutes} min`;
 }
 
-export const typeLabels: Record<OrderType, string> = {
-  DINE_IN: "Salón",
-  TAKEAWAY: "Para retirar",
-  DELIVERY: "Envío",
-};
+export { auditActionLabel, paymentStatusLabels, statusLabels, typeLabels } from "@gastronomy/domain";
 
 export const halfAndHalfLabels = {
   HALF_PLUS_HALF: "50% + 50%",
   MOST_EXPENSIVE: "Variedad más cara",
 } as const;
 
-const auditLabels: Record<string, string> = {
-  ORDER_DRAFT_CREATED: "Borrador creado",
-  ORDER_DRAFT_UPDATED: "Datos del borrador actualizados",
-  ORDER_DETAILS_UPDATED: "Datos del pedido actualizados",
-  ORDER_DRAFT_DISCARDED: "Borrador descartado",
-  ORDER_CONFIRMED: "Pedido confirmado",
-  ORDER_CREATED: "Pedido creado",
-  ORDER_PAID: "Pedido cobrado",
-  PAYMENT_REFUNDED: "Pago devuelto",
-  ORDER_PAYMENT_VOIDED: "Cobro deshecho",
-  ORDER_REOPENED: "Cierre deshecho",
-  PAGO_DEVUELTO: "Pago devuelto",
-  ORDER_SERVED: "Pedido servido en mesa",
-  ORDER_CANCELLED: "Pedido cancelado",
-  ORDER_STATUS_CHANGED: "Estado actualizado",
-  ORDER_PRINT_QUEUED: "Impresión solicitada",
-  ORDER_REPRINT_QUEUED: "Reimpresión solicitada",
-  PRINT_RETRY_QUEUED: "Reintento de impresión solicitado",
-  PRINT_QUEUED_RECOVERED: "Impresión pendiente reanudada",
-  ORDER_EDITED_AFTER_PRINT: "Editado después de imprimir",
-  ORDER_ITEM_REMOVED: "Producto quitado",
-  ORDER_ITEM_PRICE_OVERRIDDEN: "Precio manual autorizado",
-  ORDER_MODIFIER_ADDED: "Modificador agregado",
-  ORDER_MODIFIER_REMOVED: "Modificador quitado",
-  ORDER_DISCOUNT_APPLIED: "Descuento aplicado",
-  TABLE_CREATED: "Mesa creada",
-  TABLE_REACTIVATED: "Mesa reactivada",
-  TABLE_UPDATED: "Mesa actualizada",
-  TABLES_CONFIGURED: "Mesas configuradas",
-  TABLE_SECTOR_DELETED: "Sector eliminado",
-  SECTOR_ELIMINADO: "Sector eliminado",
-  DELIVERY_SETTLED: "Rendición liquidada",
-  SETTINGS_UPDATED: "Configuración actualizada",
-  STOCK_ADJUSTED: "Stock ajustado",
-  PURCHASE_ITEM_QUANTITY_CORRECTED: "Cantidad de compra corregida",
-  PURCHASE_ITEM_COST_CORRECTED: "Costo de compra corregido",
-  PURCHASE_METADATA_CORRECTED: "Datos de compra corregidos",
-  PURCHASE_CREATED: "Ingreso de mercadería registrado",
-  USER_CREATED: "Usuario creado",
-  USER_UPDATED: "Usuario actualizado",
-  CUSTOMER_CREATED: "Cliente creado",
-  CUSTOMER_UPDATED: "Cliente actualizado",
-  DRIVER_CREATED: "Repartidor creado",
-  PRODUCT_CREATED: "Producto creado",
-  PRICE_BOOK_CREATED: "Lista de precios creada",
-  PRICE_BOOK_UPDATED: "Lista de precios actualizada",
-  PRICE_BOOKS_ASSIGNED: "Listas asignadas a modos de venta",
-  PRODUCT_UPDATED: "Producto actualizado",
-  PRODUCT_COMBO_CONFIGURED: "Configuración de combo modificada",
-  ORDER_COMBO_ADDED: "Combo agregado al pedido",
-  ORDER_REPEATED: "Pedido repetido como borrador",
-  PURCHASE_CANCELLED: "Compra anulada",
-  PURCHASE_ITEM_PRODUCT_CORRECTED: "Producto de compra corregido",
-  PRODUCTS_BULK_UPDATED: "Productos actualizados en lote",
-  PRODUCTOS_ACTUALIZADOS_EN_LOTE: "Productos actualizados en lote",
-  CATEGORY_CREATED: "Categoría creada",
-  MODIFIER_CREATED: "Modificador creado",
-  CASH_OPENED: "Caja abierta",
-  CASH_CLOSED: "Caja cerrada",
-  CASH_FORCE_CLOSED: "Caja cerrada forzosamente",
-  CASH_INCOME: "Ingreso de caja",
-  CASH_EXPENSE: "Gasto de caja",
-  CASH_WITHDRAWAL: "Retiro de caja",
-  CASH_ADJUSTMENT: "Ajuste de caja",
-  CASH_REVERSED: "Movimiento de caja revertido",
-  ORDER_DEPOSIT_APPLIED: "Seña aplicada",
-  ORDER_TABLE_CHANGED: "Pedido trasladado de mesa",
-  ORDER_FULFILLMENT_TYPE_CHANGED: "Modalidad del pedido cambiada",
-  ORDER_ITEM_NOTES_UPDATED: "Notas del producto actualizadas",
-  ORDER_EMPTY_CANCELLED: "Pedido vacío cancelado",
-  DELIVERY_DRIVER_ASSIGNED: "Repartidor asignado",
-  DELIVERY_DRIVER_UNASSIGNED: "Repartidor quitado",
-  DELIVERY_SETTLED_ON_PAYMENT: "Rendición liquidada al cobrar",
-  DELIVERY_SETTLEMENT_REVERSED: "Rendición revertida",
-  PRINT_SUCCEEDED: "Impresión completada",
-  PRINT_FAILED: "Impresión fallida",
-  CUSTOMER_ACCOUNT_SETTLED: "Cuenta de cliente cobrada",
-  CUSTOMER_ACCOUNT_ADJUSTED: "Deuda de cliente ajustada",
-  CUSTOMER_ARCHIVED: "Cliente archivado",
-  CUSTOMER_REACTIVATED: "Cliente reactivado",
-  CUSTOMER_MERGED: "Ficha de cliente fusionada",
-  CUSTOMER_MERGE_RECEIVED: "Datos de cliente incorporados",
-  CATEGORY_UPDATED: "Categoría actualizada",
-  CATEGORY_DELETED: "Categoría eliminada",
-  PRODUCT_DELETED: "Producto eliminado",
-  USER_DELETED: "Usuario eliminado",
-  TABLE_DELETED: "Mesa eliminada",
-  FINANCE_EXPENSE_CREATED: "Gasto registrado",
-  FINANCE_BOOK_ENTRY: "Movimiento de gestión financiera",
-  FINANCE_EXPENSE_PAID: "Gasto pagado",
-  FINANCE_EXPENSE_PAYMENT_UNMARKED: "Marca de pago deshecha",
-  FINANCE_MONTHLY_EXPENSE_CORRECTED: "Gasto de un mes corregido",
-  FINANCE_MONTHLY_EXPENSE_CANCELLED: "Gasto de un mes anulado",
-  FINANCE_EXPENSE_CLOSED_PAYMENT_CORRECTED:
-    "Pago erróneo de caja cerrada corregido",
-  FINANCE_EXPENSE_CASH_PAYMENT_CORRECTED: "Pago registrado corregido",
-  FINANCE_EXPENSE_RETURN_RECEIVED: "Devolución de gasto recibida",
-  FINANCE_EXPENSE_CORRECTED: "Gasto corregido",
-  FINANCE_EXPENSE_CANCELLED: "Gasto anulado",
-  FINANCE_RECURRING_CREATED: "Gasto recurrente creado",
-  FINANCE_RECURRING_STOPPED: "Gasto recurrente detenido",
-  FINANCE_PRODUCT_COST_SET: "Costo de producto actualizado",
-  INGREDIENT_CREATED: "Ingrediente creado",
-  INGREDIENT_UPDATED: "Ingrediente actualizado",
-  PRODUCT_COST_CONFIGURATION_SET: "Costo de producto configurado",
-};
 const entityLabels: Record<string, string> = {
   ORDER: "Pedido",
   RESTAURANT_TABLE: "Mesa",
@@ -185,9 +72,17 @@ const entityLabels: Record<string, string> = {
   CASH_MOVEMENT: "Movimiento de caja",
   FINANCE_EXPENSE: "Gasto",
   FINANCE_RECURRING: "Gasto recurrente",
+  FINANCE_BOOK: "Libro de gestión financiera",
+  WAITER_BATCH: "Comanda del mozo",
 };
 const permissionLabels: Record<string, string> = {
+  "orders.create": "Crear pedidos",
+  "cash.open": "Abrir caja",
+  "reports.view": "Ver informes",
+  "reports.export": "Exportar informes",
+  "finance.view": "Ver gastos y costos",
   "orders.cancel": "Cancelar pedidos",
+  "payments.collect": "Cobrar pedidos",
   "orders.discount": "Aplicar descuentos",
   "orders.deposit": "Restar / modificar señas",
   "orders.reprint": "Reimprimir",
@@ -207,30 +102,10 @@ const permissionLabels: Record<string, string> = {
   "customers.manage": "Administrar clientes",
   "finance.manage": "Administrar gastos y costos",
 };
-export const auditActionLabel = (value: string) =>
-  auditLabels[value] ??
-  value
-    .toLocaleLowerCase("es-AR")
-    .replaceAll("_", " ")
-    .replace(/^./, (letter) => letter.toUpperCase());
-export const auditEntityLabel = (value: string) => entityLabels[value] ?? value;
+export const auditEntityLabel = (value: string) => entityLabels[value] ?? "Otro registro";
 export const permissionLabel = (value: string | null) =>
-  value ? (permissionLabels[value] ?? value) : "—";
+  value ? (permissionLabels[value] ?? "Otro permiso") : "—";
 
-export const statusLabels: Record<OrderOperationalStatus, string> = {
-  PENDING: "Pendiente",
-  IN_PREPARATION: "En preparación",
-  READY: "Listo",
-  OUT_FOR_DELIVERY: "En reparto",
-  DELIVERED: "Entregado",
-  CANCELLED: "Cancelado",
-};
-
-export const paymentStatusLabels: Record<PaymentStatus, string> = {
-  UNPAID: "Impago",
-  PARTIALLY_PAID: "Pago parcial",
-  PAID: "Pagado",
-};
 
 export function parseMoneyInput(value: string) {
   const normalized = value.trim().replace(/\./g, "").replace(",", ".");
@@ -260,10 +135,40 @@ export function parseStockInput(value: string) {
   return Number.isSafeInteger(stockMinor) ? stockMinor : null;
 }
 
-export function humanError(error: unknown) {
-  return error instanceof Error
-    ? error.message.replace(/^Error invoking remote method '[^']+': /, "")
-    : "Ocurrió un error inesperado.";
+const technicalDiagnostics = [
+  /^(?:SqliteError|TypeError|ReferenceError|SyntaxError|RangeError|ZodError|Error invoking remote method|No handler registered)/,
+  /^(?:Cannot read properties|Cannot access |Unexpected token|Failed to execute |(?:UNIQUE|FOREIGN KEY|NOT NULL) constraint failed)/,
+  /\b(?:SQLITE_\w+|ENOENT|ENODEV|EIO|EBUSY|EISDIR|EPIPE|ERR_\w+)\b/,
+  /\b[A-Za-z]:[\\/]|file:\/\/|\/(?:Users|home|var|tmp)\/|\n\s*at\s/,
+  /^(?:\[\s*\{|\{\s*"|[A-Z]+(?:_[A-Z0-9]+)+$)/,
+];
+
+/** Only the display copy is normalized. Keep the original error for diagnostics and recovery. */
+export function humanErrorMessage(
+  raw: string | null | undefined,
+  fallback = "No se pudo completar la operación. Revisá el estado antes de volver a intentarlo.",
+) {
+  const message = raw?.trim()
+    .replace(/^Error invoking remote method '[^']+':\s*/, "")
+    .replace(/^(?:Error:\s*)+/, "")
+    .trim();
+  if (!message) return fallback;
+  if (/\bCUPS\b|^No se pudo iniciar lp:/.test(message))
+    return "No se pudo imprimir. Revisá la impresora seleccionada y su conexión.";
+  if (/\b(?:ENOSPC|SQLITE_FULL)\b|database or disk is full/i.test(message))
+    return "No hay espacio suficiente en el disco. Liberá espacio para continuar.";
+  if (/\b(?:EACCES|EPERM|SQLITE_READONLY)\b/.test(message))
+    return "No se pudo acceder al archivo. Revisá los permisos de la carpeta.";
+  if (/\b(?:SQLITE_BUSY|SQLITE_LOCKED)\b|database is locked/i.test(message))
+    return "Los datos están en uso. Esperá unos segundos y volvé a intentar.";
+  if (/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|ERR_NETWORK|ERR_INTERNET_DISCONNECTED)\b|failed to fetch|fetch failed|networkerror/i.test(message))
+    return "No se pudo conectar. Revisá la conexión y el estado de la operación.";
+  if (technicalDiagnostics.some((pattern) => pattern.test(message))) return fallback;
+  return message;
+}
+
+export function humanError(error: unknown, fallback?: string) {
+  return humanErrorMessage(error instanceof Error ? error.message : null, fallback);
 }
 
 export function normalizeSearch(value: string) {

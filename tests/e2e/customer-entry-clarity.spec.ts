@@ -71,7 +71,7 @@ async function openOrder(type: "DELIVERY" | "TAKEAWAY" = "DELIVERY") {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press(type === "DELIVERY" ? "F4" : "F3");
   const dialog = page.getByRole("dialog", {
-    name: type === "DELIVERY" ? "Nuevo Envío" : "Nuevo Para retirar",
+    name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar",
   });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -269,7 +269,7 @@ test("otra dirección vacía mantiene dirección y vínculo entre TAKEAWAY y DEL
   await address.fill("Calle personalizada 99");
   await expect(saved).toHaveValue("");
   await dialog.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
   );
@@ -277,7 +277,7 @@ test("otra dirección vacía mantiene dirección y vínculo entre TAKEAWAY y DEL
     takeaway.getByRole("button", { name: "Cambiar cliente" }),
   ).toBeVisible();
   await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  const reopened = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const reopened = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(reopened.getByLabel("Dirección *", { exact: true })).toHaveValue(
     "Calle personalizada 99",
   );
@@ -415,7 +415,7 @@ test("retirar no exige validar un costo de envío oculto al guardar la ficha", a
   await dialog.getByLabel("Teléfono *", { exact: true }).fill("11 4455-6677");
   await dialog.getByRole("textbox", { name: "Costo de envío", exact: true }).fill("importe inválido");
   await dialog.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
-  const takeaway = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await takeaway
     .getByRole("button", { name: "Crear cliente", exact: true })
     .click();

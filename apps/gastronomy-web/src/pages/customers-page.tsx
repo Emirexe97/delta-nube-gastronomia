@@ -20,6 +20,7 @@ import {
   type EditableAddress,
 } from "./customer-form-model";
 import { CustomerDirectoryBoard } from "./customer-directory-board";
+import { SortHeader, useTableSort } from "../components/table-sort";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import type {
@@ -78,6 +79,7 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
   const [results, setResults] = useState<CustomerDto[]>([]);
   const [directory, setDirectory] = useState<CustomerDto[]>([]);
   const [page, setPage] = useState(1);
+  const directorySort = useTableSort(() => setPage(1));
   const [pageCount, setPageCount] = useState(0);
   const [total, setTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState<"ACTIVE" | "ARCHIVED">(
@@ -123,6 +125,7 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
         page,
         pageSize: CUSTOMER_PAGE_SIZE,
         status: statusFilter,
+        sort: directorySort.request,
       })
       .then((result) => {
         if (!current) return;
@@ -149,7 +152,7 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
     return () => {
       current = false;
     };
-  }, [debouncedQuery, page, reload, statusFilter]);
+  }, [debouncedQuery, page, reload, statusFilter, directorySort.request]);
 
   const waiting = query.trim() !== debouncedQuery.trim();
   const visibleResults = waiting || searching ? [] : results;
@@ -247,6 +250,7 @@ export function CustomersPage({ data }: { data: BootstrapDto }) {
         view={setViewing}
         edit={setEditing}
         addressLabel={addressDisplayLabel}
+        sort={directorySort}
       />
       {(createOpen || editing) && (
         <CustomerModal
@@ -1004,6 +1008,7 @@ function CustomerProfileModal({
 }) {
   const [profileResult, setProfile] = useState<CustomerProfileDto | null>(null);
   const [page, setPage] = useState(1);
+  const historySort = useTableSort(() => setPage(1));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -1028,7 +1033,7 @@ function CustomerProfileModal({
     setLoading(true);
     setError(null);
     window.gastronomy
-      .getCustomerProfile({ customerId: customer.id, page, pageSize: 10 })
+      .getCustomerProfile({ customerId: customer.id, page, pageSize: 10, sort: historySort.request })
       .then((result) => {
         if (!current) return;
         setProfile(result);
@@ -1044,7 +1049,7 @@ function CustomerProfileModal({
     return () => {
       current = false;
     };
-  }, [customer, page]);
+  }, [customer, page, historySort.request]);
 
   useEffect(() => {
     setPage(1);
@@ -1207,6 +1212,7 @@ function CustomerProfileModal({
                 canCreateOrders && isRepeatOrderEligible(order, currentCustomer.active)
               }
               onRepeat={onRepeatOrder}
+              sort={historySort}
             />
           </div>
 
@@ -1390,6 +1396,14 @@ function LegacyCustomerProfileModal({
   onClose(): void;
   onEdit(): void;
 }) {
+  const sort = useTableSort();
+  const sortedOrders = sort.rows(orders, {
+    number: (order) => order.number,
+    channel: (order) => typeLabels[order.type],
+    status: (order) => order.lifecycleStatus === "DRAFT" ? "Borrador" : statusLabels[order.operationalStatus],
+    payment: (order) => paymentStatusLabels[order.paymentStatus],
+    total: (order) => order.totalMinor,
+  });
   const metricOrders = orders.filter(
     (order) => order.operationalStatus !== "CANCELLED",
   );
@@ -1521,15 +1535,15 @@ function LegacyCustomerProfileModal({
                 <table className="dn-table min-w-[640px]">
                   <thead>
                     <tr>
-                      <th>Pedido</th>
-                      <th>Canal</th>
-                      <th>Estado</th>
-                      <th>Pago</th>
-                      <th className="text-right">Total</th>
+                      <SortHeader sort={sort} column="number">Pedido</SortHeader>
+                      <SortHeader sort={sort} column="channel">Canal</SortHeader>
+                      <SortHeader sort={sort} column="status">Estado</SortHeader>
+                      <SortHeader sort={sort} column="payment">Pago</SortHeader>
+                      <SortHeader sort={sort} column="total" className="text-right">Total</SortHeader>
                     </tr>
                   </thead>
                   <tbody>
-                    {orders.map((order) => (
+                    {sortedOrders.map((order) => (
                       <tr key={order.id}>
                         <td>
                           <b>#{order.number}</b>

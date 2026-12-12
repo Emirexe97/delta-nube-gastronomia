@@ -92,13 +92,12 @@ async function seedApprovedFixture() {
         payments: [{ methodCode, amountMinor: order.totalMinor }],
         idempotencyKey: crypto.randomUUID(),
       };
-      if (type === "DINE_IN") await api.payOrder(payment);
-      else
-        await api.completeOrder({
-          ...payment,
-          finalStatus: "DELIVERED",
-          collectedByDriver: false,
-        });
+      // Like “Cobrar y cerrar mesa”, finish service as well as taking payment.
+      await api.completeOrder({
+        ...payment,
+        finalStatus: "DELIVERED",
+        ...(type === "DELIVERY" ? { collectedByDriver: false } : {}),
+      });
     };
 
     await sell("TAKEAWAY", { MUZG: 2, GAS15: 1 }, "CASH");

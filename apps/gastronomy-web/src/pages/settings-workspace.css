@@ -34,7 +34,6 @@
   margin-bottom: 15px;
   background: var(--cfg-bg);
 }
-.cfg-kicker,
 .cfg-group-title,
 .cfg-mini-title {
   font-size: 12px;
@@ -42,9 +41,6 @@
   font-weight: 750;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-}
-.cfg-kicker {
-  color: var(--cfg-accent);
 }
 .cfg-title {
   gap: 9px;
@@ -55,10 +51,6 @@
   font-weight: 745;
   letter-spacing: -0.04em;
   line-height: 1.1;
-}
-.cfg-sub {
-  font-size: 14px;
-  color: var(--cfg-muted);
 }
 .cfg-savebox {
   gap: 12px;
@@ -233,15 +225,6 @@
   font-weight: 530;
   color: var(--cfg-ink);
 }
-.cfg-fields input:disabled {
-  color: #536a78;
-  background: #f2f5f6;
-}
-.cfg-field-hint {
-  color: var(--cfg-muted);
-  font-size: 12px;
-  font-weight: 465;
-}
 .cfg-halves {
   border-top: 1px solid #dde5e9;
   padding-top: 10px;
@@ -308,9 +291,6 @@
   font-size: 12px;
   color: #5a6870;
 }
-.cfg-module-status[data-on="true"] {
-  color: #3f6953;
-}
 .cfg-module-row button[role="switch"] {
   flex: none;
   width: 32px;
@@ -330,13 +310,6 @@
 }
 .cfg-module-row button[role="switch"][aria-checked="true"] > span {
   left: 16px;
-}
-.cfg-note {
-  border-top: 1px solid #e1e8eb;
-  background: #f7f9fa;
-  color: #506875;
-  padding: 7px 15px;
-  font-size: 12px;
 }
 .cfg-ops .cfg-tile-head svg {
   color: #627e8b;
@@ -379,18 +352,29 @@
 .cfg-body [role="tabpanel"][hidden] {
   display: none;
 }
+.cfg-printer-profiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+  gap: 16px;
+}
+.cfg-printer-profiles :is(.dn-field, label, select, input) {
+  min-width: 0;
+}
 .cfg-page :is(button, input, select, textarea):focus-visible {
   outline: 2px solid #a44b26;
   outline-offset: 2px;
 }
 @media (min-width: 1101px) {
   .cfg-head {
+    /* Cover the scroll container's top padding so fields cannot peek above the title. */
     position: sticky;
-    top: 0;
+    margin-top: -1.25rem;
+    padding-top: 1.25rem;
+    top: -1.25rem;
     z-index: 9;
   }
   .cfg-menu {
-    top: 100px;
+    top: 76px;
   }
 }
 @media (max-width: 1199px) {

@@ -5,6 +5,7 @@ import {
   WebOrdersClient,
   type WebCatalogSnapshot,
   type WebOrderRecord,
+  type WebOrderUpdate,
 } from "@gastronomy/web-orders";
 import type { WebSyncStatus } from "@gastronomy/contracts";
 
@@ -29,6 +30,8 @@ export interface WebCommerceRepository {
   ingestWebOrder(storeId: string, record: WebOrderRecord): void;
   listWebPendingAcks(storeId: string): string[];
   markWebOrderAcked(storeId: string, id: string): void;
+  getWebOrderUpdates?(storeId: string): WebOrderUpdate[];
+  markWebOrderUpdatesSent?(storeId: string, ids: string[]): void;
 }
 
 export interface WebCommerceSyncOptions {
@@ -284,6 +287,22 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
         }
       } catch {
         lastError = "No se pudieron recibir los pedidos web";
+      }
+      // A decision is independent of the original durable receipt. Never
+      // acknowledge outbox rows locally on a timeout or partial response.
+      try {
+        const updates = repository.getWebOrderUpdates?.(storeId) ?? [];
+        if (updates.length && repository.markWebOrderUpdatesSent) {
+          await client.reportDecisions(storeId, updates);
+          repository.markWebOrderUpdatesSent(storeId, updates.map(u => u.id));
+        }
+      } catch {
+        // Keep receiving orders at the usual cadence if only the optional
+        // tracking endpoint is unavailable (e.g. a rolling server upgrade).
+        if (!lastError) {
+          lastError = "Quedaron estados de pedidos por sincronizar";
+          return status(false);
+        }
       }
       if (lastError) throw new Error("sync failed");
       failures = 0;

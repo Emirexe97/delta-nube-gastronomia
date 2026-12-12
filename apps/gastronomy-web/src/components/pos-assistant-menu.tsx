@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BootstrapDto } from "@gastronomy/contracts";
-import { ChatCircleDots, MagnifyingGlass, X } from "@phosphor-icons/react";
+import {
+  ChatCircleDots,
+  MagnifyingGlass,
+  Star,
+  X,
+} from "@phosphor-icons/react";
+import { ownerReaders } from "../pos-assistant-owner";
+import { availablePins, useOwnerPins } from "../owner-pins";
 import {
   answerPosQuestion,
   canAskPosQuestion,
@@ -9,7 +16,7 @@ import {
 } from "../pos-assistant";
 import "./pos-assistant-menu.css";
 
-type Props = { data: BootstrapDto };
+type Props = { data: BootstrapDto; summaryScope?: string };
 const sourceLabels: Record<PosAssistantAnswer["source"], string> = {
   local: "Respuesta local",
   dashboard: "Datos del panel",
@@ -25,7 +32,10 @@ const normalize = (value: string) =>
     .replace(/[\u0300-\u036f]/g, "");
 
 /** Compact, offline-first help menu for the POS top bar. */
-export function PosAssistantMenu({ data }: Props) {
+export function PosAssistantMenu({
+  data,
+  summaryScope = data.currentUser.id,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
@@ -47,6 +57,12 @@ export function PosAssistantMenu({ data }: Props) {
   const aiRequestId = useRef(0);
   const aiBusyRef = useRef(false);
   const permissions = data.currentUser.permissions;
+  const pins = useOwnerPins(summaryScope, permissions);
+  const pinId =
+    answer && answer.source !== "not_found" && answer.source !== "permission"
+      ? availablePins(permissions).find((item) => item.id === answer.questionId)
+          ?.id
+      : undefined;
   const questions = useMemo(
     () =>
       POS_ASSISTANT_QUESTIONS.filter((item) =>
@@ -61,6 +77,41 @@ export function PosAssistantMenu({ data }: Props) {
       return terms.every((term) => text.includes(term));
     });
   }, [query, questions]);
+  // Offer the supported period explicitly, never answer a different period silently.
+  const ranking =
+    /\b(productos?|platos?|articulos?)\b/.test(normalize(query)) &&
+    /\b(vendid[oa]s?|ventas?|vende[n]?)\b/.test(normalize(query))
+      ? questions.find((q) => q.id === "sales-products")
+      : undefined;
+
+  // Suggestions are not answers: the operator sees and chooses the supported period.
+  const ownerSuggestions = useMemo(() => {
+    if (!query.trim() || ranking || matches.length) return [];
+    const text = normalize(query);
+    return questions.filter(({ id }) => {
+      if (id === "owner-channel-margin")
+        return /\b(margenes?|margen|rentabilidad|rentable|canales?|canal|deja mas)\b/.test(
+          text,
+        );
+      if (id === "owner-pace")
+        return /\b(ritmo|turno|a esta hora|como venimos)\b/.test(text);
+      if (id === "owner-dining")
+        return /\b(comensales?|comensal|cubiertos?|permanencia|por persona|mesas?|salon)\b/.test(
+          text,
+        );
+      return (
+        id.startsWith("owner-exceptions") &&
+        /\b(descuentos?|devolucion(?:es)?|anulacion(?:es)?|cancelacion(?:es)?|cancelados?|anulados?|devolvimos)\b/.test(
+          text,
+        )
+      );
+    });
+  }, [query, questions, matches, ranking]);
+  const suggestions = matches.length
+    ? matches
+    : ranking
+      ? [ranking]
+      : ownerSuggestions;
 
   function close(restoreFocus = true) {
     requestId.current += 1;
@@ -117,6 +168,7 @@ export function PosAssistantMenu({ data }: Props) {
     bodyRef.current?.scrollTo({ top: 0 });
     try {
       const result = await answerPosQuestion(item.id, {
+        ...ownerReaders,
         data,
         getDetailedReport: (filters) =>
           window.gastronomy.getDetailedReport(filters),
@@ -191,8 +243,13 @@ export function PosAssistantMenu({ data }: Props) {
         return;
       }
       if (!response.questionId) {
+        setAiFormOpen(false);
         setAiMessage(
-          "La IA no encontró una pregunta del catálogo que corresponda. Probá con otra consulta.",
+          ranking
+            ? "Podés consultar el ranking de los últimos 7 días con la pregunta sugerida, sin gastar otro cupo."
+            : suggestions.some((q) => q.id.startsWith("owner-"))
+              ? "No encontré una coincidencia exacta. Elegí una consulta sugerida para ver el período indicado sin gastar otro cupo."
+              : "La IA no encontró una pregunta del catálogo que corresponda. Probá con otra consulta.",
         );
         return;
       }
@@ -209,6 +266,7 @@ export function PosAssistantMenu({ data }: Props) {
         "La IA encontró una pregunta frecuente. Consultando los datos autorizados del POS…",
       );
       const result = await answerPosQuestion(item.id, {
+        ...ownerReaders,
         data,
         getDetailedReport: (filters) =>
           window.gastronomy.getDetailedReport(filters),
@@ -409,6 +467,26 @@ export function PosAssistantMenu({ data }: Props) {
                         {sourceLabels[answer.source]}
                       </span>
                       <p>{answer.answer}</p>
+                      {pinId && (
+                        <button
+                          type="button"
+                          className="pos-assistant__pin"
+                          aria-pressed={pins.ids.includes(pinId)}
+                          onClick={() => pins.toggle(pinId)}
+                        >
+                          <Star
+                            aria-hidden="true"
+                            size={15}
+                            weight={
+                              pins.ids.includes(pinId) ? "fill" : "regular"
+                            }
+                          />
+                          {pins.ids.includes(pinId)
+                            ? "Quitar de Resumen"
+                            : "Fijar en Resumen"}
+                        </button>
+                      )}
+                      {pinId && pins.error && <p>{pins.error}</p>}
                     </div>
                   )
                 )}
@@ -417,9 +495,9 @@ export function PosAssistantMenu({ data }: Props) {
             <p className="pos-assistant__caption">
               {query ? "Resultados" : "Preguntas frecuentes"}
             </p>
-            {matches.length > 0 ? (
+            {suggestions.length > 0 ? (
               <ul className="pos-assistant__questions">
-                {matches.map((item) => (
+                {suggestions.map((item) => (
                   <li key={item.id}>
                     <button type="button" onClick={() => void ask(item)}>
                       {item.question}

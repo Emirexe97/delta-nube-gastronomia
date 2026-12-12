@@ -8,6 +8,7 @@ const permissionLabels: Record<Permission, string> = {
   "orders.discount": "Aplicar descuentos",
   "orders.deposit": "Registrar señas",
   "orders.override_price": "Cambiar precios en pedidos",
+  "payments.collect": "Cobrar pedidos",
   "payments.refund": "Devolver pagos",
   "tables.manage": "Gestionar mesas",
   "cash.open": "Abrir caja",

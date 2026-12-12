@@ -1,0 +1,37 @@
+:where(th.dn-sortable) {
+  position: relative;
+}
+th.dn-sortable .dn-sort-button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+.dn-sort-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.dn-sort-button > svg {
+  display: inline-block;
+  margin-inline-start: 3px;
+  vertical-align: -2px;
+  opacity: 0.68;
+}
+th.dn-sortable:is(:hover, :focus-within, [aria-sort]) .dn-sort-button {
+  color: #943f1d;
+}
+th.dn-sortable:is(:hover, :focus-within, [aria-sort]) .dn-sort-button > svg {
+  opacity: 1;
+}
+th.dn-sortable .dn-sort-button:focus-visible {
+  outline: 2px solid #a34c28;
+  outline-offset: 2px;
+}

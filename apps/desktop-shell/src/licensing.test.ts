@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { signLease, devicePublicKeyFingerprint, verifyDeviceProof, verifyLease, leaseAccess } from "@gastronomy/licensing";
@@ -27,18 +27,20 @@ function responseToken(
   now: number,
   privateKey: string,
   fields: Partial<{
+    licenseId: string;
     revision: number;
     paidThrough: string;
     businessName: string;
     status: "ACTIVE" | "SUSPENDED";
     trial: { startedAt: string; endsAt: string };
+    transferSettings: import("@gastronomy/licensing").TransferSettings;
   }> = {},
 ) {
   return signLease(
     {
       schema: 1,
       product: "delta-nube-gastronomia",
-      licenseId: "license_123",
+      licenseId: fields.licenseId ?? "license_123",
       installationId,
       businessName: fields.businessName ?? "Demo",
       issuedAt: new Date(now).toISOString(),
@@ -47,6 +49,7 @@ function responseToken(
         Date.parse(fields.paidThrough ?? future(20, now)) + 3 * DAY,
       ).toISOString(),
       ...(fields.trial ? { trial: fields.trial } : {}),
+      ...(fields.transferSettings ? { transferSettings: fields.transferSettings } : {}),
       revision: fields.revision ?? 1,
       status: fields.status ?? "ACTIVE",
     },
@@ -65,6 +68,19 @@ test("signed trial lease ends exactly at 30 days with no grace and rejects malfo
   assert.equal(leaseAccess(lease, now + 30 * DAY), "EXPIRED");
   assert.throws(() => signLease({ schema: 1, product: "delta-nube-gastronomia", licenseId: "license_123", installationId: "install_123", businessName: "Demo", issuedAt: startedAt, paidThrough: endsAt, graceUntil: new Date(now + 33 * DAY).toISOString(), trial: { startedAt, endsAt }, revision: 1, status: "ACTIVE" }, privateKey));
 });
+// Existing code/enrollment endpoint tests model a profile already admitted to
+// the legacy recovery path. The migration itself is tested with schema-1 data.
+async function initializeLegacy(license: DesktopLicensing, dir: string) {
+  try {
+    await writeFile(join(dir, "license-state.json"), JSON.stringify({
+      schema: 1, installationId: randomUUID(), token: null, lastTrustedTime: 0, maxSeenWallClock: 0,
+      lastVerifiedAt: null, revision: 0, businessSession: "LEGACY",
+    }), { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  await license.initialize();
+}
 async function setup(
   dir: string,
   getNow: () => number,
@@ -78,7 +94,7 @@ async function setup(
     config: { serverUrl: "https://example.test", publicKey },
     fetch: fetcher,
   });
-  await license.initialize();
+  await initializeLegacy(license, dir);
   return license;
 }
 
@@ -126,7 +142,7 @@ async function setupAiReadyLicense(
     },
     fetch: fetcher,
   });
-  await license.initialize();
+  await initializeLegacy(license, dir);
   const status = await license.requestLicenseAccess({ businessName: "Cafe Norte" });
   assert.equal(status.canOperate, true);
   return license;
@@ -248,7 +264,7 @@ test("tampered token fails closed and backward clock remains blocked despite onl
           { status: 200 },
         ),
     });
-    await license.initialize();
+    await initializeLegacy(license, dir);
     await license.activate("VALID-CODE");
     const statePath = join(dir, "license-state.json");
     const state = JSON.parse(await readFile(statePath, "utf8")) as {
@@ -292,7 +308,7 @@ test("tampered token fails closed and backward clock remains blocked despite onl
           { status: 200 },
         ),
     });
-    await license.initialize();
+    await initializeLegacy(license, dirClock);
     await license.activate("VALID-CODE");
     now -= 6 * 60_000;
     mono += 1000;
@@ -415,7 +431,7 @@ test("online refresh never discards elapsed monotonic time at the expiry boundar
           }),
         ),
     });
-    await license.initialize();
+    await initializeLegacy(license, dir);
     assert.equal((await license.activate("VALID")).state, "GRACE");
     mono = 25_000;
     issuedAt += 1;
@@ -445,7 +461,7 @@ test("no-code request persists only encrypted device key and leaves pending devi
         return new Response(JSON.stringify({ request: { id: "request-123", installationId: body.installationId, businessName: "Cafe Norte", keyFingerprint: devicePublicKeyFingerprint(body.publicKey), status: "PENDING", licenseId: null, createdAt: new Date().toISOString() }, token: responseToken(body.installationId, Date.now(), privateKey) }));
       },
     });
-    await license.initialize();
+    await initializeLegacy(license, dir);
     const status = await license.requestLicenseAccess({ businessName: "Cafe Norte", webSite: { slug: "cafe-norte", whatsappNumber: "+54 (11) 1234-5678" } });
     assert.equal(status.state, "UNACTIVATED");
     assert.equal(status.canOperate, false);
@@ -481,7 +497,7 @@ test("approved signed enrollment persists across restart, stays active offline, 
     };
     const make = async () => {
       const value = new DesktopLicensing({ userDataPath: dir, isPackaged: true, now: () => now, config: { serverUrl: "https://example.test", publicKey }, safeStorage: { encryptString: (s) => Buffer.from(`vault:${s}`), decryptString: (b) => b.toString().replace(/^vault:/, "") }, fetch: server });
-      await value.initialize(); return value;
+      await initializeLegacy(value, dir); return value;
     };
     const first = await make();
     let selected: { slug: string; whatsappNumber: string } | null = null;
@@ -516,12 +532,12 @@ test("invalid challenge/response and unavailable secure storage fail closed with
   try {
     const { publicKey } = keys();
     const unavailable = new DesktopLicensing({ userDataPath: dir, isPackaged: true, config: { serverUrl: "https://example.test", publicKey }, safeStorage: { isAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() } });
-    await unavailable.initialize();
+    await initializeLegacy(unavailable, dir);
     const unavailableStatus = await unavailable.requestLicenseAccess({ businessName: "Cafe Norte" });
     assert.equal(unavailableStatus.canOperate, false); assert.match(unavailableStatus.message, /almacenamiento seguro/i);
     assert.equal(await readFile(join(dir, "device-identity.json")).then(() => true, () => false), false);
     const bad = new DesktopLicensing({ userDataPath: dir, isPackaged: true, config: { serverUrl: "https://example.test", publicKey }, safeStorage: { encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() }, fetch: async () => new Response(JSON.stringify({ challengeId: "bad", nonce: "short", expiresAt: new Date(Date.now() + 60_000).toISOString() })) });
-    await bad.initialize();
+    await initializeLegacy(bad, dir);
     const badStatus = await bad.requestLicenseAccess({ businessName: "Cafe Norte" });
     assert.equal(badStatus.canOperate, false); assert.equal(badStatus.enrollment?.status, null);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -539,7 +555,7 @@ test("enrollment and lease polling serialize instead of consuming each other's r
       const body = JSON.parse(String(init?.body ?? "{}"));
       return new Response(JSON.stringify({ request: { id: "request-123", installationId: body.installationId, businessName: "Cafe Norte", keyFingerprint: devicePublicKeyFingerprint(body.publicKey), status: "PENDING", licenseId: null, createdAt: new Date().toISOString() } }));
     } });
-    await license.initialize();
+    await initializeLegacy(license, dir);
     const request = license.requestLicenseAccess({ businessName: "Cafe Norte" });
     const poll = license.refresh();
     release(); await Promise.all([request, poll]);
@@ -586,6 +602,143 @@ test("account activation signs a device lease challenge, persists only email and
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("business sign-out survives restart, renewals and invalid logins without giving up the device or the lease", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gastronomy-business-session-"));
+  try {
+    const start = Date.parse("2026-01-01T00:00:00.000Z");
+    const end = start + 20 * DAY;
+    const trial = { startedAt: new Date(start).toISOString(), endsAt: new Date(end).toISOString() };
+    const { publicKey, privateKey } = keys();
+    let now = start;
+    let issuedAt = start;
+    let remoteLicenseId = "license_123";
+    let remoteKey: string | undefined;
+    const fetcher: typeof fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const body = JSON.parse(String(init?.body));
+      if (path === "/v2/devices/challenge") {
+        // The original encrypted device key must still be used after restarts and logout.
+        remoteKey ??= body.publicKey;
+        assert.equal(body.publicKey, remoteKey);
+        return new Response(JSON.stringify({ challengeId: "session-challenge-123", nonce: "a".repeat(43), expiresAt: new Date(now + 60_000).toISOString() }));
+      }
+      assert.ok(path === "/v2/devices/lease" || path === "/v2/accounts/activate");
+      if (path.endsWith("/activate")) {
+        assert.equal(body.trialProtocol, 1);
+        assert.equal(body.supportsTrial20, true);
+      }
+      if (path.endsWith("/activate") && body.password !== "valid-test-password") {
+        return new Response(JSON.stringify({ error: "invalid_credentials" }), { status: 401 });
+      }
+      const request = {
+        id: "request-session-123", installationId: body.installationId, businessName: "Demo",
+        keyFingerprint: devicePublicKeyFingerprint(body.publicKey), status: "APPROVED",
+        licenseId: remoteLicenseId, createdAt: new Date(start).toISOString(),
+      };
+      return new Response(JSON.stringify({
+        request, ...(body.email ? { account: { email: body.email } } : {}),
+        token: responseToken(body.installationId, issuedAt, privateKey, {
+          licenseId: remoteLicenseId, paidThrough: trial.endsAt, trial,
+          transferSettings: { amountCents: 1250050, holder: "Titular ficticio", bank: "Prueba", alias: "cuenta.demo", accountNumber: null },
+        }),
+      }));
+    };
+    const safeStorage = { encryptString: (s: string) => Buffer.from(`vault:${s}`), decryptString: (b: Buffer) => b.toString().slice(6) };
+    const make = async () => {
+      const license = new DesktopLicensing({ userDataPath: dir, isPackaged: true, now: () => now, monotonicNow: () => 0, config: { serverUrl: "https://example.test", publicKey }, safeStorage, fetch: fetcher });
+      await license.initialize();
+      return license;
+    };
+    const first = await make();
+    assert.equal((await first.getStatus()).businessSession, "SIGNED_OUT");
+    assert.throws(() => first.assertBusinessSession(), /Iniciá sesión/);
+    await assert.rejects(first.activate("old-code"), /Iniciá sesión/);
+    const signIn = (license: DesktopLicensing, email = "owner@example.com", password = "valid-test-password") => license.signInAccount({ email, password });
+    const signedIn = await signIn(first);
+    assert.equal(signedIn.businessSession, "SIGNED_IN");
+    assert.equal(signedIn.canOperate, true);
+    assert.equal(signedIn.transferSettings?.alias, "cuenta.demo");
+    assert.deepEqual(signedIn.account, { email: "owner@example.com" });
+
+    const statePath = join(dir, "license-state.json");
+    const identityPath = join(dir, "device-identity.json");
+    const tokenBefore = JSON.parse(await readFile(statePath, "utf8")).token;
+    const identityBefore = await readFile(identityPath, "utf8");
+    const signedOut = await first.signOutAccount();
+    assert.equal(signedOut.businessSession, "SIGNED_OUT");
+    assert.equal(signedOut.canOperate, true, "logout must not alter entitlement");
+    assert.equal(signedOut.account, null);
+    assert.equal(signedOut.transferSettings, undefined);
+    assert.equal(signedOut.businessName, null);
+    assert.equal(signedOut.enrollment?.businessName, undefined);
+    assert.equal(JSON.parse(await readFile(statePath, "utf8")).token, tokenBefore);
+    assert.equal(await readFile(identityPath, "utf8"), identityBefore);
+
+    const restarted = await make();
+    assert.equal((await restarted.getStatus()).businessSession, "SIGNED_OUT");
+    assert.throws(() => restarted.assertBusinessSession(), /Iniciá sesión/);
+    await assert.rejects(restarted.requestLicenseAccess({ businessName: "Other" }), /Iniciá sesión/);
+    await assert.rejects(restarted.activate("old-code"), /Iniciá sesión/);
+    await assert.rejects(signIn(restarted, "other@example.com"), /vinculada a otra cuenta/);
+    await assert.rejects(signIn(restarted, "owner@example.com", "invalid-test-password"), /Email o contraseña incorrectos/);
+    now = issuedAt = start + DAY;
+    remoteLicenseId = "foreign_license";
+    await assert.rejects(signIn(restarted), /vinculada a otra cuenta/);
+    assert.equal((await restarted.refresh()).businessSession, "SIGNED_OUT");
+    assert.equal(JSON.parse(await readFile(statePath, "utf8")).token, tokenBefore);
+    remoteLicenseId = "license_123";
+    assert.equal((await restarted.refresh()).businessSession, "SIGNED_OUT");
+    const renewalToken = JSON.parse(await readFile(statePath, "utf8")).token;
+    assert.notEqual(renewalToken, tokenBefore, "authenticated device renewal alone must not reopen the business session");
+    assert.equal((await signIn(restarted)).businessSession, "SIGNED_IN", "a fresh credential proof can receive the same lease");
+
+    await restarted.signOutAccount();
+    now = issuedAt = end;
+    const expired = await signIn(restarted);
+    assert.equal(expired.businessSession, "SIGNED_IN");
+    assert.equal(expired.state, "EXPIRED");
+    assert.equal(expired.canOperate, false);
+    assert.doesNotMatch(await readFile(statePath, "utf8"), /test-password/);
+    assert.doesNotMatch(await readFile(identityPath, "utf8"), /test-password/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("migrates account-linked and manual licenses, and preserves the original business during legacy renewal", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gastronomy-business-migration-"));
+  try {
+    const { publicKey, privateKey } = keys();
+    const now = Date.parse("2026-01-01T00:00:00.000Z");
+    const installationId = "legacy-installation-123";
+    const statePath = join(dir, "license-state.json");
+    const token = responseToken(installationId, now - 10_000, privateKey);
+    const oldState = { schema: 1, installationId, token, lastTrustedTime: now, maxSeenWallClock: now, lastVerifiedAt: new Date(now).toISOString(), revision: 1 };
+    const prepare = async (accountEmail?: string) => {
+      await writeFile(statePath, JSON.stringify(accountEmail ? { ...oldState, accountEmail } : oldState));
+      return setup(dir, () => now, publicKey, async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ token: responseToken(body.installationId, now, privateKey, { licenseId: body.code === "same-license" ? "license_123" : "foreign_license" }) }));
+      });
+    };
+    const manual = await prepare();
+    assert.equal((await manual.getStatus()).businessSession, "LEGACY");
+    assert.equal((await manual.getStatus()).canOperate, true);
+    assert.doesNotThrow(() => manual.assertBusinessSession());
+    assert.equal((await manual.activate("other-license")).canOperate, true);
+    assert.equal(JSON.parse(await readFile(statePath, "utf8")).token, token);
+    assert.equal((await manual.activate("same-license")).businessSession, "LEGACY");
+    assert.notEqual(JSON.parse(await readFile(statePath, "utf8")).token, token);
+    const priorAccount = await prepare("owner@example.com");
+    assert.equal((await priorAccount.getStatus()).businessSession, "SIGNED_IN");
+    assert.deepEqual((await priorAccount.getStatus()).account, { email: "owner@example.com" });
+    assert.equal((await priorAccount.signOutAccount()).businessSession, "SIGNED_OUT");
+    await assert.rejects(priorAccount.activate("same-license"), /Iniciá sesión/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("account failures are actionable and preserve the existing lease; identity alone never changes legacy refresh", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gastronomy-account-fail-"));
   try {
@@ -598,7 +751,7 @@ test("account failures are actionable and preserve the existing lease; identity 
       assert.equal(path, "/v1/verify", "unacknowledged account identity must not switch legacy refresh to v2");
       return new Response(JSON.stringify({ token: responseToken(body.installationId, now, privateKey) }));
     } });
-    await license.initialize();
+    await initializeLegacy(license, dir);
     await license.activate("VALID-CODE");
     const before = await readFile(join(dir, "license-state.json"), "utf8");
     await assert.rejects(license.signInAccount({ email: "owner@example.com", password: "wrong" }), /Email o contraseña incorrectos/);
@@ -632,7 +785,7 @@ test("account activation times out stalled response bodies and rejects oversized
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(16 * 1024 + 1)); controller.close(); } }));
     };
     const license = new DesktopLicensing({ userDataPath: dir, isPackaged: true, now: () => now, config: { serverUrl: "https://example.test", publicKey }, safeStorage: { encryptString: s => Buffer.from(s), decryptString: b => b.toString() }, fetch: fetcher });
-    await license.initialize(); await license.activate("VALID");
+    await initializeLegacy(license, dir); await license.activate("VALID");
     const tokenBefore = JSON.parse(await readFile(join(dir, "license-state.json"), "utf8")).token;
     await assert.rejects(license.signInAccount({ email: "owner@example.com", password: "secret" }), /No se pudo conectar/);
     assert.equal(JSON.parse(await readFile(join(dir, "license-state.json"), "utf8")).token, tokenBefore);

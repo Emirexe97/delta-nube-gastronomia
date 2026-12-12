@@ -91,7 +91,7 @@ test("Fecha y hora sobrevive a refresco del negocio y sale exacta y destacada en
   });
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: "F3 Para retirar" }).click();
-  const form = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const form = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await form
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Cliente programado E2E");

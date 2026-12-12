@@ -6,6 +6,9 @@ const invoke = <T>(method: keyof DesktopApi, payload?: unknown) =>
 
 const api: DesktopApi = {
   isInitialAdminPinSetupRequired: () => invoke("isInitialAdminPinSetupRequired"),
+  getOperatorSession: () => invoke("getOperatorSession"),
+  switchOperator: (input) => invoke("switchOperator", input),
+  lockOperator: () => invoke("lockOperator"),
   setInitialAdminPin: (input) => invoke("setInitialAdminPin", input),
   getTutorialProgress: () => invoke("getTutorialProgress"),
   saveTutorialProgress: (input) => invoke("saveTutorialProgress", input),
@@ -21,6 +24,10 @@ const api: DesktopApi = {
     ipcRenderer.on("gastronomy:waiterOrderChanged", listener);
     return () => { ipcRenderer.off("gastronomy:waiterOrderChanged", listener); };
   },
+  getWebStorePolicy: () => invoke("getWebStorePolicy"),
+  saveWebStorePolicy: (policy) => invoke("saveWebStorePolicy", policy),
+  getWebSnoozes: () => invoke("getWebSnoozes"),
+  setWebSnooze: (input) => invoke("setWebSnooze", input),
   setWebPublication: (input) => invoke("setWebPublication", input),
   getWebSyncStatus: () => invoke("getWebSyncStatus"),
   getWebSiteStatus: () => invoke("getWebSiteStatus"),
@@ -50,6 +57,7 @@ const api: DesktopApi = {
     invoke("correctPurchaseItemProduct", input),
   getLicenseStatus: () => invoke("getLicenseStatus"),
   signInLicenseAccount: (input) => invoke("signInLicenseAccount", input),
+  signOutLicenseAccount: () => invoke("signOutLicenseAccount"),
   activateLicense: (input) => invoke("activateLicense", input),
   requestLicenseAccess: (input) => invoke("requestLicenseAccess", input),
   refreshLicense: () => invoke("refreshLicense"),
@@ -93,7 +101,9 @@ const api: DesktopApi = {
   changeOrderTable: (input) => invoke("changeOrderTable", input),
   printOrder: (input) => invoke("printOrder", input),
   printCashSessionReport: (input) => invoke("printCashSessionReport", input),
+  getCashReportPaper: () => invoke("getCashReportPaper"),
   retryPrint: (input) => invoke("retryPrint", input),
+  confirmPrintReceived: (input) => invoke("confirmPrintReceived", input),
   searchCustomers: (query) => invoke("searchCustomers", query),
   searchCustomersPage: (input) => invoke("searchCustomersPage", input),
   getCustomerProfile: (input) => invoke("getCustomerProfile", input),
@@ -165,9 +175,22 @@ const api: DesktopApi = {
   deleteTable: (input) => invoke("deleteTable", input),
   exportSalesCsv: (filters) => invoke("exportSalesCsv", filters),
   getDetailedReport: (filters) => invoke("getDetailedReport", filters),
+  getOwnerExceptions: (input) => invoke("getOwnerExceptions", input),
+  getOwnerPace: (input) => invoke("getOwnerPace", input),
+  getDiningPerformance: (input) => invoke("getDiningPerformance", input),
+  setDiningGuests: (input) => invoke("setDiningGuests", input),
   getAuditLog: (input) => invoke("getAuditLog", input),
   createBackup: () => invoke("createBackup"),
-  restoreBackup: (pin: string) => invoke("restoreBackup", pin),
+  getAutomaticBackups: () => invoke("getAutomaticBackups"),
+  onAutomaticBackupProblem: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, failed: boolean) => callback(failed);
+    ipcRenderer.on("gastronomy:automaticBackupProblem", listener);
+    return () => { ipcRenderer.off("gastronomy:automaticBackupProblem", listener); };
+  },
+  configureAutomaticBackups: (input) => invoke("configureAutomaticBackups", input),
+  chooseBackupDirectory: () => invoke("chooseBackupDirectory"),
+  runAutomaticBackup: () => invoke("runAutomaticBackup"),
+  restoreBackup: (pin, source) => invoke("restoreBackup", source === undefined ? pin : { pin, source }),
   listPrinters: () => invoke("listPrinters"),
   testPrinter: (input) => invoke("testPrinter", input),
   saveSettings: (settings) => invoke("saveSettings", settings),

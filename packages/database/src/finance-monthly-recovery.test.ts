@@ -53,6 +53,22 @@ function monthlyOccurrence(repo: SqliteGastronomyRepository, kind: "FIXED" | "PA
   return { recurring, expense: expense! };
 }
 
+test("assistant channel analytics never materialize a recurring expense", () =>
+  fixture((repo, db) => {
+    const rule = repo.createFinanceRecurring({
+      authorizerPin:"2468", title:"Alquiler", category:"Servicios", kind:"FIXED", amountMinor:12500,
+      dayOfMonth:1,startMonth:"2026-01",idempotencyKey:"assistant-recurring",
+    });
+    const range = dateRange("2027-01-20");
+    const count = () => (db.prepare("SELECT count(*) AS n FROM finance_expenses WHERE recurring_id=? AND incurred_on BETWEEN ? AND ?").get(rule.id,range.from,range.to) as {n:number}).n;
+    assert.equal(count(),0);
+    const preview = repo.getFinanceReport({...range, readOnly:true});
+    assert.equal(count(),0);
+    const normal = repo.getFinanceReport(range);
+    assert.equal(count(),1);
+    assert.deepEqual(preview.channelMargins,normal.channelMargins);
+  }));
+
 function correct(repo: SqliteGastronomyRepository, input: Record<string, unknown>) {
   return (repo as any).correctFinanceMonthlyExpense({ authorizerPin: "2468", ...input });
 }

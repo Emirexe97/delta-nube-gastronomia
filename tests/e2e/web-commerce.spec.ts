@@ -147,6 +147,7 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
       .getByRole("button", { name: /Agregar/ })
       .first()
       .click();
+    await shopPage.getByRole("button", { name: /Continuar con mis datos/ }).click();
     await shopPage
       .getByLabel(/Nombre/i)
       .first()

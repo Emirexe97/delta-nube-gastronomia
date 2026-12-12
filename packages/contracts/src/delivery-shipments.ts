@@ -1,9 +1,10 @@
-import type { BusinessDate, Id, IsoDateTime, MoneyMinor } from "./index";
+import type { TableSortRequest, BusinessDate, Id, IsoDateTime, MoneyMinor } from "./index";
 
 export type DeliveryShipmentScope = "OPERATIONAL" | "DATE" | "ALL";
 export type DeliveryShipmentStatus = "PENDING" | "SETTLED" | "NO_SETTLEMENT";
 
 export interface DeliveryShipmentsInput {
+  sort?: TableSortRequest;
   scope?: DeliveryShipmentScope;
   cashSessionId?: Id | null;
   businessDate?: BusinessDate;

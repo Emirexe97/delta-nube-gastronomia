@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3-multiple-ciphers";
+import { sortShiftMovements, sortShiftOrders } from "@gastronomy/domain";
 import type {
   CashSessionDto,
   OrderDto,
@@ -384,8 +385,8 @@ export function readShiftAudit(
   const start = (page - 1) * pageSize;
   return {
     session,
-    orders: orders.slice(start, start + pageSize),
-    movements: events.slice(start, start + pageSize),
+    orders: sortShiftOrders(orders, input.sort).slice(start, start + pageSize),
+    movements: sortShiftMovements(events, input.sort).slice(start, start + pageSize),
     page,
     pageSize,
     totalCount,

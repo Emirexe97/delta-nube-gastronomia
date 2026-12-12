@@ -1,0 +1,36 @@
+.dn-business-access {
+  --ink: #182331;
+  --muted: #48586a;
+  --accent: #ae410e;
+  height: 100dvh;
+  overflow-y: auto;
+  color: var(--ink);
+  background: radial-gradient(ellipse at 86% 18%, #fae8d8, transparent 45%), #f5f7fa;
+}
+.dn-business-access__inner { width: min(66rem, 91%); min-height: 100%; margin: auto; padding: clamp(24px, 5vh, 54px) 0; display: flex; flex-direction: column; }
+.dn-business-access__brand { display: flex; align-items: center; gap: 10px; padding-bottom: clamp(16px, 3vh, 30px); border-bottom: 1px solid #d4dce4; }
+.dn-business-access__brand img { object-fit: contain; }
+.dn-business-access__brand img + img { mix-blend-mode: multiply; }
+.dn-business-access__body { flex: 1; display: grid; grid-template-columns: 1fr minmax(320px, 410px); align-items: center; gap: clamp(32px, 7vw, 108px); padding: clamp(28px, 6vh, 68px) 0; }
+.dn-business-access__eyebrow { color: var(--accent); text-transform: uppercase; letter-spacing: .16em; font-size: 11px; font-weight: 800; }
+.dn-business-access__headline { margin: .28em 0; font-size: clamp(50px, 6vw, 78px); font-weight: 760; line-height: 1.02; letter-spacing: -.057em; }
+.dn-business-access__headline strong { color: var(--accent); font-weight: inherit; }
+.dn-business-access__copy { color: var(--muted); max-width: 39ch; line-height: 1.6; }
+.dn-business-access__card { display: grid; gap: 14px; padding: clamp(24px, 3vw, 38px); border: 1px solid #dce2e9; border-radius: 22px; background: white; box-shadow: 0 16px 56px #2633430a; }
+.dn-business-access__card h1 { margin: -4px 0 0; font-size: 32px; line-height: 1.12; letter-spacing: -.045em; font-weight: 750; }
+.dn-business-access__card p:not(.dn-business-access__eyebrow):not(.dn-business-access__error) { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.dn-business-access__card label { display: grid; gap: 5px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.dn-business-access__card input { min-width: 0; min-height: 44px; border: 1px solid #8798ac; border-radius: 9px; padding: 8px 12px; color: var(--ink); background: white; font-weight: 500; }
+.dn-business-access__card a { width: fit-content; color: #6a381e; text-decoration: underline; text-underline-offset: 3px; font-weight: 650; font-size: 14px; }
+.dn-business-access__card button { min-height: 45px; border-radius: 999px; background: var(--accent); color: white; font-weight: 750; }
+.dn-business-access__card button:hover { background: #90340c; }
+.dn-business-access__card button:disabled { opacity: .7; cursor: wait; }
+.dn-business-access__card :is(input, button, a):focus-visible { outline: 3px solid #146587; outline-offset: 2px; }
+.dn-business-access__error { padding: 11px; background: #fff0ed; color: #922425; border-radius: 8px; font-size: 13px; }
+.dn-business-access__register { padding-top: 12px; border-top: 1px solid #e4e8ee; }
+@media (max-width: 720px) {
+  .dn-business-access__inner { width: min(90%, 440px); }
+  .dn-business-access__body { grid-template-columns: 1fr; gap: 20px; }
+  .dn-business-access__headline { font-size: 36px; }
+  .dn-business-access__headline br { display: none; }
+}

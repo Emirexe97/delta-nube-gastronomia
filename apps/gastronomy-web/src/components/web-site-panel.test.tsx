@@ -91,9 +91,10 @@ describe("web site settings renderer", () => {
     ).not.toContain("Abrir carta");
   });
 
-  it("keeps the existing license enrollment path and includes optional storefront fields in its form", () => {
+  it("preserves manual enrollment only for a legacy installation and does not ask for account credentials", () => {
     const client = new QueryClient();
     client.setQueryData(["license-status"], {
+      businessSession: "LEGACY",
       state: "UNACTIVATED",
       canOperate: false,
       installationId: "install-1",
@@ -118,6 +119,7 @@ describe("web site settings renderer", () => {
     expect(html).toContain('checked=""');
     expect(html).toContain("WhatsApp de pedidos");
     expect(html).toContain("Solicitar habilitación");
+    expect(html).not.toContain('type="password"');
   });
 
   it("labels a free trial and does not display a grace period", () => {

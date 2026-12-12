@@ -10,6 +10,7 @@ import {
   hasCurrentPosPrice,
   originalRowIndices,
   reviewableWebTotal,
+  reviewableWebItemUnitPrice,
   resolveWebOrderProduct,
   webDraftTotal,
 } from "./web-order-ui";
@@ -142,6 +143,132 @@ describe("web order POS pricing", () => {
       reviewableWebTotal(data, { ...draft("DELIVERY"), deliveryFeeMinor: -1 }),
     ).toBeNull();
   });
+
+  it("prices half-and-half items by their compatible category group", () => {
+    const second = {
+      ...product,
+      id: "prod-2",
+      name: "Muzzarella",
+      prices: product.prices.map((price) => ({
+        ...price,
+        amountMinor: price.amountMinor + 500,
+      })),
+      halfAndHalf: { mode: "INHERIT" as const },
+    };
+    const first = { ...product, halfAndHalf: { mode: "INHERIT" as const } };
+    const category = {
+      id: "cat",
+      name: "Pizzas",
+      sortOrder: 0,
+      active: true,
+      stockControlEnabled: false,
+      halfAndHalfGroups: [{ id: "pizza", name: "Pizza" }],
+      defaultHalfAndHalfGroupId: "pizza",
+    };
+    const catalog = {
+      products: [first, second],
+      categories: [category],
+      settings: { halfAndHalfPricingMode: "HALF_PLUS_HALF" },
+    } as unknown as BootstrapDto;
+    const mixed = {
+      ...draft("TAKEAWAY"),
+      items: [
+        {
+          productRef: first.id,
+          secondHalfRef: second.id,
+          quantity: 2,
+          notes: "",
+        },
+      ],
+    };
+    expect(reviewableWebTotal(catalog, mixed)).toBe(3_500);
+    expect(
+      reviewableWebItemUnitPrice(catalog, mixed.items[0]!, "TAKEAWAY"),
+    ).toBe(1_750);
+    expect(
+      reviewableWebTotal(
+        {
+          ...catalog,
+          settings: {
+            ...catalog.settings,
+            halfAndHalfPricingMode: "MOST_EXPENSIVE",
+          },
+        },
+        {
+          ...mixed,
+        },
+      ),
+    ).toBe(4_000);
+    const incompatible = {
+      ...second,
+      halfAndHalf: { mode: "DISABLED" as const },
+    };
+    expect(
+      reviewableWebTotal(
+        { ...catalog, products: [first, incompatible] },
+        mixed,
+      ),
+    ).toBeNull();
+    expect(
+      reviewableWebTotal(
+        { ...catalog, products: [first, { ...second, active: false }] },
+        mixed,
+      ),
+    ).toBeNull();
+  });
+
+  it("prices combo lines at the listed parent price without adding component prices", () => {
+    const parent = {
+      ...product,
+      id: "combo-1",
+      name: "Combo almuerzo",
+      prices: product.prices.map((price) => ({ ...price, amountMinor: 4_000 })),
+      comboDefinition: {
+        slots: [
+          { id: "drink", name: "Bebida", quantity: 2, productIds: ["prod-1"] },
+        ],
+      },
+    } as ProductDto;
+    const catalog = { products: [product, parent] } as BootstrapDto;
+    const combo = {
+      ...draft("DELIVERY"),
+      items: [
+        {
+          productRef: parent.id,
+          quantity: 2,
+          notes: "",
+          selections: [{ slotId: "drink", productId: product.id }],
+        },
+      ],
+    };
+    expect(
+      reviewableWebItemUnitPrice(catalog, combo.items[0]!, "DELIVERY"),
+    ).toBe(4_000);
+    expect(reviewableWebTotal(catalog, combo)).toBe(8_500);
+    expect(
+      reviewableWebTotal(catalog, {
+        ...combo,
+        items: [{ ...combo.items[0]!, selections: [] }],
+      }),
+    ).toBeNull();
+    expect(
+      reviewableWebTotal(catalog, {
+        ...combo,
+        items: [
+          {
+            ...combo.items[0]!,
+            selections: [{ slotId: "drink", productId: "other" }],
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      reviewableWebTotal(catalog, {
+        ...combo,
+        items: [{ ...combo.items[0]!, quantity: 100 }],
+      }),
+    ).toBeNull();
+  });
 });
 
 const inboxEntry = (
@@ -180,5 +307,20 @@ describe("original web row matching", () => {
       null,
       null,
     ]);
+  });
+
+  it("matches duplicate combo rows by their customer selections after revisions", () => {
+    const row = (productId: string) => ({
+      productRef: "combo",
+      quantity: 1,
+      notes: "",
+      selections: [{ slotId: "drink", productId }],
+    });
+    const entry = {
+      revision: 2,
+      original: { submission: { items: [row("tea"), row("soda")] } },
+      draft: { items: [row("soda"), row("tea")] },
+    } as unknown as WebInboxEntry;
+    expect(originalRowIndices(entry)).toEqual([1, 0]);
   });
 });

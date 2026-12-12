@@ -268,6 +268,7 @@ for (const paperWidth of ["58mm", "80mm"] as const) {
           bill: {
             ...data.settings.printing.bill,
             paperWidth,
+            autoPaper: false,
             mode: "SYSTEM_DIALOG",
           },
         },
@@ -318,7 +319,7 @@ for (const paperWidth of ["58mm", "80mm"] as const) {
       exact: true,
     });
     await expect(
-      print.getByText("Esperado sin cambio", { exact: true }).locator(".."),
+      print.frameLocator('iframe[title="Vista previa del ticket"]').getByText("Esperado sin cambio", { exact: true }).locator(".."),
     ).toContainText(formatMoney(450_000));
     await print
       .getByRole("button", { name: "Imprimir ticket", exact: true })

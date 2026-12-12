@@ -162,7 +162,7 @@ posTest(
 
     await takeaway.click();
     const create = page.getByRole("dialog", {
-      name: "Nuevo Para retirar",
+      name: "Nuevo pedido para retirar",
       exact: true,
     });
     await assertChromeWhileOpen(shell, before, create);

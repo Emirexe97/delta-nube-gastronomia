@@ -45,7 +45,7 @@ function protectedState(db: InstanceType<typeof Database>) {
 function withoutSchemaAdditions(state: Record<string, any>) {
   return Object.fromEntries(Object.entries(state).map(([table, rows]) => [table, (rows as any[]).map((row) => {
     const copy = { ...row };
-    if (table === "products") { delete copy.combo_definition_json; delete copy.web_published; }
+    if (table === "products") { delete copy.combo_definition_json; delete copy.web_published; delete copy.half_and_half_group_override; }
     if (table === "order_items") delete copy.combo_components_json;
     if (table === "purchases") { delete copy.revision; delete copy.cancelled_at; delete copy.cancellation_reason; }
     return copy;

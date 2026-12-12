@@ -41,11 +41,6 @@
   font-weight: 745;
   margin: 3px 0;
 }
-.ua-lead {
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--ua-muted);
-}
 .ua-head button {
   height: 36px;
   padding: 7px 12px;
@@ -201,6 +196,7 @@
   overflow: auto;
 }
 .ua-table {
+  --ua-cell-padding: 13px;
   width: 100%;
   min-width: 780px;
   border-collapse: collapse;
@@ -213,13 +209,16 @@
   font-size: 12px;
   font-weight: 660;
   line-height: 17px;
-  padding: 8px 13px;
+  padding: 8px var(--ua-cell-padding);
   white-space: nowrap;
+}
+.ua-table thead th[aria-sort] {
+  background: var(--ua-sand);
 }
 .ua-table td,
 .ua-table tbody th {
   vertical-align: middle;
-  padding: 10px 13px;
+  padding: 10px var(--ua-cell-padding);
   border-bottom: 1px solid #dce5ea;
   font-size: 13px;
   font-weight: 500;
@@ -362,10 +361,8 @@
   font-size: 14px;
 }
 @media (max-width: 1050px) {
-  .ua-table td,
-  .ua-table tbody th,
-  .ua-table thead th {
-    padding-inline: 9px;
+  .ua-table {
+    --ua-cell-padding: 9px;
   }
   .ua-filters select {
     min-width: 135px;

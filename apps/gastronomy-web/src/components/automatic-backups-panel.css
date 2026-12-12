@@ -1,0 +1,20 @@
+.auto-backups { margin-top: 1rem; border: 1px solid #dbe6ef; border-radius: 14px; background: linear-gradient(145deg, #f8fbff, #fff 68%); padding: 1rem; }
+.auto-backups-head { display: flex; align-items: center; gap: .25rem; color: #334155; }
+.auto-backups-head h3 { margin: 0; color: #172554; font-size: .9rem; font-weight: 800; }
+.auto-backups-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .5rem; margin-top: .75rem; }
+.auto-backups-option { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: .7rem .8rem; cursor: pointer; }
+.auto-backups-option strong { color: #334155; font-size: .75rem; }
+.auto-backups-option input { width: 1rem; height: 1rem; flex: 0 0 auto; accent-color: #2563eb; }
+.auto-backups-controls { display: grid; grid-template-columns: minmax(8rem, .5fr) minmax(16rem, 1.5fr); gap: .8rem; align-items: end; margin-top: .8rem; }
+.auto-backups-directory { display: flex; align-items: end; gap: .5rem; }
+.auto-backups-directory > :first-child { flex: 1; min-width: 0; }
+.auto-backups-note { display: flex; align-items: flex-start; gap: .4rem; margin: .8rem 0; border-radius: 8px; background: #fff7ed; padding: .6rem .7rem; color: #9a3412; font-size: .68rem; line-height: 1.5; }
+.auto-backups-note svg { flex: 0 0 auto; margin-top: 1px; }
+.auto-backups-status { display: grid; gap: .2rem; border-top: 1px solid #e2e8f0; padding-top: .65rem; color: #64748b; font-size: .68rem; overflow-wrap: anywhere; }
+.auto-backups-status strong { color: #334155; }
+.auto-backups-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.auto-backups-message, .auto-backups-unavailable, .auto-backups-error { margin: .6rem 0 0; font-size: .7rem; line-height: 1.45; }
+.auto-backups-message { color: #166534; }
+.auto-backups-unavailable { border-radius: 8px; background: #f1f5f9; padding: .55rem .65rem; color: #475569; }
+.auto-backups-error { color: #b91c1c; }
+@media (max-width: 640px) { .auto-backups-controls { grid-template-columns: 1fr; } .auto-backups-directory { align-items: stretch; flex-direction: column; } }

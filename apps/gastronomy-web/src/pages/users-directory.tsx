@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { UserDto } from "@gastronomy/contracts";
+import { SYSTEM_PERMISSIONS } from "@gastronomy/domain";
 import { Badge, Button } from "@gastronomy/ui";
 import {
   UsersThree,
@@ -12,8 +13,15 @@ import {
   Plus,
   CaretDown,
 } from "@phosphor-icons/react";
+import { SortHeader, useTableSort } from "../components/table-sort";
 import { userPermissionLabels } from "./user-permissions";
 import "./users-directory.css";
+
+function permissionCount(user: UserDto) {
+  return user.permissions.includes("*")
+    ? SYSTEM_PERMISSIONS.length
+    : new Set(user.permissions).size;
+}
 
 const fold = (text: string) =>
   text
@@ -29,7 +37,7 @@ function Permissions({ user }: { user: UserDto }) {
   return (
     <details className="ua-permissions">
       <summary>
-        <span>{new Set(user.permissions).size} permisos</span>
+        <span>{permissionCount(user)} permisos</span>
         <span className="sr-only"> de {user.fullName}</span>
         <CaretDown size={13} aria-hidden />
       </summary>
@@ -56,6 +64,7 @@ export function UsersDirectory({
   const [search, setSearch] = useState("");
   const [role, setRole] = useState("");
   const [state, setState] = useState("");
+  const sort = useTableSort();
   const searchInput = useRef<HTMLInputElement>(null);
   const assignedRoles = new Map(
     users.map((u) => [u.roleCode, u.roleName] as const),
@@ -68,6 +77,13 @@ export function UsersDirectory({
       (fold(u.fullName).includes(query) ||
         ("#" + u.staffNumber).includes(query)),
   );
+  const sorted = sort.rows(filtered, {
+    number: (user) => user.staffNumber,
+    name: (user) => user.fullName,
+    role: (user) => user.roleName,
+    permissions: permissionCount,
+    state: (user) => !user.active,
+  });
   const active = users.filter((u) => u.active).length;
   const metrics = [
     {
@@ -106,12 +122,7 @@ export function UsersDirectory({
     <>
       <header className="ua-head">
         <div>
-          <p className="ua-kicker">Gestión &nbsp;/&nbsp; Equipo</p>
           <h2>Usuarios y permisos</h2>
-          <p className="ua-lead">
-            Consultá quién integra el equipo, qué rol tiene y qué puede hacer en
-            el sistema.
-          </p>
         </div>
         <Button variant="secondary" onClick={onCreate}>
           <Plus size={16} aria-hidden />
@@ -186,17 +197,16 @@ export function UsersDirectory({
             </caption>
             <thead>
               <tr>
-                {["N.º", "Usuario", "Rol", "Permisos", "Estado", "Acción"].map(
-                  (text) => (
-                    <th key={text} scope="col">
-                      {text}
-                    </th>
-                  ),
-                )}
+                <SortHeader sort={sort} column="number" title="Ordenar por número de usuario">N.º</SortHeader>
+                <SortHeader sort={sort} column="name">Usuario</SortHeader>
+                <SortHeader sort={sort} column="role">Rol</SortHeader>
+                <SortHeader sort={sort} column="permissions" title="Ordenar por cantidad de permisos">Permisos</SortHeader>
+                <SortHeader sort={sort} column="state">Estado</SortHeader>
+                <th scope="col">Acción</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((u) => (
+              {sorted.map((u) => (
                 <tr key={u.id}>
                   <td>
                     <span className="ua-number">#{u.staffNumber}</span>

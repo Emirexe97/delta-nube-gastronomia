@@ -16,6 +16,7 @@ import type {
   OrderDto,
   OrderItemDto,
   OrderOperationalStatus,
+  PrintJobDto,
   ProductDto,
   UpdateOrderItemPriceInput,
 } from "@gastronomy/contracts";
@@ -59,11 +60,14 @@ import { NewOrderModal } from "./order-details-form";
 import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
 import { calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, resolveHalfAndHalfGroup } from "@gastronomy/domain";
+import { useLicenseStatus } from "../hooks/use-license-status";
 import { buildProductSearchIndex, searchProductIndex } from "./order-editor-search";
+import { DiningGuestsEditor } from "./dining-guests";
 import {
   formatMoney,
   moneyInputValue,
   humanError,
+  humanErrorMessage,
   normalizeSearch,
   paymentStatusLabels,
   parseMoneyInput,
@@ -78,20 +82,50 @@ export function OrderEditor({
   fallbackOrder,
   onClose,
   onEditDraft,
+  canEditDiningGuests = false,
 }: {
   data: BootstrapDto;
   orderId: string | null;
   fallbackOrder?: OrderDto | null;
   onClose(): void;
   onEditDraft?(orderId: string): void;
+  canEditDiningGuests?: boolean;
 }) {
   const workspaceActive = useWorkspaceActive();
+  const license = useLicenseStatus();
+  const canEdit = license.data?.canOperate === true;
+  const canFinish = canEdit || (license.data?.state === "EXPIRED" && Boolean(bootstrapData.cashSession));
+  const hasPermission = (permission: string) => bootstrapData.currentUser.permissions.some(value => value === "*" || value === permission);
+  const canCollectPayments = hasPermission("payments.collect");
+  const canAuthorizeWithoutPin = bootstrapData.operatorIdentified === true;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentOrderId = useRef(orderId);
   currentOrderId.current = orderId;
   const orderPrint = useStore(orderPrintCoordinator.store, (state) => state.jobs[orderId ?? ""]);
-  const orderPrintBusy = isOrderPrintActive(orderPrint);
+  const [receiptJob, setReceiptJob] = useState<PrintJobDto | null>(null);
+  const confirmReceipt = useMutation({
+    retry: false,
+    mutationFn: async (job: PrintJobDto) => {
+      if (!window.gastronomy.confirmPrintReceived) throw new Error("Actualizá el programa para confirmar la salida del ticket.");
+      await window.gastronomy.confirmPrintReceived({ jobId: job.id });
+    },
+    onSuccess: async (_, job) => {
+      orderPrintCoordinator.dismiss(job.orderId);
+      await refreshOrderPrintState(queryClient, job.orderId);
+      if (currentOrderId.current !== job.orderId) return;
+      setReceiptJob(null);
+      setError(null);
+      setPrintFeedback("Salida confirmada. No se envió otra copia.");
+    },
+    onError: async (value, job) => {
+      await refreshOrderPrintState(queryClient, job.orderId);
+      if (currentOrderId.current !== job.orderId) return;
+      setReceiptJob(null);
+      setError(humanError(value));
+    },
+  });
+  const orderPrintBusy = isOrderPrintActive(orderPrint) || confirmReceipt.isPending;
   let bootstrapOrder = bootstrapData.orders.find((candidate) => candidate.id === orderId);
   // Opening a just-created pickup can precede the batched notification to
   // this component's parent. It is already in the operational cache, not history.
@@ -118,7 +152,11 @@ export function OrderEditor({
   const order =
     bootstrapOrder ?? historicalOrder.data?.order ??
     (fallbackOrder?.id === orderId && fallbackOrder?.type !== "DELIVERY" ? fallbackOrder : undefined);
-  const [search, setSearch] = useState("");
+  const [{ search, activeProductIndex }, setCatalogSearch] = useState({
+    search: "",
+    activeProductIndex: 0,
+  });
+  const setSearch = (value: string) => setCatalogSearch({ search: value, activeProductIndex: 0 });
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [completeOnPay, setCompleteOnPay] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -177,8 +215,8 @@ export function OrderEditor({
   const searchRef = useRef<HTMLInputElement>(null);
   const addItemLockRef = useRef(false);
   const submittedAddSearchRef = useRef("");
+  const orderItemsRef = useRef<HTMLDivElement>(null);
   const addComboLockRef = useRef(false);
-  const [activeProductIndex, setActiveProductIndex] = useState(0);
   const halfAndHalfEnabled = data.settings.halfAndHalfEnabled ?? true;
   const halfPriceChannel = order?.type === "DINE_IN" ? "SALON" : order?.type;
   const availableHalves = useMemo(() => {
@@ -251,8 +289,8 @@ export function OrderEditor({
   );
 
   useEffect(() => {
-    setActiveProductIndex(0);
-  }, [search, categoryId]);
+    setCatalogSearch((current) => ({ ...current, activeProductIndex: 0 }));
+  }, [categoryId, orderId]);
 
   useEffect(() => {
     const el = document.getElementById(
@@ -268,7 +306,12 @@ export function OrderEditor({
       secondRound: true,
       onSuccess: (_saved, variables) => {
         if (currentOrderId.current !== variables.orderId) return;
-        setSearch((current) => current === submittedAddSearchRef.current ? "" : current);
+        const submitted = submittedAddSearchRef.current;
+        // Limpiar y deseleccionar juntos: no hay un instante en que Enter
+        // pueda agregar el primer producto del catálogo recién restaurado.
+        setCatalogSearch((current) => submitted && current.search === submitted
+          ? { search: "", activeProductIndex: -1 }
+          : current);
         window.setTimeout(() => searchRef.current?.focus(), 50);
       },
       onError: (value) => setError(humanError(value)),
@@ -320,6 +363,16 @@ export function OrderEditor({
     },
   );
   const [qtyInputs, setQtyInputs] = useState<Record<string, string>>({});
+
+  const previousItems = useRef({ id: order?.id, count: order?.items.length ?? 0 });
+  useEffect(() => {
+    const list = orderItemsRef.current;
+    const count = order?.items.length ?? 0;
+    if (list && order?.id === previousItems.current.id && count > previousItems.current.count) {
+      list.scrollTop = list.scrollHeight;
+    }
+    previousItems.current = { id: order?.id, count };
+  }, [order?.id, order?.items.length]);
 
   const commitQuantity = (item: OrderItemDto) => {
     const raw = qtyInputs[item.id];
@@ -497,13 +550,18 @@ export function OrderEditor({
   });
   const retryPrint = useMutation({
       mutationFn: runPrint, retry: false,
-      onSuccess: (_result, input) => { if (currentOrderId.current === input.orderId) setError(null); },
+      onSuccess: (result, input) => {
+        if (currentOrderId.current !== input.orderId) return;
+        setError(null);
+        setPrintFeedback(result.status === "SKIPPED" ? "Reintento cancelado. La impresión sigue pendiente." : null);
+      },
       onError: (value, input) => { if (currentOrderId.current === input.orderId) setError(humanError(value)); },
   });
 
   useEffect(() => {
     setPrintFeedback(null);
     setError(null);
+    setReceiptJob(null);
     setPrintConfirmKind(null);
     setSkippedPrintKind(null);
     setVariantPickerProduct(null);
@@ -511,14 +569,17 @@ export function OrderEditor({
     setNotesError(null);
   }, [orderId]);
 
-  const pendingPrint = order
-    ? data.printJobs.find(
-        (job) =>
-          job.orderId === order.id &&
-          !(job.id === orderPrint?.resultJobId && (orderPrint.status === "PRINTED" || orderPrint.status === "SKIPPED")) &&
-          ["FAILED", "QUEUED", "RECOVERING"].includes(job.status),
-      )
-    : undefined;
+  // A disconnected kitchen queue must not prevent issuing the customer's bill.
+  const pendingFor = (kind: PrintJobDto["kind"]) => data.printJobs.find(job =>
+    job.orderId === order?.id && job.kind === kind &&
+    !(job.id === orderPrint?.resultJobId && (orderPrint.status === "PRINTED" ||
+       (orderPrint.status === "SKIPPED" && !orderPrint.retryJobId))) &&
+    ["FAILED", "QUEUED", "RECOVERING"].includes(job.status));
+  const pendingKitchen = pendingFor("KITCHEN_ORDER");
+  const pendingBill = pendingFor("CUSTOMER_BILL");
+  const errorShownInPending = [pendingKitchen, pendingBill].some(
+    job => job?.lastError && error?.endsWith(humanErrorMessage(job.lastError)),
+  );
   const printedKinds = new Set(
     order
       ? data.printJobs
@@ -532,8 +593,13 @@ export function OrderEditor({
     printedKinds.add("KITCHEN_ORDER");
   }
   const kitchenAdditions = order ? getKitchenAdditions(order) : [];
+  // In a draft F7 confirms the order before it prints, so the same prerequisites apply.
+  const canPrintComanda = Boolean(
+    order && order.items.length > 0 && !orderPrintBusy && !pendingKitchen &&
+    (order.lifecycleStatus !== "DRAFT" || (!confirm.isPending && guardOrderAction(order, "CONFIRM").allowed)),
+  );
   const requestPrint = (kind: "KITCHEN_ORDER" | "CUSTOMER_BILL") => {
-    if (!order || orderPrintBusy || pendingPrint) return;
+    if (!order || orderPrintBusy || pendingFor(kind)) return;
     setPrintFeedback(null);
     setError(null);
     if (printedKinds.has(kind)) {
@@ -565,12 +631,13 @@ export function OrderEditor({
         discardConfirmOpen ||
         driverOpen ||
         Boolean(printConfirmKind) ||
+        Boolean(receiptJob) ||
         Boolean(comboProduct) ||
         Boolean(variantPickerProduct) ||
         Boolean(modifierItemId) ||
         Boolean(notesItemId) ||
         Boolean(priceItem);
-      if (nestedDialogOpen) return;
+      if (nestedDialogOpen || !canFinish) return;
 
       if (event.key === "F6") {
         if (canOpenHalf && !locked) {
@@ -581,8 +648,6 @@ export function OrderEditor({
       }
 
       if (event.key === "F7") {
-        const canPrintComanda =
-          order.items.length > 0 && !orderPrintBusy && !Boolean(pendingPrint);
         if (canPrintComanda) {
           event.preventDefault();
           requestPrint("KITCHEN_ORDER");
@@ -595,7 +660,8 @@ export function OrderEditor({
           order.lifecycleStatus !== "DRAFT" &&
           order.items.length > 0 &&
           order.paymentStatus !== "PAID" &&
-          order.operationalStatus !== "CANCELLED";
+          order.operationalStatus !== "CANCELLED" &&
+          canCollectPayments;
         if (canOpenPayment) {
           event.preventDefault();
           setError(null);
@@ -608,6 +674,9 @@ export function OrderEditor({
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [
+    canEdit,
+    canFinish,
+    canCollectPayments,
     cancelOpen,
     comboProduct,
     changeTableOpen,
@@ -623,7 +692,8 @@ export function OrderEditor({
     order,
     orderId,
     payOpen,
-    pendingPrint,
+    canPrintComanda,
+    receiptJob,
     printConfirmKind,
     orderPrintBusy,
     refundOpen,
@@ -642,8 +712,11 @@ export function OrderEditor({
       ) : <p role="status">Cargando pedido…</p>}
     </OperationDialog>
   ) : null;
-  const locked = ["DELIVERED", "CANCELLED"].includes(order.operationalStatus);
+  const closed = ["DELIVERED", "CANCELLED"].includes(order.operationalStatus);
+  // Expiration freezes the ticket contents, not the last payment and delivery.
+  const locked = closed || !canEdit;
   const isDraft = order.lifecycleStatus === "DRAFT";
+  const showDiningGuests = canEditDiningGuests && order.type === "DINE_IN" && !locked;
 
   const categoryHalves = availableHalves.filter((product) => product.categoryId === categoryId);
   const showHalfAndHalfCard = canOpenHalf && !locked &&
@@ -651,7 +724,7 @@ export function OrderEditor({
   const canConfirm = guardOrderAction(order, "CONFIRM");
   const canDeliver = guardOrderAction(order, "DELIVER");
   const confirmReprint = () => {
-    if (!printConfirmKind || orderPrintBusy || pendingPrint) return;
+    if (!printConfirmKind || orderPrintBusy || pendingFor(printConfirmKind)) return;
     if (printConfirmKind === "KITCHEN_ORDER" && kitchenPrintScope === "ADDED" && !kitchenAdditions.length) return;
     setPrintFeedback(null);
     setError(null);
@@ -712,7 +785,7 @@ export function OrderEditor({
             "Carga rápida"
       }
     >
-      {data.cashSession?.id !== order.cashSessionCreatedId && !locked ? (
+      {data.cashSession?.id !== order.cashSessionCreatedId && !closed ? (
         <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           Este pedido pertenece a un turno anterior. Podés revisarlo y finalizarlo conservando su historial.
         </p>
@@ -735,13 +808,14 @@ export function OrderEditor({
         ) : null}
         <section aria-label="Catálogo del pedido" hidden={detailsOpen} className={cn("oe-catalog min-h-0 min-w-0 flex-col", detailsOpen ? "hidden" : "flex")}>
           <div className="oe-band">
-            <div>
-              <p className="oe-kicker">Carga rápida</p>
+            {showDiningGuests ? (
+              <DiningGuestsEditor key={order.id} orderId={order.id} guests={order.diningGuests} />
+            ) : (
               <h3>Catálogo de productos</h3>
-            </div>
+            )}
             {order.type !== "DINE_IN" && order.paidMinor === 0 && !locked ? (
               <div className="oe-customer">
-                <span>{order.customerNameSnapshot || "Cliente pendiente"}</span>
+                {!order.customerNameSnapshot && <span>Cliente pendiente</span>}
                 <Button type="button" variant="secondary" disabled={editorBusy} onClick={() => setDetailsOpen(true)}>
                   Cliente y envío
                 </Button>
@@ -770,9 +844,10 @@ export function OrderEditor({
                   (event.key === "ArrowDown" || event.key === "ArrowRight")
                 ) {
                   event.preventDefault();
-                  setActiveProductIndex((prev) =>
-                    products.length ? (prev + 1) % products.length : 0,
-                  );
+                  setCatalogSearch((current) => ({
+                    ...current,
+                    activeProductIndex: products.length ? (current.activeProductIndex + 1) % products.length : 0,
+                  }));
                   return;
                 }
                 if (
@@ -780,11 +855,12 @@ export function OrderEditor({
                   (event.key === "ArrowUp" || event.key === "ArrowLeft")
                 ) {
                   event.preventDefault();
-                  setActiveProductIndex((prev) =>
-                    products.length
-                      ? (prev - 1 + products.length) % products.length
+                  setCatalogSearch((current) => ({
+                    ...current,
+                    activeProductIndex: products.length
+                      ? (Math.max(0, current.activeProductIndex) - 1 + products.length) % products.length
                       : 0,
-                  );
+                  }));
                   return;
                 }
                 if (
@@ -795,6 +871,11 @@ export function OrderEditor({
                   !variantPickerProduct &&
                   !halfOpen
                 ) {
+                  if (!search && activeProductIndex < 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                  }
                   if (
                     canOpenHalf &&
                     isHalfAndHalfSearch &&
@@ -926,7 +1007,13 @@ export function OrderEditor({
                     role="button"
                     tabIndex={disabled ? -1 : 0}
                     aria-disabled={disabled}
-                    onMouseEnter={() => setActiveProductIndex(index)}
+                    onMouseEnter={() => {
+                      // La carta se reordena bajo el puntero al limpiar la búsqueda.
+                      // Ese hover involuntario no debe volver a habilitar Enter.
+                      setCatalogSearch((current) => current.activeProductIndex < 0 || current.activeProductIndex === index
+                        ? current
+                        : { ...current, activeProductIndex: index });
+                    }}
                     onClick={(event) => {
                       if (event.detail > 1) return;
                       if (!disabled) handleProductCardClick(product);
@@ -1054,7 +1141,7 @@ export function OrderEditor({
             {canOpenHalf ? <kbd className="text-xs">F6</kbd> : null}
           </Button>
         </section>
-        <fieldset disabled={detailsOpen} aria-label="Detalle del pedido" className="oe-ticket m-0 flex min-h-0 min-w-0 flex-col p-0">
+        <fieldset disabled={detailsOpen || !canFinish} aria-label="Detalle del pedido" className="oe-ticket m-0 flex min-h-0 min-w-0 flex-col p-0">
           <header className="oe-receipt-head flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
@@ -1072,14 +1159,14 @@ export function OrderEditor({
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-slate-600">
-                {order.items.length} línea(s) · Guardado
+                {order.items.length === 1 ? "1 ítem" : `${order.items.length} ítems`} · Guardado
               </p>
             </div>
             <div className="flex flex-col items-end gap-1">
               <span className="text-xs font-bold text-slate-600">
                 {paymentStatusLabels[order.paymentStatus]}
               </span>
-              {order.type === "DELIVERY" && !locked ? (
+              {order.type === "DELIVERY" && !closed && canFinish ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1095,7 +1182,7 @@ export function OrderEditor({
               ) : null}
             </div>
           </header>
-          <div className="order-editor-items min-h-0 flex-1 overflow-y-auto p-3">
+          <div ref={orderItemsRef} className="order-editor-items min-h-0 flex-1 overflow-y-auto p-3">
             {order.items.length ? (
               <div className="space-y-1.5">
                 {order.items.map((item) => (
@@ -1303,30 +1390,34 @@ export function OrderEditor({
               </div>
             )}
           </div>
-          {orderPrintBusy && (
+          {isOrderPrintActive(orderPrint) && (
             <p role="status" className="mx-3 mb-2 rounded-lg border border-sky-200 bg-sky-50 p-2 text-xs text-sky-900">
               {orderPrint?.status === "PREPARING"
                 ? "Guardando el pedido…"
                 : "Enviando a la impresora. Podés cerrar este pedido y seguir trabajando."}
             </p>
           )}
-          {pendingPrint && !orderPrintBusy ? (
-            <div className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
-              <div className="flex items-start justify-between gap-2">
-                <span>
-                  <b>Impresión pendiente:</b>{" "}
+          {!orderPrintBusy && [pendingKitchen, pendingBill].map(pendingPrint => pendingPrint && (
+            <div key={pendingPrint.id} data-testid={`print-pending-${pendingPrint.kind}`} className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+              <div className="grid gap-2">
+                <span role="status">
+                  <b>{pendingPrint.kind === "KITCHEN_ORDER" ? "Comanda" : "Cuenta"} pendiente.</b>{" "}
                   {pendingPrint.status === "RECOVERING"
                     ? "La impresión se está reanudando. Esperá el resultado antes de volver a imprimir."
                     : pendingPrint.status === "QUEUED"
                       ? "La aplicación se cerró antes de confirmar el resultado. Verificá primero si el ticket salió para evitar una copia duplicada."
-                      : (pendingPrint.lastError ??
-                        "La impresora no respondió.")}
+                      : humanErrorMessage(pendingPrint.lastError, "La impresora no respondió.")}
                 </span>
+                <div className="flex flex-wrap items-center gap-2">
                 <button
                   disabled={
-                    orderPrintBusy || retryPrint.isPending || pendingPrint.status === "RECOVERING"
+                    !canFinish || retryPrint.isPending || pendingPrint.status === "RECOVERING"
                   }
-                  onClick={() => retryPrint.mutate({ orderId: order.id, orderNumber: order.number, kind: pendingPrint.kind, retryJobId: pendingPrint.id })}
+                  onClick={() => {
+                    setPrintFeedback(null);
+                    setError(null);
+                    retryPrint.mutate({ orderId: order.id, orderNumber: order.number, kind: pendingPrint.kind, retryJobId: pendingPrint.id });
+                  }}
                   className="shrink-0 rounded-md bg-amber-200 px-2 py-1 font-bold hover:bg-amber-300"
                 >
                   {retryPrint.isPending || pendingPrint.status === "RECOVERING"
@@ -1335,10 +1426,15 @@ export function OrderEditor({
                       ? "Reanudar"
                       : "Reintentar"}
                 </button>
+                {canFinish && pendingPrint.status !== "RECOVERING" && typeof window.gastronomy?.confirmPrintReceived === "function" && (
+                  <button type="button" className="rounded-md border border-amber-300 px-2 py-1 font-bold hover:bg-amber-100"
+                    onClick={() => setReceiptJob(pendingPrint)}>Ya salió</button>
+                )}
+                </div>
               </div>
             </div>
-          ) : null}
-          {error ? (
+          ))}
+          {error && !errorShownInPending ? (
             <div role="alert" className="mx-3 mb-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
               <X className="mt-0.5 shrink-0" />
               {error}
@@ -1386,16 +1482,167 @@ export function OrderEditor({
               <p className="oe-balance">
                 Pagado {formatMoney(order.paidMinor)}
                 <br />
+                {order.changeAmountMinor && order.changeAmountMinor > 0 ? (
+                  <>
+                    Vuelto {formatMoney(order.changeAmountMinor)}
+                    {order.changeMethodName ? ` · ${order.changeMethodName}` : ""}
+                    <br />
+                  </>
+                ) : null}
                 <strong>Saldo{" "}{formatMoney(Math.max(0, order.totalMinor - order.paidMinor))}</strong>
               </p>
             </div>
+            <div className="order-action-grid grid grid-cols-2 gap-2">
+              {isDraft && (
+                <Button
+                  disabled={!canConfirm.allowed || confirm.isPending || orderPrintBusy}
+                  title={canConfirm.reason ?? undefined}
+                  onClick={() => confirm.mutate({ orderId: order.id })}
+                >
+                  <Check size={16} />
+                  Confirmar pedido
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                onClick={() => requestPrint("KITCHEN_ORDER")}
+                disabled={!canPrintComanda}
+              >
+                <Printer size={16} />{" "}
+                {orderPrintBusy
+                  ? "Enviando…"
+                  : skippedPrintKind === "KITCHEN_ORDER"
+                    ? "Reintentar comanda"
+                    : isDraft
+                      ? "Confirmar e imprimir"
+                      : printedKinds.has("KITCHEN_ORDER")
+                        ? "Reimprimir comanda"
+                        : "Comanda"}{" "}
+                <kbd className="text-xs">F7</kbd>
+              </Button>
+              {isDraft ? (
+                <>
+                  {!canConfirm.allowed && canConfirm.reason ? (
+                    <p className="col-span-2 text-xs text-slate-600" role="status">{canConfirm.reason}</p>
+                  ) : null}
+                  <Button
+                    className="col-span-2"
+                    variant="danger"
+                    disabled={discard.isPending}
+                    onClick={() => {
+                      setDiscardError(null);
+                      if (order.items.length) {
+                        setDiscardConfirmOpen(true);
+                        return;
+                      }
+                      discard.mutate({ orderId: order.id });
+                    }}
+                  >
+                    <Trash size={16} />
+                    Descartar borrador
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => requestPrint("CUSTOMER_BILL")}
+                    disabled={
+                      !order.items.length ||
+                      orderPrintBusy ||
+                      Boolean(pendingBill)
+                    }
+                  >
+                    <Printer size={16} />{" "}
+                    {orderPrintBusy
+                      ? "Enviando…"
+                      : skippedPrintKind === "CUSTOMER_BILL"
+                        ? "Reintentar cuenta"
+                        : printedKinds.has("CUSTOMER_BILL")
+                          ? "Reimprimir cuenta"
+                          : "Cuenta"}
+                  </Button>
+                  {canCollectPayments ? <Button
+                    onClick={() => {
+                      setCompleteOnPay(false);
+                      setPayOpen(true);
+                    }}
+                    disabled={
+                      !order.items.length ||
+                      order.paymentStatus === "PAID" ||
+                      order.operationalStatus === "CANCELLED"
+                    }
+                  >
+                    <CreditCard size={16} /> Cobrar{" "}
+                    <kbd className="text-xs">F8</kbd>
+                  </Button> : null}
+                  <Button
+                    variant="secondary"
+                    title={
+                      nextOperationalStatus === "DELIVERED"
+                        ? (!canCollectPayments && canDeliver.suggestedAction === "OPEN_PAYMENT"
+                            ? "Pedile a caja que registre el cobro antes de finalizar."
+                            : canDeliver.reason ?? undefined)
+                        : nextOperationalStatus === "OUT_FOR_DELIVERY" &&
+                            !order.driverUserId
+                          ? "Asigná un repartidor para continuar"
+                          : undefined
+                    }
+                    onClick={() => {
+                      if (
+                        nextOperationalStatus === "OUT_FOR_DELIVERY" &&
+                        !order.driverUserId
+                      ) {
+                        setDriverUserId("");
+                        setDriverError(null);
+                        setDriverOpen(true);
+                        return;
+                      }
+                      if (
+                        nextOperationalStatus === "DELIVERED" &&
+                        canDeliver.suggestedAction === "OPEN_PAYMENT" && canCollectPayments
+                      ) {
+                        setCompleteOnPay(true);
+                        setPayOpen(true);
+                        return;
+                      }
+                      updateStatus.mutate({
+                        orderId: order.id,
+                        status: nextOperationalStatus,
+                      });
+                    }}
+                    disabled={closed || updateStatus.isPending || (nextOperationalStatus === "DELIVERED" &&
+                      canDeliver.suggestedAction === "OPEN_PAYMENT" && !canCollectPayments)}
+                  >
+                    <Check size={16} />{" "}
+                    {updateStatus.isPending
+                      ? "Actualizando…"
+                      : nextOperationalLabel}
+                  </Button>
+                  {canCollectPayments && canEdit && order.operationalStatus === "DELIVERED" &&
+                  (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
+                  data.cashSession?.id === order.cashSessionCreatedId ? (
+                    <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("reopen"); }}>
+                      <ArrowCounterClockwise size={16} /> Deshacer cierre
+                    </Button>
+                  ) : null}
+                  {canCollectPayments && canEdit && !closed &&
+                  (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
+                  order.paidMinor > 0 && order.reopenedInCashSessionId === data.cashSession?.id ? (
+                    <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("undo-payment"); }}>
+                      <ArrowCounterClockwise size={16} /> Deshacer cobro
+                    </Button>
+                  ) : null}
+                </>
+              )}
+            </div>
             {order.payments.length ? (
-              <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                 <div className="mb-1.5 flex items-center justify-between">
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
                     Pagos registrados
                   </p>
-                  {order.payments.some(
+                  {canCollectPayments && canEdit && order.payments.some(
                     (payment) => payment.refundableMinor > 0,
                   ) ? (
                     <button
@@ -1433,6 +1680,11 @@ export function OrderEditor({
                       </span>
                       <span className="text-right font-bold text-slate-800">
                         {formatMoney(payment.amountMinor)}
+                        {payment.receivedMinor != null && payment.receivedMinor > payment.amountMinor ? (
+                          <small className="block text-xs font-semibold text-slate-600">
+                            Recibido {formatMoney(payment.receivedMinor)} · {payment.methodName}
+                          </small>
+                        ) : null}
                         {payment.refundedMinor > 0 &&
                         payment.refundableMinor > 0 ? (
                           <small className="block text-xs font-semibold text-amber-800">
@@ -1445,159 +1697,16 @@ export function OrderEditor({
                 </div>
               </div>
             ) : null}
-            <div className="order-action-grid grid grid-cols-2 gap-2">
-              <Button
-                variant="secondary"
-                onClick={() => requestPrint("KITCHEN_ORDER")}
-                disabled={
-                  !order.items.length ||
-                  orderPrintBusy ||
-                  Boolean(pendingPrint)
-                }
-              >
-                <Printer size={16} />{" "}
-                {orderPrintBusy
-                  ? "Enviando…"
-                  : skippedPrintKind === "KITCHEN_ORDER"
-                    ? "Reintentar comanda"
-                    : isDraft
-                      ? "Confirmar e imprimir"
-                      : printedKinds.has("KITCHEN_ORDER")
-                        ? "Reimprimir comanda"
-                        : "Comanda"}{" "}
-                <kbd className="text-xs">F7</kbd>
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => requestPrint("CUSTOMER_BILL")}
-                disabled={
-                  !order.items.length ||
-                  isDraft ||
-                  orderPrintBusy ||
-                  Boolean(pendingPrint)
-                }
-              >
-                <Printer size={16} />{" "}
-                {orderPrintBusy
-                  ? "Enviando…"
-                  : skippedPrintKind === "CUSTOMER_BILL"
-                    ? "Reintentar cuenta"
-                    : printedKinds.has("CUSTOMER_BILL")
-                      ? "Reimprimir cuenta"
-                      : "Cuenta"}
-              </Button>
-              <Button
-                onClick={() => {
-                  setCompleteOnPay(false);
-                  setPayOpen(true);
-                }}
-                disabled={
-                  isDraft ||
-                  !order.items.length ||
-                  order.paymentStatus === "PAID" ||
-                  order.operationalStatus === "CANCELLED"
-                }
-              >
-                <CreditCard size={16} /> Cobrar{" "}
-                <kbd className="text-xs">F8</kbd>
-              </Button>
-              <Button
-                variant="secondary"
-                title={
-                  nextOperationalStatus === "DELIVERED"
-                    ? (canDeliver.reason ?? undefined)
-                    : nextOperationalStatus === "OUT_FOR_DELIVERY" &&
-                        !order.driverUserId
-                      ? "Asigná un repartidor para continuar"
-                      : undefined
-                }
-                onClick={() => {
-                  if (
-                    nextOperationalStatus === "OUT_FOR_DELIVERY" &&
-                    !order.driverUserId
-                  ) {
-                    setDriverUserId("");
-                    setDriverError(null);
-                    setDriverOpen(true);
-                    return;
-                  }
-                  if (
-                    nextOperationalStatus === "DELIVERED" &&
-                    canDeliver.suggestedAction === "OPEN_PAYMENT"
-                  ) {
-                    setCompleteOnPay(true);
-                    setPayOpen(true);
-                    return;
-                  }
-                  updateStatus.mutate({
-                    orderId: order.id,
-                    status: nextOperationalStatus,
-                  });
-                }}
-                disabled={locked || isDraft || updateStatus.isPending}
-              >
-                <Check size={16} />{" "}
-                {updateStatus.isPending
-                  ? "Actualizando…"
-                  : nextOperationalLabel}
-              </Button>
-              {order.operationalStatus === "DELIVERED" &&
-              (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
-              data.cashSession?.id === order.cashSessionCreatedId ? (
-                <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("reopen"); }}>
-                  <ArrowCounterClockwise size={16} /> Deshacer cierre
-                </Button>
-              ) : null}
-              {order.operationalStatus !== "DELIVERED" && order.operationalStatus !== "CANCELLED" &&
-              (order.type === "DINE_IN" || order.type === "TAKEAWAY") &&
-              order.paidMinor > 0 && order.reopenedInCashSessionId === data.cashSession?.id ? (
-                <Button variant="secondary" disabled={reopenOrder.isPending} onClick={() => { setReopenError(null); setReopenMode("undo-payment"); }}>
-                  <ArrowCounterClockwise size={16} /> Deshacer cobro
-                </Button>
-              ) : null}
-            </div>
-            {order.type !== "DINE_IN" && (order.paidMinor === 0 || onEditDraft) && !locked ? (
+            {order.type !== "DINE_IN" && order.paidMinor > 0 && onEditDraft && !locked ? (
               <Button
                 variant="secondary"
                 className="mt-2 w-full"
                 disabled={editorBusy}
-                onClick={() => order.paidMinor === 0 ? setDetailsOpen(true) : onEditDraft?.(order.id)}
+                onClick={() => onEditDraft(order.id)}
               >
                 <ArrowLeft size={16} />
-                {order.paidMinor > 0
-                  ? "Cambiar cliente, modalidad o envío (requiere autorización)"
-                  : "Volver a datos del cliente y envío"}
+                Cambiar cliente, modalidad o envío (requiere autorización)
               </Button>
-            ) : null}
-            {isDraft ? (
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <Button
-                  disabled={!canConfirm.allowed || confirm.isPending}
-                  title={canConfirm.reason ?? undefined}
-                  onClick={() => confirm.mutate({ orderId: order.id })}
-                >
-                  <Check size={16} />
-                  Confirmar pedido
-                </Button>
-                <Button
-                  variant="danger"
-                  disabled={discard.isPending}
-                  onClick={() => {
-                    setDiscardError(null);
-                    if (order.items.length) {
-                      setDiscardConfirmOpen(true);
-                      return;
-                    }
-                    discard.mutate({ orderId: order.id });
-                  }}
-                >
-                  <Trash size={16} />
-                  Descartar borrador
-                </Button>
-                {!canConfirm.allowed && canConfirm.reason ? (
-                  <p className="col-span-2 text-xs text-slate-600" role="status">{canConfirm.reason}</p>
-                ) : null}
-              </div>
             ) : null}
             {!locked &&
             (order.items.length ||
@@ -1645,7 +1754,7 @@ export function OrderEditor({
                 ) : null}
               </div>
             ) : null}
-            {!locked && !isDraft ? (
+            {!closed && !isDraft ? (
               <button
                 onClick={() => setCancelOpen(true)}
                 className="mt-2 w-full py-1.5 text-xs font-bold text-rose-700 hover:text-rose-700"
@@ -1739,6 +1848,7 @@ export function OrderEditor({
       <DiscountModal
         open={discountOpen}
         order={order}
+        operatorName={canAuthorizeWithoutPin && hasPermission("orders.discount") ? bootstrapData.currentUser.fullName : null}
         onClose={() => setDiscountOpen(false)}
         onError={setError}
       />
@@ -1749,7 +1859,7 @@ export function OrderEditor({
         onError={setError}
       />
       <PaymentModal
-        open={payOpen}
+        open={payOpen && canCollectPayments}
         order={order}
         data={data}
         onClose={() => {
@@ -1777,6 +1887,7 @@ export function OrderEditor({
       <CancelModal
         open={cancelOpen}
         order={order}
+        operatorName={canAuthorizeWithoutPin && hasPermission("orders.cancel") ? bootstrapData.currentUser.fullName : null}
         onClose={() => setCancelOpen(false)}
         onCancelled={onClose}
         onError={setError}
@@ -1794,6 +1905,7 @@ export function OrderEditor({
         open
         order={order}
         data={data}
+        operatorName={canAuthorizeWithoutPin && hasPermission("orders.edit") ? bootstrapData.currentUser.fullName : null}
         onClose={() => setChangeTableOpen(false)}
         onError={setError}
       />}
@@ -1932,6 +2044,25 @@ export function OrderEditor({
             </Button>
           </OperationFooter>
         </div>
+      </OperationDialog>
+      <OperationDialog
+        area="Pedidos"
+        crumb="Impresión"
+        width={600}
+        open={!!receiptJob && receiptJob.orderId === order.id}
+        onClose={() => setReceiptJob(null)}
+        closeDisabled={confirmReceipt.isPending}
+        title="Confirmar salida del ticket"
+        description={`Pedido #${order.number} · ${receiptJob?.kind === "KITCHEN_ORDER" ? "Comanda de cocina" : "Cuenta del cliente"}`}
+      >
+        <p className="mb-4 text-sm text-slate-700">
+          Confirmá sólo si verificaste que el ticket salió completo. Se va a registrar como impreso sin enviar otra copia.
+          {receiptJob?.kind === "KITCHEN_ORDER" ? " Las cantidades de esa comanda contarán como enviadas a cocina." : ""}
+        </p>
+        <OperationFooter>
+          <Button variant="secondary" disabled={confirmReceipt.isPending} onClick={() => setReceiptJob(null)}>Cancelar</Button>
+          <Button disabled={!receiptJob || orderPrintBusy || !canFinish} onClick={() => receiptJob && confirmReceipt.mutate(receiptJob)}>Confirmar sin reenviar</Button>
+        </OperationFooter>
       </OperationDialog>
       <OperationDialog
         area="Pedidos"
@@ -2483,14 +2614,32 @@ function ModifierModal({
   );
 }
 
+function OrderApproval({ operatorName, pin, onPin }: {
+  operatorName: string | null; pin: string; onPin(value: string): void;
+}) {
+  if (operatorName) return (
+    <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+      Autoriza <strong>{operatorName}</strong> con su sesión actual.
+    </p>
+  );
+  return (
+    <Field label="PIN de autorización">
+      <Input type="password" inputMode="numeric" maxLength={8} value={pin} autoComplete="off"
+        onChange={event => onPin(event.target.value.replace(/\D/g, ""))} placeholder="••••" />
+    </Field>
+  );
+}
+
 function DiscountModal({
   open,
   order,
+  operatorName,
   onClose,
   onError,
 }: {
   open: boolean;
   order: OrderDto;
+  operatorName: string | null;
   onClose(): void;
   onError(value: string): void;
 }) {
@@ -2530,7 +2679,7 @@ function DiscountModal({
       onClose={onClose}
       closeDisabled={mutation.isPending}
       title="Aplicar descuento"
-      description="Ingresá el PIN para autorizar el cambio"
+      description={operatorName ? "Indicá el descuento y el motivo para registrarlo en el pedido." : "Ingresá el PIN para autorizar el cambio"}
     >
       <form
         className="grid gap-4"
@@ -2541,7 +2690,7 @@ function DiscountModal({
             !Number.isFinite(parsed) ||
             parsed <= 0 ||
             !reason.trim() ||
-            pin.length < 4 ||
+            (!operatorName && pin.length < 4) ||
             mutation.isPending
           )
             return;
@@ -2550,7 +2699,7 @@ function DiscountModal({
             mode,
             value: parsed,
             reason,
-            authorizerPin: pin,
+            authorizerPin: operatorName ? "" : pin,
           });
         }}
       >
@@ -2581,15 +2730,7 @@ function DiscountModal({
             placeholder="Promoción o atención comercial"
           />
         </Field>
-        <Field label="PIN de autorización">
-          <Input
-            type="password"
-            inputMode="numeric"
-            maxLength={8}
-            value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-          />
-        </Field>
+        <OrderApproval operatorName={operatorName} pin={pin} onPin={setPin} />
         {localError ? (
           <p
             role="alert"
@@ -2614,7 +2755,7 @@ function DiscountModal({
               !Number.isFinite(parsed) ||
               parsed <= 0 ||
               !reason.trim() ||
-              pin.length < 4 ||
+              (!operatorName && pin.length < 4) ||
               mutation.isPending
             }
           >
@@ -3296,6 +3437,7 @@ function ReopenOrderModal({
 function CancelModal({
   open,
   order,
+  operatorName,
   onClose,
   onCancelled,
   onError,
@@ -3303,6 +3445,7 @@ function CancelModal({
   open: boolean;
   order: OrderDto;
   onClose(): void;
+  operatorName: string | null;
   onCancelled(): void;
   onError(value: string): void;
 }) {
@@ -3344,11 +3487,11 @@ function CancelModal({
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!reason.trim() || pin.length < 4 || mutation.isPending) return;
+          if (!reason.trim() || (!operatorName && pin.length < 4) || mutation.isPending) return;
           mutation.mutate({
             orderId: order.id,
             reason,
-            authorizerPin: pin,
+            authorizerPin: operatorName ? "" : pin,
           });
         }}
       >
@@ -3359,16 +3502,7 @@ function CancelModal({
             placeholder="Ej.: Cliente canceló"
           />
         </Field>
-        <Field label="PIN de autorización">
-          <Input
-            type="password"
-            inputMode="numeric"
-            maxLength={8}
-            value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-            placeholder="••••"
-          />
-        </Field>
+        <OrderApproval operatorName={operatorName} pin={pin} onPin={setPin} />
         {localError ? (
           <p
             role="alert"
@@ -3389,7 +3523,7 @@ function CancelModal({
           <Button
             type="submit"
             variant="danger"
-            disabled={!reason.trim() || pin.length < 4 || mutation.isPending}
+            disabled={!reason.trim() || (!operatorName && pin.length < 4) || mutation.isPending}
           >
             <Trash size={16} />
             Cancelar definitivamente
@@ -3403,6 +3537,7 @@ function CancelModal({
 function ChangeTableModal({
   open,
   order,
+  operatorName,
   data,
   onClose,
   onError,
@@ -3410,6 +3545,7 @@ function ChangeTableModal({
   open: boolean;
   order: OrderDto;
   data: BootstrapDto;
+  operatorName: string | null;
   onClose(): void;
   onError(value: string): void;
 }) {
@@ -3465,11 +3601,11 @@ function ChangeTableModal({
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!targetTableId || pin.length < 4 || mutation.isPending) return;
+          if (!targetTableId || (!operatorName && pin.length < 4) || mutation.isPending) return;
           mutation.mutate({
             orderId: order.id,
             targetTableId,
-            authorizerPin: pin,
+            authorizerPin: operatorName ? "" : pin,
             reason: reason.trim() || undefined,
           });
         }}
@@ -3506,16 +3642,7 @@ function ChangeTableModal({
           />
         </Field>
 
-        <Field label="PIN de autorización">
-          <Input
-            type="password"
-            inputMode="numeric"
-            maxLength={8}
-            value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-            placeholder="••••"
-          />
-        </Field>
+        <OrderApproval operatorName={operatorName} pin={pin} onPin={setPin} />
 
         {localError ? (
           <p
@@ -3537,7 +3664,7 @@ function ChangeTableModal({
           </Button>
           <Button
             type="submit"
-            disabled={!targetTableId || pin.length < 4 || mutation.isPending}
+            disabled={!targetTableId || (!operatorName && pin.length < 4) || mutation.isPending}
           >
             <ArrowsLeftRight size={16} />
             {mutation.isPending ? "Trasladando…" : "Confirmar traslado"}

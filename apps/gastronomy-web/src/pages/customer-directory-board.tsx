@@ -14,6 +14,7 @@ import {
 } from "@phosphor-icons/react";
 import { Button, Input } from "@gastronomy/ui";
 import { formatMoney } from "../lib";
+import { SortHeader, type TableSort } from "../components/table-sort";
 import "./customer-directory-board.css";
 
 type Row = {
@@ -43,6 +44,7 @@ type Props = {
   view: (c: CustomerDto) => void;
   edit: (c: CustomerDto) => void;
   addressLabel: (label: string, index: number) => string;
+  sort: TableSort;
 };
 const stamp = new Intl.DateTimeFormat("es-AR", {
   day: "2-digit",
@@ -218,16 +220,16 @@ export function CustomerDirectoryBoard(props: Props) {
             >
               <thead>
                 <tr>
-                  <th scope="col">Cliente / teléfono</th>
-                  <th scope="col">Dirección principal</th>
-                  <th scope="col">Actividad</th>
-                  <th scope="col" className="cl-money">
+                  <SortHeader scope="col" sort={props.sort} column="name">Cliente / teléfono</SortHeader>
+                  <SortHeader scope="col" sort={props.sort} column="address">Dirección principal</SortHeader>
+                  <SortHeader scope="col" sort={props.sort} column="activity">Actividad</SortHeader>
+                  <SortHeader scope="col" className="cl-money" sort={props.sort} column="paid">
                     Pagos en pedidos{" "}
                     <small className="cl-col-note">
                       Incluye cuenta corriente
                     </small>
-                  </th>
-                  <th scope="col">Cuenta corriente</th>
+                  </SortHeader>
+                  <SortHeader scope="col" sort={props.sort} column="debt">Cuenta corriente</SortHeader>
                   <th scope="col" className="cl-actions-heading">
                     Acciones
                   </th>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 // @ts-expect-error Node 24 runs TypeScript test files directly.
-import { resolvePrinterTarget } from "./printer-routing.ts";
+import { printerProblem, resolvePrinterTarget } from "./printer-routing.ts";
 import type { PrinterProfileDto } from "@gastronomy/contracts";
 
 const profile: PrinterProfileDto = {
@@ -136,5 +136,37 @@ test("macOS does not enqueue another thermal job on a reported offline or stoppe
       "darwin",
     ),
     "Thermal",
+  );
+});
+
+test("Windows reports explicit queue faults with specific conditions taking priority", () => {
+  assert.equal(printerProblem({ name: "P", status: 0x8 | 0x2 }, "win32"), "Papel atascado");
+  assert.equal(printerProblem({ name: "P", status: 0x10 }, "win32"), "Sin papel");
+  assert.equal(printerProblem({ name: "P", status: 0x400000 }, "win32"), "Tapa abierta");
+  assert.equal(printerProblem({ name: "P", status: 0x80 }, "win32"), "Sin conexión");
+  for (const status of [undefined, 0, 0x20, 0x100, 0x400, 0x10000]) {
+    assert.equal(printerProblem({ name: "P", status }, "win32"), null);
+  }
+  assert.equal(printerProblem({ name: "P", status: 0x80 }, "darwin"), null);
+});
+
+test("Windows blocks only the explicitly selected faulty printer, never falling back", () => {
+  assert.throws(
+    () => resolvePrinterTarget(
+      { ...profile, deviceName: "Kitchen-Printer" },
+      [
+        { name: "Kitchen-Printer", status: 0x10 },
+        { name: "Default-Office", isDefault: true },
+      ],
+      true,
+      "win32",
+    ),
+    /Kitchen-Printer.*Sin papel/,
+  );
+  assert.equal(
+    resolvePrinterTarget({ ...profile, deviceName: "Kitchen-Printer" },
+      [{ name: "Kitchen-Printer", status: 0 }, { name: "Default-Office", isDefault: true }],
+      true, "win32"),
+    "Kitchen-Printer",
   );
 });

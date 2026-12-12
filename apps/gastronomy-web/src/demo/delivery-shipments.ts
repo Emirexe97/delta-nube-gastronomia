@@ -6,6 +6,8 @@ import type {
   DeliveryShipmentsInput,
   OrderDto,
 } from "@gastronomy/contracts";
+import { sortTableRows } from "@gastronomy/domain";
+import { statusLabels } from "../lib";
 
 /** Pure counterpart of the database projection, useful for the demo adapter and unit tests. */
 export function getDemoDeliveryShipments(
@@ -43,10 +45,16 @@ export function getDemoDeliveryShipments(
       return false;
     return true;
   });
-  rows = [...rows].sort(
-    (a, b) =>
-      b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
-  );
+  rows = sortTableRows([...rows].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  ), input.sort, {
+    number: row => row.orderNumber,
+    customer: row => row.customerName ?? "",
+    status: row => row.lifecycleStatus === "DRAFT" ? "Borrador" : statusLabels[row.operationalStatus],
+    charge: row => row.customerChargeMinor,
+    pay: row => row.driverRemunerationMinor ?? 0,
+    settlement: row => row.status === "NO_SETTLEMENT" ? "Sin rendición" : row.status === "SETTLED" ? "Liquidada" : row.direction === "BUSINESS_OWES_DRIVER" ? "A pagar" : "A rendir",
+  });
   const requestedPage = Math.max(1, Math.floor(input.page ?? 1) || 1);
   const pageSize = Math.min(200, Math.max(1, Math.floor(input.pageSize ?? 25)));
   const totals = rows.reduce(

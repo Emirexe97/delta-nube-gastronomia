@@ -11,6 +11,8 @@ import type {
 import { Button, Field, Input } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
 import { OperationReview } from "./operation-review";
+import { sortShiftMovements } from "@gastronomy/domain";
+import { SortHeader, useTableSort, type TableSort } from "./table-sort";
 import {
   formatMoney,
   humanError,
@@ -61,8 +63,9 @@ function Audit({ sessionId }: { sessionId: string }) {
   const [query, setQuery] = useState(""),
     [page, setPage] = useState(1),
     [orderId, setOrderId] = useState<string | null>(null);
+  const sort = useTableSort(() => setPage(1));
   const result = useQuery({
-    queryKey: ["shift-audit", sessionId, section, query, page],
+    queryKey: ["shift-audit", sessionId, section, query, page, sort.request],
     queryFn: () =>
       window.gastronomy.getShiftAudit({
         cashSessionId: sessionId,
@@ -70,6 +73,7 @@ function Audit({ sessionId }: { sessionId: string }) {
         search: query,
         page,
         pageSize: section === "closing" ? 1 : 12,
+        sort: sort.request,
       }),
     networkMode: "always",
   });
@@ -110,6 +114,7 @@ function Audit({ sessionId }: { sessionId: string }) {
                   setSection(id);
                   setQuery("");
                   setPage(1);
+                  sort.reset();
                 }}
               >
                 {name}
@@ -152,13 +157,14 @@ function Audit({ sessionId }: { sessionId: string }) {
                   No se encontraron registros.
                 </p>
               ) : section === "movements" ? (
-                <Events rows={result.data.movements} select={setOrderId} />
+                <Events rows={result.data.movements} select={setOrderId} sort={sort} />
               ) : (
                 <OrderList
                   rows={result.data.orders}
                   deliveries={section === "deliveries"}
                   closed={session?.status === "CLOSED"}
                   select={setOrderId}
+                  sort={sort}
                 />
               )}
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -245,22 +251,24 @@ function OrderList({
   deliveries,
   closed,
   select,
+  sort,
 }: {
   rows: ShiftAuditOrder[];
   deliveries: boolean;
   closed: boolean;
   select: (id: string) => void;
+  sort: TableSort;
 }) {
   return (
     <div className="max-h-[46vh] overflow-auto">
       <table className="dn-table w-full">
         <thead>
           <tr>
-            <th>Pedido</th>
-            <th>{deliveries ? "Repartidor" : "Cliente y canal"}</th>
-            <th>{deliveries ? "Envío al cliente" : "Total del pedido"}</th>
-            <th>{deliveries ? "Pago al repartidor" : "Cobrado en el turno"}</th>
-            <th>{deliveries ? "Rendición" : "Actividad en el turno"}</th>
+            <SortHeader sort={sort} column="number">Pedido</SortHeader>
+            <SortHeader sort={sort} column={deliveries ? "driverName" : "customerName"}>{deliveries ? "Repartidor" : "Cliente y canal"}</SortHeader>
+            <SortHeader sort={sort} column={deliveries ? "deliveryFeeMinor" : "totalMinor"}>{deliveries ? "Envío al cliente" : "Total del pedido"}</SortHeader>
+            <SortHeader sort={sort} column={deliveries ? "driverPayMinor" : "collectedMinor"}>{deliveries ? "Pago al repartidor" : "Cobrado en el turno"}</SortHeader>
+            <SortHeader sort={sort} column={deliveries ? "settlementLabel" : "reasons"}>{deliveries ? "Rendición" : "Actividad en el turno"}</SortHeader>
             <th />
           </tr>
         </thead>
@@ -303,12 +311,19 @@ function OrderList({
     </div>
   );
 }
+function LocalEvents({ rows }: { rows: ShiftAuditEvent[] }) {
+  const sort = useTableSort();
+  return <Events sort={sort} rows={sortShiftMovements(rows, sort.request)} />;
+}
+
 function Events({
   rows,
   select,
+  sort,
 }: {
   rows: ShiftAuditEvent[];
   select?: (id: string) => void;
+  sort: TableSort;
 }) {
   if (!rows.length)
     return <p className="text-xs text-slate-500">Sin eventos registrados.</p>;
@@ -317,11 +332,11 @@ function Events({
       <table className="dn-table w-full">
         <thead>
           <tr>
-            <th>Fecha y turno</th>
-            <th>Operación</th>
-            <th>Importe</th>
-            <th>Efectivo en caja</th>
-            <th>Responsable</th>
+            <SortHeader sort={sort} column="occurredAt">Fecha y turno</SortHeader>
+            <SortHeader sort={sort} column="label">Operación</SortHeader>
+            <SortHeader sort={sort} column="amountMinor">Importe</SortHeader>
+            <SortHeader sort={sort} column="cashEffectMinor">Efectivo en caja</SortHeader>
+            <SortHeader sort={sort} column="operator">Responsable</SortHeader>
           </tr>
         </thead>
         <tbody>
@@ -508,11 +523,11 @@ function Detail({ data }: { data: ShiftOrderAuditDto }) {
       <h4 className="text-sm font-bold">
         Actividad en la caja #{data.session.number}
       </h4>
-      <Events rows={inShift} />
+      <LocalEvents rows={inShift} />
       {outside.length > 0 && (
         <>
           <h4 className="text-sm font-bold">Actividad en otros turnos</h4>
-          <Events rows={outside} />
+          <LocalEvents rows={outside} />
         </>
       )}
     </div>

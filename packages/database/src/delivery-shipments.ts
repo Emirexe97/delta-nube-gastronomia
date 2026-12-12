@@ -3,6 +3,7 @@ import type {
   DeliveryShipmentsDto,
   DeliveryShipmentsInput,
 } from "@gastronomy/contracts";
+import { tableOrderBy } from "./table-order";
 
 type SqlDb = { prepare(sql: string): { all(...params: unknown[]): unknown[] } };
 type Row = Record<string, unknown>;
@@ -75,6 +76,15 @@ export function getDeliveryShipments(
   const totalCount = asNumber(stats.count),
     pageCount = Math.ceil(totalCount / pageSize),
     page = Math.min(requestedPage, Math.max(1, pageCount));
+  const orderSql = tableOrderBy(input.sort, {
+    number: "COALESCE(o.shift_number, o.number)",
+    customer: "table_sort_key('text', o.customer_name_snapshot)",
+    status: "CASE WHEN o.lifecycle_status='DRAFT' THEN 'borrador' ELSE table_sort_key('status', o.operational_status) END",
+    charge: "o.delivery_fee_minor",
+    pay: remuneration,
+    settlement: `CASE WHEN dl.status IS NULL THEN 'Sin rendición' WHEN dl.status='SETTLED' THEN 'Liquidada'
+      WHEN dl.direction='BUSINESS_OWES_DRIVER' THEN 'A pagar' ELSE 'A rendir' END`,
+  }, "COALESCE(dl.created_at, o.created_at) DESC, o.id DESC");
   const rows = db
     .prepare(
       `
@@ -90,7 +100,7 @@ export function getDeliveryShipments(
       dl.restaurant_amount_minor, dl.direction, dl.amount_due_minor, dl.settled_amount_minor,
       dl.status, dl.created_at, dl.settled_at
     ${from}
-    ORDER BY COALESCE(dl.created_at, o.created_at) DESC, o.id DESC LIMIT ? OFFSET ?`,
+    ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
     )
     .all(...params, pageSize, (page - 1) * pageSize) as Row[];
   const mapped = rows.map((row): DeliveryShipmentDto => {

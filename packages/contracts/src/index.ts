@@ -1,14 +1,30 @@
 import type { ImportProductsInput } from "./catalog-import";
 import type { ShiftAuditDto, ShiftAuditInput, ShiftOrderAuditDto, ShiftOrderAuditInput } from "./shift-audit";
 import type { DeliveryShipmentsDto, DeliveryShipmentsInput } from "./delivery-shipments";
+import type { OwnerExceptionsDto, OwnerExceptionsInput } from "./owner-exceptions";
 export type * from "./shift-audit";
 export type * from "./delivery-shipments";
+export type * from "./owner-exceptions";
 import type { FinanceInsightsDto } from "./finance-insights";
 import type { FinanceBooksInput, FinanceBooksDto, FinanceEntryInput, FinanceBookEvent } from "./finance-books";
 export type * from "./finance-insights";
 export type * from "./finance-books";
+export * from "./owner-pace";
+export { assertOwnerPeriod } from "./owner-period-range";
+import type { OwnerPaceDto, OwnerPaceInput } from "./owner-pace";
+import type { DiningPerformanceDto, DiningPerformanceInput, SetDiningGuestsInput } from "./owner-dining";
+export type * from "./owner-dining";
+export { summarizeDiningPerformance } from "./owner-dining";
 
 export const GASTRONOMY_PORTAL_URL = "https://gastronomia.deltanubeweb.com/";
+
+export interface TableSortRequest {
+  column: string;
+  direction: "ascending" | "descending";
+}
+export const GASTRONOMY_REGISTER_URL = `${GASTRONOMY_PORTAL_URL}registro/`;
+export const GASTRONOMY_RECOVER_URL = `${GASTRONOMY_PORTAL_URL}recuperar/`;
+export const GASTRONOMY_SUBSCRIBE_URL = "https://deltanubeweb.com/gastronomia/#contacto";
 
 export type Id = string;
 export type IsoDateTime = string;
@@ -25,8 +41,20 @@ export type LicenseState =
   | "SUSPENDED"
   | "INVALID"
   | "CLOCK_ROLLBACK";
+export type BusinessSessionState = "SIGNED_OUT" | "SIGNED_IN" | "LEGACY";
+export interface SubscriptionTransferDto {
+  amountCents: number;
+  holder: string;
+  bank: string;
+  alias: string | null;
+  accountNumber: string | null;
+}
 export interface LicenseStatusDto {
+  /** Monthly ARS offer from the authority; only visible to an eligible signed-in business. */
+  transferSettings?: SubscriptionTransferDto;
   account?: { email: string } | null;
+  /** POS identity is independent of entitlement; present in Electron. */
+  businessSession?: BusinessSessionState;
   state: LicenseState;
   canOperate: boolean;
   installationId: string;
@@ -34,8 +62,12 @@ export interface LicenseStatusDto {
   paidThrough: IsoDateTime | null;
   graceUntil: IsoDateTime | null;
   trial?: { startedAt: IsoDateTime; endsAt: IsoDateTime } | null;
+  deviceTransferred?: boolean;
+  deviceSupportCode?: string;
   lastVerifiedAt: IsoDateTime | null;
   verificationOverdue: boolean;
+  /** The last online attempt failed; the current status is based on the local lease. */
+  verificationFailed?: boolean;
   message: string;
   enrollment?: {
     requestId: string | null;
@@ -46,6 +78,8 @@ export interface LicenseStatusDto {
 }
 
 export const AUDIT_FILTER_ACTIONS = [
+  "OPERATOR_IDENTIFIED",
+  "OPERATOR_LOCKED",
   "CASH_OPENED",
   "CASH_INCOME",
   "CASH_EXPENSE",
@@ -55,6 +89,7 @@ export const AUDIT_FILTER_ACTIONS = [
   "CASH_FORCE_CLOSED",
   "ORDER_ITEM_PRICE_OVERRIDDEN",
   "ORDER_EDITED_AFTER_PRINT",
+  "PRINT_RECEIPT_CONFIRMED",
   "ORDER_ITEM_REMOVED",
   "ORDER_MODIFIER_REMOVED",
   "ORDER_DISCOUNT_APPLIED",
@@ -239,6 +274,12 @@ export interface UserDto {
   active: boolean;
 }
 
+export interface OperatorSessionDto {
+  locked: boolean;
+  identified: boolean;
+  operators: Pick<UserDto, "id" | "staffNumber" | "fullName" | "roleName">[];
+}
+
 export interface HalfAndHalfGroupDto {
   id: Id;
   name: string;
@@ -419,7 +460,32 @@ export interface CustomerDto {
   pendingCount?: number;
 }
 
+export interface CustomerProfileInput {
+  customerId: Id;
+  page: number;
+  pageSize: number;
+  sort?: TableSortRequest;
+}
+
+export interface CashHistoryInput {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  sort?: TableSortRequest;
+}
+
+export interface AuditLogInput {
+  dateFrom?: BusinessDate;
+  dateTo?: BusinessDate;
+  action?: string;
+  limit?: number;
+  search?: string;
+  offset?: number;
+  sort?: TableSortRequest;
+}
+
 export interface SearchCustomersPageInput {
+  sort?: TableSortRequest;
   query: string;
   page: number;
   pageSize: number;
@@ -596,6 +662,8 @@ export interface PaymentDto {
 export type KitchenPrintScope = "FULL" | "ADDED";
 
 export interface OrderDto {
+  /** Actual people in this dining party, never the capacity of its table. */
+  diningGuests?: number | null;
   /** SQLite order revision. Absent in older snapshots and non-native clients. */
   version?: number;
   /** Session that authorized reopening a closed local order. */
@@ -604,6 +672,8 @@ export interface OrderDto {
   kitchenPrintedQuantities?: Record<Id, number> | null;
   /** Present on an immutable kitchen print ticket. */
   kitchenPrintScope?: KitchenPrintScope;
+  /** Ticket only: prior successful output of this document, not the other profile. */
+  isReprint?: boolean;
   /** Service tracking is independent from payment and closing the table. */
   servicePendingSince?: string | null;
   servedAt?: string | null;
@@ -972,8 +1042,10 @@ export interface AuditEntryDto {
 }
 
 export interface BootstrapDto {
+  operatorIdentified?: boolean;
   /** At least one sale payment was recorded in this database, across shifts. */
   hasRecordedSale?: boolean;
+  canOfferFirstRunRestore?: boolean;
   settings: AppSettingsDto;
   currentUser: UserDto;
   cashSession: CashSessionDto | null;
@@ -1050,6 +1122,7 @@ export interface MarkOrderServedInput extends IdempotentRequest {
 }
 
 export interface CreateOrderInput extends IdempotentRequest {
+  diningGuests?: number | null;
   type: OrderType;
   tableId?: Id | null;
   customerId?: Id | null;
@@ -1256,6 +1329,7 @@ export interface ReopenOrderInput extends IdempotentRequest {
 
 export interface PrinterDeviceDto {
   name: string;
+  problem?: string | null;
   displayName: string;
   isDefault: boolean;
   detectedPaperWidth?: PrinterPaperWidth | null;
@@ -1571,6 +1645,9 @@ export interface SettleDeliveryInput extends IdempotentRequest {
 }
 
 export interface AppUpdateStatusDto {
+  /** Optional local Windows recovery point, without exposing filesystem paths. */
+  preUpdateBackupAt?: string;
+  previousUpdateIncomplete?: boolean;
   state: "DISABLED" | "IDLE" | "CHECKING" | "CURRENT" | "DOWNLOADING" | "READY" | "INSTALLING" | "ERROR";
   currentVersion: string;
   availableVersion: string | null;
@@ -1585,10 +1662,24 @@ import type { WebCommerceApi } from "./web-commerce";
 
 export * from "./waiter-desk";
 import type { WaiterDeskApi } from "./waiter-desk";
+export interface AutomaticBackupStatus {
+  daily: boolean;
+  onClose: boolean;
+  keep: number;
+  directory: string;
+  lastSuccessAt: string | null;
+  lastFile: string | null;
+  lastError: string | null;
+  lastTrigger: "daily" | "close" | "manual" | null;
+}
+
 export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   getTutorialProgress(): Promise<TutorialProgressDto>;
   saveTutorialProgress(input: SaveTutorialProgressInput): Promise<TutorialProgressDto>;
   isInitialAdminPinSetupRequired(): Promise<boolean>;
+  getOperatorSession?(): Promise<OperatorSessionDto>;
+  switchOperator?(input: { userId: Id; pin: string }): Promise<void>;
+  lockOperator?(): Promise<void>;
   setInitialAdminPin(input: { currentPin: string; newPin: string }): Promise<{ configured: true }>;
   askPosAssistantAi(input: PosAssistantAiInput): Promise<PosAssistantAiResult>;
   listIngredients(): Promise<IngredientDto[]>;
@@ -1600,6 +1691,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   installAppUpdate(): Promise<AppUpdateStatusDto>;
   getLicenseStatus(): Promise<LicenseStatusDto>;
   signInLicenseAccount(input: { email: string; password: string }): Promise<LicenseStatusDto>;
+  signOutLicenseAccount(): Promise<LicenseStatusDto>;
   requestLicenseAccess(input: {
     businessName: string;
     webSite?: { slug: string; whatsappNumber: string };
@@ -1623,7 +1715,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
 
   closeCashSession(input: CloseCashSessionInput): Promise<CashSessionDto>;
   listCashSessionHistory(): Promise<CashSessionHistoryItemDto[]>;
-  listCashSessionHistoryPage(input?: { page?: number; pageSize?: number; search?: string }): Promise<CashSessionHistoryPageDto>;
+  listCashSessionHistoryPage(input?: CashHistoryInput): Promise<CashSessionHistoryPageDto>;
   getShiftAudit(input: ShiftAuditInput): Promise<ShiftAuditDto>;
   getShiftOrderAudit(input: ShiftOrderAuditInput): Promise<ShiftOrderAuditDto>;
   getDeliveryShipments(input: DeliveryShipmentsInput): Promise<DeliveryShipmentsDto>;
@@ -1689,6 +1781,9 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
     kitchenScope?: KitchenPrintScope;
   }): Promise<{ jobId: Id; status: string }>;
   retryPrint(input: { jobId: Id }): Promise<{ jobId: Id; status: string }>;
+  confirmPrintReceived?(input: { jobId: Id }): Promise<void>;
+  /** Only the paper detected for the report destination, not the printer inventory. */
+  getCashReportPaper(): Promise<PrinterPaperWidth | null>;
   printCashSessionReport(input: {
     filters: CashSessionReportFilters;
     sections?: CashSessionReportPrintSections;
@@ -1697,11 +1792,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   searchCustomersPage(
     input: SearchCustomersPageInput,
   ): Promise<CustomerSearchPageDto>;
-  getCustomerProfile(input: {
-    customerId: Id;
-    page: number;
-    pageSize: number;
-  }): Promise<CustomerProfileDto>;
+  getCustomerProfile(input: CustomerProfileInput): Promise<CustomerProfileDto>;
   settleCustomerAccount(
     input: SettleCustomerAccountInput,
   ): Promise<CustomerProfileDto>;
@@ -1776,6 +1867,8 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   getFinanceBooks(input: FinanceBooksInput): Promise<FinanceBooksDto>;
   postFinanceEntry(input: FinanceEntryInput): Promise<FinanceBookEvent>;
   getFinanceReport(input: {
+    /** Skip recurring expense generation for read-only analytics. */
+    readOnly?: boolean;
     from: string;
     to: string;
   }): Promise<FinanceReportDto>;
@@ -1909,16 +2002,18 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   deleteTable(input: { tableId: Id }): Promise<{ deleted: true }>;
   exportSalesCsv(filters?: ReportFilters): Promise<{ path: string | null }>;
   getDetailedReport(filters: ReportFilters): Promise<DetailedReportDto>;
-  getAuditLog(input: {
-    dateFrom?: BusinessDate;
-    dateTo?: BusinessDate;
-    action?: string;
-    limit?: number;
-    search?: string;
-    offset?: number;
-  }): Promise<AuditEntryDto[]>;
+  getOwnerExceptions(input: OwnerExceptionsInput): Promise<OwnerExceptionsDto>;
+  getOwnerPace(input: OwnerPaceInput): Promise<OwnerPaceDto>;
+  getDiningPerformance(input: DiningPerformanceInput): Promise<DiningPerformanceDto>;
+  setDiningGuests(input: SetDiningGuestsInput): Promise<OrderDto>;
+  getAuditLog(input: AuditLogInput): Promise<AuditEntryDto[]>;
   createBackup(): Promise<{ path: string | null }>;
-  restoreBackup(pin: string): Promise<{ path: string | null; restored: boolean }>;
+  getAutomaticBackups?(): Promise<AutomaticBackupStatus>;
+  onAutomaticBackupProblem?(listener: (failed: boolean) => void): () => void;
+  configureAutomaticBackups?(input: Pick<AutomaticBackupStatus, "daily" | "onClose" | "keep">): Promise<AutomaticBackupStatus>;
+  chooseBackupDirectory?(): Promise<AutomaticBackupStatus>;
+  runAutomaticBackup?(): Promise<AutomaticBackupStatus>;
+  restoreBackup(pin: string, source?: "BEFORE_UPDATE"): Promise<{ path: string | null; restored: boolean }>;
   listPrinters(): Promise<PrinterDeviceDto[]>;
   testPrinter(input: {
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL";

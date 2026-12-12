@@ -69,6 +69,7 @@ import {
   auditActionLabel,
   formatMoney,
   humanError,
+  humanErrorMessage,
   moneyInputValue,
   parseMoneyInput,
   parsePriceInput,
@@ -79,6 +80,7 @@ import {
   type CatalogFilters,
   type ProductCost,
 } from "./catalog-filters";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 function moneyInput(amountMinor: number) {
   const [pesos, cents] = moneyInputValue(amountMinor).split(",");
@@ -167,6 +169,17 @@ function EditProductButton({ product, onEdit }: { product: ProductDto; onEdit(pr
 }
 
 export function CatalogPage({ data }: { data: BootstrapDto }) {
+  const productSort = useTableSort();
+  const modifierSort = useTableSort();
+  const sortedModifiers = useMemo(
+    () => modifierSort.rows(data.modifiers, {
+      group: (row) => row.groupName,
+      name: (row) => row.name,
+      price: (row) => row.priceMinor,
+      status: (row) => !row.active,
+    }),
+    [data.modifiers, modifierSort.rows],
+  );
   const [query, setQuery] = useState("");
   const [searchParams, setSearchParams] = useSearchParams();
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -259,8 +272,29 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
   const [webSync, setWebSync] = useState<{ state: string; lastSyncedAt: string | null; message: string } | null>(null);
   const [webSyncError, setWebSyncError] = useState<string | null>(null);
   const [publicationBusy, setPublicationBusy] = useState<string | null>(null);
+  const [webSnoozes, setWebSnoozes] = useState<string[]>([]);
   const [webRetryBusy, setWebRetryBusy] = useState(false);
   const canManageWebCatalog = data.currentUser.permissions.includes("*") || data.currentUser.permissions.includes("prices.bulk_update");
+  useEffect(() => {
+    if (!canManageWebCatalog || !window.gastronomy.getWebSnoozes) return;
+    let live = true;
+    const refresh = () => void window.gastronomy.getWebSnoozes().then(ids => {
+      if (live) setWebSnoozes(ids);
+    }).catch(error => { if (live) setWebSyncError(humanError(error)); });
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [canManageWebCatalog]);
+  const snoozeWebProduct = async (productId: string, paused: boolean) => {
+    if (publicationBusy || !canManageWebCatalog) return;
+    setPublicationBusy(productId);
+    try {
+      await window.gastronomy.setWebSnooze({ productId, paused });
+      setWebSnoozes(await window.gastronomy.getWebSnoozes());
+      setWebSyncError(null);
+    } catch (error) { setWebSyncError(humanError(error)); }
+    finally { setPublicationBusy(null); }
+  };
   useEffect(() => {
     let live = true;
     window.gastronomy.getWebSyncStatus().then((status) => { if (live) setWebSync(status); }).catch((error) => { if (live) setWebSyncError(humanError(error)); });
@@ -281,21 +315,32 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
     finally { setPublicationBusy(null); }
   };
   const webPublicationControl = (product: ProductDto) => {
-    if (product.comboDefinition) return <span className="text-xs text-slate-500">Combo no disponible en web</span>;
     const VisibilityIcon = product.webPublished ? Eye : EyeSlash;
+    const paused = webSnoozes.includes(product.id);
     return (
+      <div className="inline-flex flex-col items-start">
       <button type="button" disabled={!canManageWebCatalog || publicationBusy !== null}
         aria-label={`${product.webPublished ? "Ocultar" : "Mostrar"} ${product.name} en la web`}
         aria-pressed={Boolean(product.webPublished)}
-        title="La carta muestra productos habilitados, activos, disponibles y sincronizados."
+        title={product.comboDefinition ? "Cada grupo del combo necesita al menos una opción publicada y disponible." : "La carta muestra productos habilitados, activos, disponibles y sincronizados."}
         onClick={() => void toggleWebPublication(product)}
         className={cn(
           "focus-ring inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold transition-colors enabled:hover:bg-slate-100 disabled:cursor-default",
           product.webPublished ? "text-brand-800" : "text-slate-600",
         )}>
         <VisibilityIcon size={15} aria-hidden="true" />
-        {product.webPublished ? "Habilitado" : "Oculto"}
+        {product.webPublished ? paused ? "Pausado" : "Habilitado" : "Oculto"}
       </button>
+      {product.webPublished && canManageWebCatalog && webSync?.state !== "UNCONFIGURED" && (
+        <button type="button" className="focus-ring px-2 py-1 text-xs font-semibold text-brand-800 underline underline-offset-2"
+          disabled={publicationBusy !== null}
+          title="Pausa solo en la web hasta las 06:00. No modifica el stock."
+          aria-label={`${paused ? "Reactivar" : "Agotado por hoy:"} ${product.name} en la web`}
+          onClick={() => void snoozeWebProduct(product.id, !paused)}>
+          {paused ? "Reactivar · hasta las 06:00" : "Agotado por hoy"}
+        </button>
+      )}
+      </div>
     );
   };
   useEffect(() => {
@@ -321,7 +366,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
   >(new Map());
   useEffect(() => {
     setExpansionOverrides(new Map());
-  }, [query, categoryFilter, statusFilter, stockFilter, costFilterExtended]);
+  }, [query, categoryFilter, statusFilter, stockFilter, costFilterExtended, productSort.request]);
 
   const costs = useMemo(
     () =>
@@ -364,9 +409,21 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
       filters.cost,
     ],
   );
+  const sortedProductGroups = useMemo(
+    () => productSort.rows(productGroups, {
+      name: (group) => group.parent.name,
+      category: (group) => group.parent.categoryName,
+      code: (group) => group.parent.code ?? "",
+      price: (group) => group.parent.priceBook?.baseMinor ?? group.parent.prices.find((price) => price.priceListCode === "SALON")?.amountMinor ?? 0,
+      stock: (group) => group.parent.stockMinor,
+      status: (group) => !group.parent.active,
+      web: (group) => group.parent.webPublished ?? false,
+    }),
+    [productGroups, productSort.rows],
+  );
   const matchedIds = useMemo(
-    () => new Set(productGroups.flatMap((group) => group.matchingIds)),
-    [productGroups],
+    () => new Set(sortedProductGroups.flatMap((group) => group.matchingIds)),
+    [sortedProductGroups],
   );
 
   const totalVariantsCount = useMemo(
@@ -376,8 +433,8 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
 
   const baseProductsWithVariants = useMemo(
     () =>
-      productGroups.filter((g) => g.variants.length > 0).map((g) => g.parent),
-    [productGroups],
+      sortedProductGroups.filter((g) => g.variants.length > 0).map((g) => g.parent),
+    [sortedProductGroups],
   );
 
   const isGroupExpanded = (group: CatalogProductGroup) => {
@@ -400,7 +457,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
 
   const visibleProducts = useMemo(() => {
     const list: ProductDto[] = [];
-    for (const group of productGroups) {
+    for (const group of sortedProductGroups) {
       list.push(group.parent);
       if (isGroupExpanded(group)) {
         for (const variant of group.variants) {
@@ -409,7 +466,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
       }
     }
     return list;
-  }, [productGroups, expansionOverrides]);
+  }, [sortedProductGroups, expansionOverrides]);
 
   // Keep the DOM bounded for large catalogs while retaining a normal table for accessibility.
   const catalogScrollRef = useRef<HTMLDivElement>(null);
@@ -431,14 +488,14 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
   }, [data.products]);
   const virtualRows = useMemo(() => {
     const rows: Array<{ product: ProductDto; group: CatalogProductGroup; isVariant: boolean }> = [];
-    for (const group of productGroups) {
+    for (const group of sortedProductGroups) {
       rows.push({ product: group.parent, group, isVariant: false });
       if (isGroupExpanded(group)) {
         for (const variant of group.variants) rows.push({ product: variant, group, isVariant: true });
       }
     }
     return rows;
-  }, [productGroups, expansionOverrides]);
+  }, [sortedProductGroups, expansionOverrides]);
   // Only measured rows depart from the default estimate. Changing the height of one
   // wrapped row must not rescale thousands of unseen rows (or move the scrollbar).
   const offsets = useMemo(() => catalogOffsets(virtualRows, heightsRef.current), [virtualRows, measurement]);
@@ -739,7 +796,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
         <CatalogOverview products={data.products}>
           <section className="catalog-presence" aria-label="Sincronización de catálogo web">
             <div className="catalog-presence-head"><Storefront size={17} /><strong>Tienda web</strong></div>
-            <span className="catalog-sync-state" role="status" aria-live="polite">{webSyncError || (!webSync || webSync.state === "UNCONFIGURED" ? "Sin configurar" : webSync.state === "ERROR" ? webSync.message || "Error de sincronización" : webSync.state === "SYNCED" ? "Sincronizado" : "Sincronización pendiente")}</span>
+            <span className="catalog-sync-state" role="status" aria-live="polite">{webSyncError || (!webSync || webSync.state === "UNCONFIGURED" ? "Sin configurar" : webSync.state === "ERROR" ? humanErrorMessage(webSync.message, "No se pudo actualizar la carta.") : webSync.state === "SYNCED" ? "Sincronizado" : "Sincronización pendiente")}</span>
             {webSync && webSync.state !== "UNCONFIGURED" && webSync.state !== "SYNCED" ? <Button variant="secondary" className="h-8 px-3 text-xs" disabled={webRetryBusy} onClick={() => { setWebRetryBusy(true); void window.gastronomy.retryWebSync().then((status) => { setWebSync(status); setWebSyncError(null); }).catch((error) => setWebSyncError(humanError(error))).finally(() => setWebRetryBusy(false)); }}>{webRetryBusy ? "Reintentando…" : "Reintentar sincronización"}</Button> : null}
           </section>
         </CatalogOverview>
@@ -772,7 +829,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                 aria-label="Buscar productos"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Buscar nombre, código o categoría"
+                placeholder="Nombre, código o categoría"
                 className="pl-9"
               />
             </span></label>
@@ -784,7 +841,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                   onChange={(event) => setCategoryFilter(event.target.value)}
                   className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs"
                 >
-                  <option value="">Todas las categorías</option>
+                  <option value="">Todas</option>
                   {data.categories.map((category) => (
                     <option key={category.id} value={category.id}>
                       {category.name}
@@ -803,7 +860,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                   }
                   className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs"
                 >
-                  <option value="all">Todos los estados</option>
+                  <option value="all">Todos</option>
                   <option value="active">Activos</option>
                   <option value="inactive">Inactivos</option>
                 </Select>
@@ -828,7 +885,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                   }
                   className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs disabled:opacity-50"
                 >
-                  <option value="all">Todos los costos</option>
+                  <option value="all">Todos</option>
                   <option value="with">Con costo</option>
                   <option value="sin">Sin costo</option>
                 </Select>
@@ -844,7 +901,7 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                   }
                   className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs"
                 >
-                  <option value="all">Todo el stock</option>
+                  <option value="all">Todo</option>
                   <option value="out">Sin existencias</option>
                   <option value="low">Bajo mínimo</option>
                   <option value="untracked">Sin control</option>
@@ -1018,13 +1075,13 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
                         className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-300"
                       />
                     </th>
-                    <th>Producto</th>
-                    <th>Categoría</th>
-                    <th>Código</th>
-                    <th className="text-right">Precio Principal</th>
-                    <th>Stock</th>
-                    <th>Estado</th>
-                    <th>Web</th>
+                    <SortHeader sort={productSort} column="name">Producto</SortHeader>
+                    <SortHeader sort={productSort} column="category">Categoría</SortHeader>
+                    <SortHeader sort={productSort} column="code">Código</SortHeader>
+                    <SortHeader sort={productSort} column="price" className="text-right">Precio Principal</SortHeader>
+                    <SortHeader sort={productSort} column="stock">Stock</SortHeader>
+                    <SortHeader sort={productSort} column="status">Estado</SortHeader>
+                    <SortHeader sort={productSort} column="web">Web</SortHeader>
                     <th className="w-16 text-right">Acciones</th>
                   </tr>
                 </thead>
@@ -1310,14 +1367,14 @@ export function CatalogPage({ data }: { data: BootstrapDto }) {
             <table className="dn-table min-w-[640px]">
               <thead>
                 <tr>
-                  <th>Grupo</th>
-                  <th>Modificador</th>
-                  <th className="text-right">Precio</th>
-                  <th>Estado</th>
+                  <SortHeader sort={modifierSort} column="group">Grupo</SortHeader>
+                  <SortHeader sort={modifierSort} column="name">Modificador</SortHeader>
+                  <SortHeader sort={modifierSort} column="price" className="text-right">Precio</SortHeader>
+                  <SortHeader sort={modifierSort} column="status">Estado</SortHeader>
                 </tr>
               </thead>
               <tbody>
-                {data.modifiers.map((modifier) => (
+                {sortedModifiers.map((modifier) => (
                   <tr key={modifier.id}>
                     <td>
                       <Badge tone="orange">{modifier.groupName}</Badge>
@@ -1739,6 +1796,7 @@ function BulkProductsModal({
   const [adjustPrices, setAdjustPrices] = useState(false);
   // Preview one block; validation and writes always use the entire selection.
   const [previewPage, setPreviewPage] = useState(0);
+  const previewSort = useTableSort(() => setPreviewPage(0));
   const pageSize = 50;
   const pageCount = Math.max(1, Math.ceil(products.length / pageSize));
   const effectivePage = Math.min(previewPage, pageCount - 1);
@@ -1785,6 +1843,15 @@ function BulkProductsModal({
     }
     return { nextBooks, adjustmentError };
   }, [open, adjustPrices, products, books, lists, mode, parsedValue]);
+  const sortedProducts = previewSort.rows(products, {
+    name: (row) => row.name,
+    category: (row) => categories.find((category) => category.id === categoryId)?.name ?? row.categoryName,
+    status: (row) => active === "" ? !row.active : active !== "ACTIVE",
+    ...Object.fromEntries(books.map((book) => [book.id, (row: ProductDto) => {
+      const config = nextBooks.get(row.id) ?? row.priceBook;
+      return config ? (book.isBase ? config.baseMinor : calculateBookPrice(config.baseMinor, book.adjustmentBps, config.overrides[book.id], book.roundingIncrementMinor)) : null;
+    }])),
+  });
   const invalidPriceAdjustment = adjustPrices && (!books.length || !!adjustmentError);
   const hasChange = Boolean(categoryId || active || adjustPrices);
   const mutation = useApiMutation(
@@ -1983,19 +2050,19 @@ function BulkProductsModal({
               <table className="dn-table min-w-[640px]">
                 <thead>
                   <tr>
-                    <th>Producto</th>
-                    <th>Categoría</th>
-                    <th>Estado</th>
+                    <SortHeader sort={previewSort} column="name">Producto</SortHeader>
+                    <SortHeader sort={previewSort} column="category">Categoría</SortHeader>
+                    <SortHeader sort={previewSort} column="status">Estado</SortHeader>
                     {books.map((book) => (
-                      <th key={book.id} className="text-right">
+                      <SortHeader key={book.id} sort={previewSort} column={book.id} className="text-right">
                         {book.name}
-                      </th>
+                      </SortHeader>
                     ))}
                     <th className="w-20 text-right">Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {products
+                  {sortedProducts
                     .slice(effectivePage * pageSize, (effectivePage + 1) * pageSize)
                     .map((product) => {
                       const nextCategory = categoryId
@@ -2170,6 +2237,7 @@ function CategoryTable({
   onCreate(): void;
   onCreateProduct(category: CategoryDto): void;
 }) {
+  const sort = useTableSort();
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, { active: number; total: number }>();
     for (const product of products) {
@@ -2191,6 +2259,12 @@ function CategoryTable({
       category.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
     )
     .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+  const sortedRows = sort.rows(rows, {
+    order: (row) => row.sortOrder, name: (row) => row.name,
+    active: (row) => categoryCounts.get(row.id)?.active ?? 0,
+    stock: (row) => row.stockControlEnabled !== false,
+    status: (row) => !row.active,
+  });
   return (
     <Card className="overflow-hidden">
       <div className="border-b border-slate-100 p-3">
@@ -2210,17 +2284,16 @@ function CategoryTable({
           <table className="dn-table min-w-[760px]">
             <thead>
               <tr>
-                <th>Orden</th>
-                <th>Categoría</th>
-                <th className="text-right">Productos activos</th>
-                <th className="text-right">Productos totales</th>
-                <th>Control stock</th>
-                <th>Estado</th>
+                <SortHeader sort={sort} column="order">Orden</SortHeader>
+                <SortHeader sort={sort} column="name">Categoría</SortHeader>
+                <SortHeader sort={sort} column="active" className="text-right">Productos activos</SortHeader>
+                <SortHeader sort={sort} column="stock">Control stock</SortHeader>
+                <SortHeader sort={sort} column="status">Estado</SortHeader>
                 <th className="text-right">Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((category) => {
+              {sortedRows.map((category) => {
                 const counts = categoryCounts.get(category.id);
                 return (
                   <tr key={category.id}>
@@ -2228,8 +2301,9 @@ function CategoryTable({
                     <td className="font-bold text-slate-900">
                       {category.name}
                     </td>
-                    <td className="text-right">{counts?.active ?? 0}</td>
-                    <td className="text-right">{counts?.total ?? 0}</td>
+                    <td className="text-right tabular-nums">
+                      {counts?.active ?? 0} de {counts?.total ?? 0}
+                    </td>
                     <td>
                       <Badge
                         tone={
@@ -2681,6 +2755,13 @@ function ProductFormModal({
     if (!product || product.parentProductId || !allProducts) return [];
     return allProducts.filter((p) => p.parentProductId === product.id);
   }, [allProducts, product]);
+  const variantSort = useTableSort();
+  const sortedVariants = variantSort.rows(variants, {
+    name: (row) => row.name,
+    price: (row) => row.priceBook?.baseMinor ?? row.prices.find((price) => price.priceListCode === "SALON")?.amountMinor ?? 0,
+    stock: (row) => row.stockMinor,
+    status: (row) => !row.active,
+  });
   const [categoryId, setCategoryId] = useState("");
   const currentCategoryName = categories.find((item) => item.id === categoryId)?.name ?? product?.categoryName ?? "";
   const [halfAndHalf, setHalfAndHalf] = useState<HalfAndHalfAssignment>({ mode: "INHERIT" });
@@ -3291,7 +3372,7 @@ function ProductFormModal({
             <OperationSection title="Variantes del producto" aside={`${variants.length} ${variants.length === 1 ? "variante" : "variantes"}`}>
               <div className="pf-variant-content space-y-3" aria-label="Variantes del producto">
               <div className="pf-variant-toolbar flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-slate-500">Presentaciones o tamaños derivados (ej. Chica, Mediana, Litro) con precios y existencias propias.</p>
+                <p className="text-xs text-slate-500">Cada variante tiene su propio precio y stock.</p>
                 {onRequestVariant && product && variants.length > 0 ? (
                   <Button
                     type="button"
@@ -3311,15 +3392,15 @@ function ProductFormModal({
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-100 bg-slate-50/80 text-xs font-bold uppercase tracking-wider text-slate-500">
                       <tr>
-                        <th className="px-3 py-2">Variante y código</th>
-                        <th className="px-3 py-2 text-right">Precio Principal</th>
-                        <th className="px-3 py-2">Stock</th>
-                        <th className="px-3 py-2">Estado</th>
+                        <SortHeader sort={variantSort} column="name" className="px-3 py-2">Variante y código</SortHeader>
+                        <SortHeader sort={variantSort} column="price" className="px-3 py-2 text-right">Precio Principal</SortHeader>
+                        <SortHeader sort={variantSort} column="stock" className="px-3 py-2">Stock</SortHeader>
+                        <SortHeader sort={variantSort} column="status" className="px-3 py-2">Estado</SortHeader>
                         <th className="px-3 py-2 text-right">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {variants.map((variant) => {
+                      {sortedVariants.map((variant) => {
                         const principalPrice = variant.priceBook?.baseMinor ?? variant.prices.find((p) => p.priceListCode === "SALON")?.amountMinor ?? 0;
                         return (
                           <tr key={variant.id} className="hover:bg-slate-50/60">

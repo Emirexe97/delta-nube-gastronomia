@@ -1,3 +1,4 @@
+import { SortHeader, useTableSort } from "../components/table-sort";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -45,6 +46,21 @@ const formatDateTime = (value: string | null) =>
 const movementDateFormatter = new Intl.DateTimeFormat("es-AR", {
   day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
 });
+
+function describeSettlement(rows: readonly DeliveryLedgerDto[]) {
+  let driverOwes = 0;
+  let businessOwes = 0;
+  const driverIds = new Set<string>();
+  for (const row of rows) {
+    driverIds.add(row.driverUserId);
+    if (row.direction === "DRIVER_OWES_BUSINESS") driverOwes += row.amountDueMinor;
+    else businessOwes += row.amountDueMinor;
+  }
+  const driverDescription = driverIds.size === 1
+    ? rows[0]?.driverName || "Repartidor"
+    : `${driverIds.size} repartidores`;
+  return { driverOwes, businessOwes, driverDescription };
+}
 
 export function DeliveriesPage({ data }: { data: BootstrapDto }) {
   const [params] = useSearchParams();
@@ -196,35 +212,65 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
     pending.length > 0 && selectedRows.length === pending.length;
   const toggleAllVisible = () =>
     setSelectedIds(allVisibleSelected ? [] : pending.map((row) => row.id));
-  const selectedDirections = useMemo(() => new Set(selectedRows.map((row) => row.direction)), [selectedRows]);
-  const settlementActionLabel =
-    selectedDirections.size === 1 &&
-    selectedDirections.has("BUSINESS_OWES_DRIVER")
-      ? "Pagar envío(s) al repartidor"
-      : selectedDirections.size === 1 &&
-          selectedDirections.has("DRIVER_OWES_BUSINESS")
-        ? "Registrar rendición del repartidor"
-        : "Liquidar movimientos seleccionados";
+  const toggleMovement = (id: string) =>
+    setSelectedIds((current) =>
+      current.includes(id) ? current.filter((selected) => selected !== id) : [...current, id],
+    );
+  const selection = useMemo(() => describeSettlement(selectedRows), [selectedRows]);
+  const settlementActionLabel = !selectedRows.length
+    ? "Liquidar"
+    : selection.driverOwes && selection.businessOwes
+      ? `Liquidar movimientos seleccionados (${selectedRows.length})`
+      : selection.businessOwes
+        ? `Liquidar: Pagar envíos al repartidor (${selectedRows.length})`
+        : `Liquidar: Registrar rendición del repartidor (${selectedRows.length})`;
   const alreadySettled = useMemo(() => settled.reduce(
     (sum, row) => sum + row.amountDueMinor,
     0,
   ), [settled]);
   const ledgerScroll = useRef<HTMLDivElement>(null);
+  const movementActions = useRef<HTMLDivElement>(null);
+  function showDriverMovements(id: string) {
+    setDriverFilter(id);
+    requestAnimationFrame(() => {
+      movementActions.current?.focus({ preventScroll: true });
+      movementActions.current?.scrollIntoView({ block: "start" });
+    });
+  }
   const [ledgerScrollTop, setLedgerScrollTop] = useState(0);
-  const ledgerRange = visibleDeliveryRange(ledger.length, ledgerScrollTop, 460);
-  const visibleLedger = ledger.slice(ledgerRange.start, ledgerRange.end);
+  const ledgerSort = useTableSort(() => {
+    if (ledgerScroll.current) ledgerScroll.current.scrollTop = 0;
+    setLedgerScrollTop(0);
+  });
   const orderById = useMemo(() => new Map(data.orders.map((order) => [order.id, order])), [data.orders]);
+  const earnings = useMemo(() => (row: DeliveryLedgerDto) =>
+    (row.deliveryFeeBelongsToDriver ?? orderById.get(row.orderId)?.deliveryFeeBelongsToDriver) === false
+      ? 0 : row.deliveryFeeMinor, [orderById]);
+  const sortedLedger = useMemo(() => ledgerSort.rows(ledger, {
+    number: (row) => row.orderNumber,
+    driver: (row) => row.driverName,
+    delivery: (row) => row.createdAt,
+    earnings,
+    movement: (row) => row.direction === "DRIVER_OWES_BUSINESS" ? row.amountDueMinor : -row.amountDueMinor,
+    status: (row) => row.status === "SETTLED" ? "Liquidado" : "Pendiente",
+  }), [ledgerSort.rows, ledger, earnings]);
+  const ledgerRange = visibleDeliveryRange(sortedLedger.length, ledgerScrollTop, 460);
+  const visibleLedger = sortedLedger.slice(ledgerRange.start, ledgerRange.end);
+  const driverSort = useTableSort();
+  const shipmentSort = useTableSort();
+  const sortedDrivers = driverSort.rows(driverRows, {
+    driver: (row) => row.driver.fullName,
+    deliveries: (row) => row.deliveries,
+    earnings: (row) => row.earnings,
+    receive: (row) => row.receiveMinor,
+    pay: (row) => row.payMinor,
+    delivery: (row) => row.lastDelivery,
+    settlement: (row) => row.lastSettlement,
+  });
   return (
     <div className="panel-enter rep-page">
       <header className="rep-head">
-        <div>
-          <p className="rep-kicker">Gestión &nbsp;/&nbsp; Distribución</p>
-          <h2>Repartidores y rendiciones</h2>
-          <p className="rep-copy">
-            Consultá los envíos, las ganancias y el dinero que queda por rendir o
-            pagar.
-          </p>
-        </div>
+        <h2>Repartidores y rendiciones</h2>
         <Button variant="secondary" onClick={() => setDriverOpen(true)}>
           <Plus size={16} aria-hidden="true" /> Nuevo repartidor
         </Button>
@@ -296,7 +342,7 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
               value={driverFilter}
               onChange={(event) => setDriverFilter(event.target.value)}
             >
-              <option value="ALL">Resumen de todos los repartidores</option>
+              <option value="ALL">Todos los repartidores</option>
               {drivers.map((driver) => (
                 <option key={driver.id} value={driver.id}>
                   {driver.fullName}
@@ -327,6 +373,7 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
         tabIndex={0}
       >
         <ShipmentsPanel
+          sort={shipmentSort}
           key={JSON.stringify([historyScope, selectedDate, driverFilter])}
           active={view === "envios"}
           data={data}
@@ -346,12 +393,245 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
         {historyScope === "CURRENT_SHIFT" || historyQuery.data ? (
           <>
             <DriverAmounts totals={totals} settled={alreadySettled} />
+            <Card className="rep-card rep-movements">
+              <div
+                ref={movementActions}
+                className="rep-selection"
+                role="group"
+                aria-label="Liquidación de movimientos"
+                tabIndex={-1}
+              >
+                {pending.length ? (
+                  <>
+                    <div className="rep-selection-buttons">
+                      <Button type="button" variant="secondary" onClick={toggleAllVisible}>
+                        {allVisibleSelected
+                          ? "Quitar selección"
+                          : `Seleccionar ${pending.length} pendiente${pending.length === 1 ? "" : "s"}`}
+                      </Button>
+                      <Button
+                        type="button"
+                        className="rep-settle"
+                        aria-label={settlementActionLabel}
+                        aria-describedby="rep-selection-summary"
+                        onClick={() => setSettleOpen(true)}
+                        disabled={!data.cashSession || !selectedRows.length}
+                      >
+                        <Wallet size={18} aria-hidden="true" /> Liquidar
+                      </Button>
+                    </div>
+                    <div id="rep-selection-summary" className="rep-selection-summary" role="status" aria-atomic="true">
+                      {selectedRows.length ? (
+                        <>
+                          <span className="rep-selection-who">
+                            <strong>{selectedRows.length} {selectedRows.length === 1 ? "seleccionado" : "seleccionados"}</strong>
+                            <span title={selection.driverDescription}>{selection.driverDescription}</span>
+                          </span>
+                          {selection.driverOwes > 0 && (
+                            <span>El negocio recibe <b className="rep-receive">{formatMoney(selection.driverOwes)}</b></span>
+                          )}
+                          {selection.businessOwes > 0 && (
+                            <span>El negocio paga <b className="rep-pay">{formatMoney(selection.businessOwes)}</b></span>
+                          )}
+                        </>
+                      ) : data.cashSession ? (
+                        "Marcá los pedidos que querés liquidar."
+                      ) : null}
+                      {!data.cashSession && <span>Abrí caja para liquidar.</span>}
+                    </div>
+                  </>
+                ) : (
+                  <h3>{ledger.length ? "Sin movimientos pendientes" : "Movimientos"}</h3>
+                )}
+              </div>
+              {ledger.length ? (
+                <div
+                  ref={ledgerScroll}
+                  className="rep-ledger-scroll"
+                  onScroll={(event) =>
+                    setLedgerScrollTop(event.currentTarget.scrollTop)
+                  }
+                >
+                  <table
+                    className="dn-table"
+                    aria-label="Detalle de envíos y rendiciones"
+                    aria-rowcount={ledger.length + 1}
+                  >
+                    <thead>
+                      <tr>
+                        <th>Elegir</th>
+                        <SortHeader sort={ledgerSort} column="number">Pedido</SortHeader>
+                        <SortHeader sort={ledgerSort} column="driver">Repartidor</SortHeader>
+                        <SortHeader sort={ledgerSort} column="delivery">Entrega</SortHeader>
+                        <SortHeader sort={ledgerSort} column="earnings" className="text-right">Ganancia</SortHeader>
+                        <SortHeader sort={ledgerSort} column="movement">Movimiento de caja</SortHeader>
+                        <SortHeader sort={ledgerSort} column="status">Estado</SortHeader>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ledgerRange.top > 0 ? (
+                        <tr aria-hidden="true">
+                          <td
+                            colSpan={7}
+                            style={{
+                              height: ledgerRange.top,
+                              padding: 0,
+                              border: 0,
+                            }}
+                          />
+                        </tr>
+                      ) : null}
+                      {visibleLedger.map((row, visibleIndex) => (
+                        <tr
+                          key={row.id}
+                          data-ledger-id={row.id}
+                          data-pending={row.status === "PENDING"}
+                          data-selected={selectedIdSet.has(row.id)}
+                          style={{ height: 56 }}
+                          aria-rowindex={ledgerRange.start + visibleIndex + 2}
+                          tabIndex={0}
+                          onClick={(event) => {
+                            if (row.status !== "PENDING" || (event.target as Element).closest("input, label, button")) return;
+                            toggleMovement(row.id);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === " " && event.target === event.currentTarget && row.status === "PENDING") {
+                              event.preventDefault();
+                              if (!event.repeat) toggleMovement(row.id);
+                              return;
+                            }
+                            if (
+                              event.key !== "ArrowDown" &&
+                              event.key !== "ArrowUp"
+                            )
+                              return;
+                            event.preventDefault();
+                            const index =
+                              ledgerRange.start +
+                              visibleIndex +
+                              (event.key === "ArrowDown" ? 1 : -1);
+                            if (index < 0 || index >= ledger.length) return;
+                            const target = sortedLedger[index];
+                            if (!target) return;
+                            if (ledgerScroll.current)
+                              ledgerScroll.current.scrollTop = Math.max(
+                                0,
+                                index * 56 - 140,
+                              );
+                            requestAnimationFrame(() =>
+                              ledgerScroll.current
+                                ?.querySelector<HTMLElement>(
+                                  `[data-ledger-id="${CSS.escape(target.id)}"]`,
+                                )
+                                ?.focus(),
+                            );
+                          }}
+                        >
+                          <td>
+                            {row.status === "PENDING" ? (
+                              <label className="rep-check">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Seleccionar movimiento del pedido ${row.orderNumber}`}
+                                  checked={selectedIdSet.has(row.id)}
+                                  onChange={() => toggleMovement(row.id)}
+                                />
+                              </label>
+                            ) : null}
+                          </td>
+                          <td className="font-extrabold text-slate-900">
+                            #{row.orderNumber}
+                          </td>
+                          <td className="font-semibold">
+                            <span className="rep-driver-name" title={row.driverName}>{row.driverName}</span>
+                          </td>
+                          <td>
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Clock size={13} aria-hidden="true" /> {formatDateTime(row.createdAt)}
+                            </span>
+                          </td>
+                          <td className="text-right font-extrabold text-brand-700">
+                            {formatMoney(earnings(row))}
+                          </td>
+                          <td
+                            className="rep-direction"
+                            data-direction={row.direction}
+                          >
+                            <span className="block">
+                              {row.direction === "DRIVER_OWES_BUSINESS"
+                                ? "Recibe el negocio"
+                                : "Paga el negocio"}
+                            </span>
+                            <strong className="text-xs">
+                              {formatMoney(row.amountDueMinor)}
+                            </strong>
+                          </td>
+                          <td className="rep-ledger-status">
+                            <Badge
+                              tone={row.status === "SETTLED" ? "green" : "amber"}
+                            >
+                              {row.status === "SETTLED"
+                                ? "Liquidado"
+                                : "Pendiente"}
+                            </Badge>
+                            {row.status === "SETTLED" ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                className="rep-reverse"
+                                title="Revertir liquidación"
+                                disabled={!data.cashSession}
+                                onClick={() => setReversingRow(row)}
+                                aria-label={`Revertir liquidación del pedido ${row.orderNumber}`}
+                              >
+                                <ArrowCounterClockwise
+                                  size={14}
+                                  aria-hidden="true"
+                                />
+                              </Button>
+                            ) : null}
+                            {row.settledAt && (
+                              <time dateTime={row.settledAt}>
+                                <span className="sr-only">Liquidado el </span>{formatDateTime(row.settledAt)}
+                              </time>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      {ledgerRange.bottom > 0 ? (
+                        <tr aria-hidden="true">
+                          <td
+                            colSpan={7}
+                            style={{
+                              height: ledgerRange.bottom,
+                              padding: 0,
+                              border: 0,
+                            }}
+                          />
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              ) : historyScope !== "CURRENT_SHIFT" &&
+                (historyQuery.isPending || historyQuery.isError) ? null : (
+                <div className="grid h-56 place-items-center text-center">
+                  <div>
+                    <CheckCircle className="mx-auto text-emerald-400" size={36} />
+                    <p className="mt-2 text-sm font-semibold text-slate-600">
+                      No hay envíos para esta selección
+                    </p>
+                  </div>
+                </div>
+              )}
+            </Card>
+
             <Card className="rep-card rep-drivers">
               <DriverSectionHead kicker="Equipo" title="Resumen por repartidor">
                 {driverFilter !== "ALL" ? (
                   <Button
                     variant="secondary"
-                    onClick={() => setDriverFilter("ALL")}
+                    onClick={() => showDriverMovements("ALL")}
                   >
                     Ver todos
                   </Button>
@@ -365,17 +645,17 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
                 <table className="dn-table min-w-[640px]">
                   <thead>
                     <tr>
-                      <th>Repartidor</th>
-                      <th className="text-right">Envíos</th>
-                      <th className="text-right">Ganancia</th>
-                      <th className="text-right">A recibir</th>
-                      <th className="text-right">A pagar</th>
-                      <th>Último envío</th>
-                      <th>Última rendición</th>
+                      <SortHeader sort={driverSort} column="driver">Repartidor</SortHeader>
+                      <SortHeader sort={driverSort} column="deliveries" className="text-right">Envíos</SortHeader>
+                      <SortHeader sort={driverSort} column="earnings" className="text-right">Ganancia</SortHeader>
+                      <SortHeader sort={driverSort} column="receive" className="text-right">A recibir</SortHeader>
+                      <SortHeader sort={driverSort} column="pay" className="text-right">A pagar</SortHeader>
+                      <SortHeader sort={driverSort} column="delivery">Último envío</SortHeader>
+                      <SortHeader sort={driverSort} column="settlement">Última rendición</SortHeader>
                     </tr>
                   </thead>
                   <tbody>
-                    {driverRows
+                    {sortedDrivers
                       .filter(
                         (row) =>
                           driverFilter === "ALL" ||
@@ -386,7 +666,7 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
                           key={row.driver.id}
                           className="rep-driver-row"
                           data-current={driverFilter === row.driver.id}
-                          onClick={() => setDriverFilter(row.driver.id)}
+                          onClick={() => showDriverMovements(row.driver.id)}
                         >
                           <td>
                             <button
@@ -395,7 +675,7 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
                               aria-label={`Ver movimientos de ${row.driver.fullName}`}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                setDriverFilter(row.driver.id);
+                                showDriverMovements(row.driver.id);
                               }}
                             >
                               <Motorcycle size={17} aria-hidden="true" />
@@ -441,212 +721,6 @@ export function DeliveriesPage({ data }: { data: BootstrapDto }) {
                   </div>
                 ) : null}
               </div>
-            </Card>
-
-            <Card className="rep-card rep-movements">
-              <DriverSectionHead
-                kicker="Movimientos de caja"
-                title="Detalle de envíos y rendiciones"
-              >
-                <div className="rep-selection">
-                  {pending.length ? (
-                    <Button variant="secondary" onClick={toggleAllVisible}>
-                      {allVisibleSelected
-                        ? "Quitar selección"
-                        : `Seleccionar ${pending.length} pendiente${pending.length === 1 ? "" : "s"}`}
-                    </Button>
-                  ) : null}
-                  <Button
-                    className="rep-settle"
-                    onClick={() => setSettleOpen(true)}
-                    disabled={!data.cashSession || selectedRows.length === 0}
-                    title={
-                      !data.cashSession
-                        ? "Abrí caja para registrar la liquidación"
-                        : selectedRows.length === 0
-                          ? "Seleccioná movimientos para liquidar"
-                          : undefined
-                    }
-                  >
-                    <Wallet size={17} /> {settlementActionLabel} (
-                    {selectedRows.length})
-                  </Button>
-                </div>
-              </DriverSectionHead>
-              {ledger.length ? (
-                <div
-                  ref={ledgerScroll}
-                  className="max-h-[460px] overflow-auto"
-                  onScroll={(event) =>
-                    setLedgerScrollTop(event.currentTarget.scrollTop)
-                  }
-                >
-                  <table
-                    className="dn-table min-w-[760px]"
-                    aria-rowcount={ledger.length + 1}
-                  >
-                    <thead>
-                      <tr>
-                        <th>Elegir</th>
-                        <th>Pedido</th>
-                        <th>Repartidor</th>
-                        <th>Entrega registrada</th>
-                        <th className="text-right">Ganancia</th>
-                        <th>Movimiento de caja</th>
-                        <th>Rendido</th>
-                        <th>Estado</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledgerRange.top > 0 ? (
-                        <tr aria-hidden="true">
-                          <td
-                            colSpan={8}
-                            style={{
-                              height: ledgerRange.top,
-                              padding: 0,
-                              border: 0,
-                            }}
-                          />
-                        </tr>
-                      ) : null}
-                      {visibleLedger.map((row, visibleIndex) => (
-                        <tr
-                          key={row.id}
-                          data-ledger-id={row.id}
-                          style={{ height: 56 }}
-                          aria-rowindex={ledgerRange.start + visibleIndex + 2}
-                          tabIndex={0}
-                          onKeyDown={(event) => {
-                            if (
-                              event.key !== "ArrowDown" &&
-                              event.key !== "ArrowUp"
-                            )
-                              return;
-                            event.preventDefault();
-                            const index =
-                              ledgerRange.start +
-                              visibleIndex +
-                              (event.key === "ArrowDown" ? 1 : -1);
-                            if (index < 0 || index >= ledger.length) return;
-                            const target = ledger[index];
-                            if (!target) return;
-                            if (ledgerScroll.current)
-                              ledgerScroll.current.scrollTop = Math.max(
-                                0,
-                                index * 56 - 140,
-                              );
-                            requestAnimationFrame(() =>
-                              ledgerScroll.current
-                                ?.querySelector<HTMLElement>(
-                                  `[data-ledger-id="${CSS.escape(target.id)}"]`,
-                                )
-                                ?.focus(),
-                            );
-                          }}
-                        >
-                          <td>
-                            {row.status === "PENDING" ? (
-                              <input
-                                type="checkbox"
-                                className="h-4 w-4 accent-brand-600"
-                                aria-label={`Seleccionar movimiento del pedido ${row.orderNumber}`}
-                                checked={selectedIdSet.has(row.id)}
-                                onChange={() =>
-                                  setSelectedIds((current) =>
-                                    current.includes(row.id)
-                                      ? current.filter((id) => id !== row.id)
-                                      : [...current, row.id],
-                                  )
-                                }
-                              />
-                            ) : null}
-                          </td>
-                          <td className="font-extrabold text-slate-900">
-                            #{row.orderNumber}
-                          </td>
-                          <td className="font-semibold">{row.driverName}</td>
-                          <td>
-                            <span className="inline-flex items-center gap-1">
-                              <Clock size={13} /> {formatDateTime(row.createdAt)}
-                            </span>
-                          </td>
-                          <td className="text-right font-extrabold text-brand-700">
-                            {formatMoney(
-                              (row.deliveryFeeBelongsToDriver ??
-                                orderById.get(row.orderId)
-                                  ?.deliveryFeeBelongsToDriver) === false
-                                ? 0
-                                : row.deliveryFeeMinor,
-                            )}
-                          </td>
-                          <td
-                            className="rep-direction"
-                            data-direction={row.direction}
-                          >
-                            <span className="block">
-                              {row.direction === "DRIVER_OWES_BUSINESS"
-                                ? "Repartidor rinde al negocio"
-                                : "Negocio paga al repartidor"}
-                            </span>
-                            <strong className="text-xs">
-                              {formatMoney(row.amountDueMinor)}
-                            </strong>
-                          </td>
-                          <td>{formatDateTime(row.settledAt)}</td>
-                          <td>
-                            <Badge
-                              tone={row.status === "SETTLED" ? "green" : "amber"}
-                            >
-                              {row.status === "SETTLED"
-                                ? "Liquidado"
-                                : "Pendiente"}
-                            </Badge>
-                            {row.status === "SETTLED" ? (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                className="rep-reverse"
-                                title="Revertir liquidación"
-                                disabled={!data.cashSession}
-                                onClick={() => setReversingRow(row)}
-                                aria-label={`Revertir liquidación del pedido ${row.orderNumber}`}
-                              >
-                                <ArrowCounterClockwise
-                                  size={14}
-                                  aria-hidden="true"
-                                />
-                              </Button>
-                            ) : null}
-                          </td>
-                        </tr>
-                      ))}
-                      {ledgerRange.bottom > 0 ? (
-                        <tr aria-hidden="true">
-                          <td
-                            colSpan={8}
-                            style={{
-                              height: ledgerRange.bottom,
-                              padding: 0,
-                              border: 0,
-                            }}
-                          />
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : historyScope !== "CURRENT_SHIFT" &&
-                (historyQuery.isPending || historyQuery.isError) ? null : (
-                <div className="grid h-56 place-items-center text-center">
-                  <div>
-                    <CheckCircle className="mx-auto text-emerald-400" size={36} />
-                    <p className="mt-2 text-sm font-semibold text-slate-600">
-                      No hay envíos para esta selección
-                    </p>
-                  </div>
-                </div>
-              )}
             </Card>
           </>
         ) : null}
@@ -900,12 +974,7 @@ function SettlementModal({
   const [paymentMethodCode, setPaymentMethodCode] = useState(defaultMethodCode);
   const [error, setError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
-  const driverOwes = rows
-    .filter((row) => row.direction === "DRIVER_OWES_BUSINESS")
-    .reduce((sum, row) => sum + row.amountDueMinor, 0);
-  const businessOwes = rows
-    .filter((row) => row.direction === "BUSINESS_OWES_DRIVER")
-    .reduce((sum, row) => sum + row.amountDueMinor, 0);
+  const { driverOwes, businessOwes, driverDescription } = describeSettlement(rows);
   const net = driverOwes - businessOwes;
   const mutation = useApiMutation(
     (input: Parameters<typeof window.gastronomy.settleDelivery>[0]) =>
@@ -923,6 +992,13 @@ function SettlementModal({
     },
   );
 
+  const detailSort = useTableSort();
+  const sortedRows = detailSort.rows(rows, {
+    number: (row) => row.orderNumber,
+    driver: (row) => row.driverName,
+    direction: (row) => row.direction === "DRIVER_OWES_BUSINESS" ? "Recibe el negocio" : "Paga el negocio",
+    amount: (row) => row.amountDueMinor,
+  });
   const rowKey = rows.map((row) => row.id).sort().join("|");
   // Reset authorization before the new selection's form can accept input.
   useLayoutEffect(() => {
@@ -949,26 +1025,18 @@ function SettlementModal({
       paymentMethodCode,
     });
 
-  const distinctDrivers = Array.from(
-    new Set(rows.map((r) => r.driverName || "Repartidor")),
-  );
-  const driverDescription =
-    distinctDrivers.length === 1
-      ? distinctDrivers[0]
-      : `${distinctDrivers.length} repartidores`;
-
   return (
     <OperationDialog
       open={open}
       onClose={close}
       title={reviewing ? "Confirmar movimiento de caja" : "Revisar pago o rendición"}
-      description={`${rows.length} movimiento(s) de ${driverDescription}; diferenciá los pagos al repartidor de las rendiciones que recibe el negocio.`}
+      description={`${driverDescription} · ${rows.length} ${rows.length === 1 ? "movimiento" : "movimientos"}`}
       area="Repartidores"
       crumb={reviewing ? "Liquidaciones · Paso 2 de 2" : "Liquidaciones · Paso 1 de 2"}
       width={800}
     >
       {reviewing ? (
-        <div className="grid gap-4">
+        <div className="rep-review">
           <OperationNote tone="warning">
             <p className="text-xs leading-5">
               Se registrarán los movimientos seleccionados con el medio indicado y
@@ -1017,7 +1085,7 @@ function SettlementModal({
         </div>
       ) : (
         <form
-          className="grid gap-4"
+          className="rep-review"
           onSubmit={(event) => {
             event.preventDefault();
             if (rows.length && selectedPaymentMethod && reason.trim() && pin.length >= 4)
@@ -1033,19 +1101,71 @@ function SettlementModal({
               affectsCash={selectedPaymentMethod?.affectsCash ?? false}
             />
           </OperationSection>
+          <div className="rep-review-fields">
+            <OperationSection title="Datos de liquidación">
+              <OperationGrid>
+                <Field
+                  label="Medio de pago de la liquidación"
+                  hint="Se aplicará a todos los movimientos seleccionados."
+                >
+                  <Select
+                    value={paymentMethodCode}
+                    onChange={(event) => setPaymentMethodCode(event.target.value)}
+                    disabled={!allowedMethods.length || mutation.isPending}
+                  >
+                    {!allowedMethods.length ? (
+                      <option value="">Sin medios permitidos</option>
+                    ) : null}
+                    {allowedMethods.map((method) => (
+                      <option key={method.code} value={method.code}>
+                        {method.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {!allowedMethods.length ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900"
+                  >
+                    No hay medios de pago activos permitidos para registrar la liquidación.
+                    Activá un medio distinto de cuenta corriente.
+                  </p>
+                ) : null}
+                <Field label="Motivo">
+                  <Input
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                  />
+                </Field>
+              </OperationGrid>
+            </OperationSection>
+            <OperationSection title="Autorización">
+              <Field label="PIN de autorización">
+                <Input
+                  autoFocus
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
+                />
+              </Field>
+            </OperationSection>
+          </div>
           <OperationSection title="Detalle seleccionado">
-            <div className="max-h-52 overflow-auto rounded-xl border border-slate-200">
+            <div className="rep-review-items overflow-auto rounded-xl border border-slate-200">
               <table className="dn-table min-w-[640px]">
                 <thead>
                   <tr>
-                    <th>Pedido</th>
-                    <th>Repartidor</th>
-                    <th>Movimiento</th>
-                    <th className="text-right">Importe</th>
+                    <SortHeader sort={detailSort} column="number">Pedido</SortHeader>
+                    <SortHeader sort={detailSort} column="driver">Repartidor</SortHeader>
+                    <SortHeader sort={detailSort} column="direction">Movimiento</SortHeader>
+                    <SortHeader sort={detailSort} column="amount" className="text-right">Importe</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => (
+                  {sortedRows.map((row) => (
                     <tr key={row.id}>
                       <td className="font-bold">#{row.orderNumber}</td>
                       <td className="font-semibold">{row.driverName || "Repartidor"}</td>
@@ -1062,57 +1182,6 @@ function SettlementModal({
                 </tbody>
               </table>
             </div>
-          </OperationSection>
-          <OperationSection title="Datos de liquidación">
-            <OperationGrid>
-              <Field
-                label="Medio de pago de la liquidación"
-                hint="Se aplicará a todos los movimientos seleccionados."
-                hintMode="inline"
-              >
-                <Select
-                  value={paymentMethodCode}
-                  onChange={(event) => setPaymentMethodCode(event.target.value)}
-                  disabled={!allowedMethods.length || mutation.isPending}
-                >
-                  {!allowedMethods.length ? (
-                    <option value="">Sin medios permitidos</option>
-                  ) : null}
-                  {allowedMethods.map((method) => (
-                    <option key={method.code} value={method.code}>
-                      {method.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {!allowedMethods.length ? (
-                <p
-                  role="alert"
-                  className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900"
-                >
-                  No hay medios de pago activos permitidos para registrar la liquidación.
-                  Activá un medio distinto de cuenta corriente.
-                </p>
-              ) : null}
-              <Field label="Motivo">
-                <Input
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
-                />
-              </Field>
-            </OperationGrid>
-          </OperationSection>
-          <OperationSection title="Autorización">
-            <Field label="PIN de autorización">
-              <Input
-                autoFocus
-                type="password"
-                inputMode="numeric"
-                maxLength={8}
-                value={pin}
-                onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-              />
-            </Field>
           </OperationSection>
           {error ? (
             <p className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">{error}</p>
@@ -1154,11 +1223,11 @@ function SettlementSummary({
   affectsCash: boolean;
 }) {
   return (
-    <div className="grid gap-3">
+    <div className="rep-review-totals">
       <OperationGrid columns={3}>
-        <OperationMetric label="Repartidor rinde al negocio" value={formatMoney(driverOwes)} hint="Ingresa al negocio" tone="positive" />
-        <OperationMetric label="Negocio paga al repartidor" value={formatMoney(businessOwes)} hint="Egreso al repartidor" tone="warning" />
-        <OperationMetric label={net === 0 ? "Saldo neto equilibrado" : net > 0 ? "Saldo neto a favor del negocio" : "Saldo neto a favor del repartidor"} value={`${net >= 0 ? "+" : "−"}${formatMoney(Math.abs(net))}`} hint="Neto de esta selección" />
+        <OperationMetric label="Repartidor rinde al negocio" value={formatMoney(driverOwes)} tone="positive" />
+        <OperationMetric label="Negocio paga al repartidor" value={formatMoney(businessOwes)} tone="warning" />
+        <OperationMetric label={net === 0 ? "Saldo neto equilibrado" : net > 0 ? "Saldo neto a favor del negocio" : "Saldo neto a favor del repartidor"} value={`${net >= 0 ? "+" : "−"}${formatMoney(Math.abs(net))}`} />
       </OperationGrid>
       <OperationNote>
         {paymentMethodName

@@ -29,7 +29,7 @@ describe("descripciones de permisos sin cambiar privilegios", () => {
   });
   it("describe caja e informes sin atribuir descuentos ni exportación", () => {
     expect(describeUserPermissions(DEFAULT_ROLE_PERMISSIONS.CASHIER!)).toBe(
-      "Crear pedidos · Editar pedidos · Reimprimir comandas · Abrir caja · Cerrar caja · Registrar gastos · Registrar retiros · Ver informes",
+      "Crear pedidos · Editar pedidos · Reimprimir comandas · Cobrar pedidos · Abrir caja · Cerrar caja · Registrar gastos · Registrar retiros · Ver informes",
     );
   });
   it("no confunde ausencia de permisos con imposibilidad de iniciar sesión", () => {

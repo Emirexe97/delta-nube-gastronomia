@@ -295,6 +295,177 @@ test("Resumen del turno separa prioridades, saldo de mesa y caja sin mutar datos
   });
 });
 
+test("Resumen usa pestañas horizontales con teclado y sin recortes en ventanas angostas", async () => {
+  const bar = page.getByRole("tablist", { name: "Secciones de Resumen" });
+  const tabs = bar.getByRole("tab");
+  await page.setViewportSize({ width: 1350, height: 760 });
+  await expect(bar).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(tabs).toHaveCount(7);
+  const rows = () =>
+    tabs.evaluateAll(
+      (items) =>
+        new Set(items.map((item) => item.getBoundingClientRect().top)).size,
+    );
+  expect(await rows()).toBe(1);
+  const barBox = await bar.boundingBox();
+  const panelBox = await page.getByRole("tabpanel").boundingBox();
+  expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(panelBox!.y);
+  expect(barBox!.width).toBeCloseTo(panelBox!.width, 0);
+
+  await tabs.first().focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(tabs.last()).toBeFocused();
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(tabs.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(tabs.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(tabs.first()).toBeFocused();
+
+  await page.setViewportSize({ width: 500, height: 850 });
+  expect(await rows()).toBeGreaterThan(1);
+  expect(
+    await bar.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth &&
+        el.getBoundingClientRect().right <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await tabs.last().click();
+  await expect(page.getByRole("tabpanel", { name: "Control" })).toBeVisible();
+});
+
+test("el dueño recorre Resumen, fija una consulta y conserva objetivos sin modificar ventas", async ({}, testInfo) => {
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  const panel = page.getByRole("tabpanel");
+  await expect(tab("Turno")).toHaveAttribute("aria-selected", "true");
+  await tab("Turno").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Vista general")).toBeFocused();
+  await expect(tab("Vista general")).toHaveAttribute("aria-selected", "true");
+  await expect(panel).toContainText("No hubo ventas de productos");
+  const fixture = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const session = await api.openCashSession({ openingAmountMinor: 100_000 });
+    const products = (await api.bootstrap()).products;
+    const product = products.find((p) => p.code === "MUZG")!;
+    const order = await api.createOrder({
+      type: "TAKEAWAY",
+      customerName: "Prueba resumen",
+      customerPhone: "1155550188",
+    });
+    await api.addOrderItem({
+      orderId: order.id,
+      productId: product.id,
+      quantity: 3,
+    });
+    const confirmed = await api.confirmOrder({ orderId: order.id });
+    await api.completeOrder({
+      orderId: order.id,
+      finalStatus: "DELIVERED",
+      payments: [{ methodCode: "CASH", amountMinor: confirmed.totalMinor }],
+      idempotencyKey: crypto.randomUUID(),
+    });
+    return {
+      name: product.name,
+      amount: confirmed.totalMinor,
+      date: session.businessDate,
+    };
+  });
+  await page.reload();
+  await expect(
+    panel.getByRole("region", { name: "Productos más vendidos" }),
+  ).toContainText(fixture.name);
+  await expect(panel).toContainText(formatMoney(fixture.amount));
+  await page
+    .getByRole("button", { name: "Preguntale al POS", exact: true })
+    .click();
+  const assistant = page.getByRole("dialog", { name: "Asistente del POS" });
+  await assistant
+    .getByRole("searchbox")
+    .fill("¿Cuál es el producto más vendido?");
+  await assistant
+    .getByRole("button", { name: /Cuáles fueron los productos más vendidos/ })
+    .click();
+  await expect(assistant).toContainText(fixture.name);
+  await assistant.getByRole("button", { name: "Fijar en Resumen" }).click();
+  await page.keyboard.press("Escape");
+  await expect(
+    panel.getByRole("region", { name: "Mis consultas" }),
+  ).toContainText(fixture.name);
+  await page.screenshot({ path: testInfo.outputPath("vista-general.png") });
+  await tab("Ventas").click();
+  await panel.getByLabel("Objetivo de venta en pesos").fill("50.000,25");
+  await panel.getByLabel("Objetivo de pedidos").fill("10");
+  await panel.getByLabel("Objetivo de ticket promedio").fill("15.000");
+  await panel.getByRole("button", { name: "Guardar objetivos" }).click();
+  await expect(
+    panel.getByRole("progressbar", { name: /de Pedidos/ }),
+  ).toHaveAttribute("value", "10");
+  await panel.getByRole("button", { name: "Estimar demanda" }).click();
+  await expect(panel).toContainText("menos de 3 días");
+  await page.reload();
+  await expect(panel.getByLabel("Objetivo de venta en pesos")).toHaveValue(
+    "50000,25",
+  );
+  await expect(panel.getByLabel("Objetivo de ticket promedio")).toHaveValue(
+    "15000",
+  );
+  await panel.getByRole("button", { name: "Mes a la fecha" }).click();
+  await expect(panel.getByLabel("Objetivo de pedidos")).toHaveValue("");
+  await tab("Productos").click();
+  await expect(
+    panel.getByRole("button", { name: "Últimos 7 días" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    panel.getByRole("region", { name: "Productos más vendidos" }),
+  ).toContainText("3 u.");
+  await panel.getByRole("button", { name: "Por facturación" }).click();
+  await expect(
+    panel.getByRole("region", { name: "Productos más vendidos" }),
+  ).toContainText(formatMoney(fixture.amount));
+  await expect(panel).toContainText("Margen y popularidad");
+  await panel.getByRole("button", { name: "Comparar costos" }).click();
+  await expect(
+    panel.getByRole("button", { name: "Actualizar comparación" }),
+  ).toBeVisible();
+  await panel
+    .getByRole("heading", { name: "Productos", exact: true })
+    .scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("productos.png") });
+  for (const [name, content] of [
+    ["Clientes", "Saldo por cobrar"],
+    ["Dinero", "Vencimientos"],
+    ["Control", "Actividad reciente"],
+    ["Vista general", "Mis consultas"],
+  ] as const) {
+    await tab(name).click();
+    await expect(panel).toContainText(content);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    if (name === "Dinero") {
+      await panel.getByText("Objetivo de margen mensual").click();
+      await panel.getByLabel("Margen bruto deseado (%)").fill("35");
+      await panel.getByRole("button", { name: "Guardar margen" }).click();
+      await expect(panel).toContainText("Meta: 35%");
+    }
+  }
+  await expect(
+    panel.getByRole("region", { name: "Mis consultas" }),
+  ).toContainText(fixture.name);
+  await panel.getByRole("button", { name: /Quitar de Resumen/ }).click();
+  await expect(
+    panel.getByRole("region", { name: "Mis consultas" }),
+  ).not.toContainText(fixture.name);
+  const after = await page.evaluate(
+    (date) =>
+      window.gastronomy.getDetailedReport({ dateFrom: date, dateTo: date }),
+    fixture.date,
+  );
+  expect(after.salesTotalMinor).toBe(fixture.amount);
+  expect(after.orderCount).toBe(1);
+});
+
 test("el atraso aparece sin recargar y no oculta que un retiro está listo", async () => {
   const initial = Date.now();
   await page.evaluate(async (initial) => {

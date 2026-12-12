@@ -54,6 +54,15 @@ test("settings license panel shows the live development status without activatio
   await page.getByRole("tab", { name: "Licencia", exact: true }).click();
   const panel = page.locator("#settings-license");
   await expect(panel).toBeVisible();
+  const support = panel.getByText("Datos para soporte", { exact: true });
+  const installation = await page.evaluate(async () => (await window.gastronomy.getLicenseStatus()).installationId);
+  expect(installation).toBeTruthy();
+  const reference = panel.getByText(installation, { exact: true });
+  await expect(reference).toBeHidden();
+  await support.press("Enter");
+  await expect(reference).toBeVisible();
+  await support.press("Enter");
+  await expect(reference).toBeHidden();
   await expect(
     panel.getByText("Modo de desarrollo", { exact: true }),
   ).toBeVisible();

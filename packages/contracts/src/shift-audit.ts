@@ -1,7 +1,8 @@
-import type { CashSessionDto, OrderDto, OrderType } from "./index";
+import type { TableSortRequest, CashSessionDto, OrderDto, OrderType } from "./index";
 
 export type ShiftAuditSection = "orders" | "movements" | "deliveries";
 export interface ShiftAuditInput {
+  sort?: TableSortRequest;
   cashSessionId: string;
   section: ShiftAuditSection;
   search?: string;

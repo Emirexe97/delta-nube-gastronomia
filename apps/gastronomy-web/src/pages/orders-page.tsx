@@ -1,3 +1,4 @@
+import { SortHeader, useTableSort } from "../components/table-sort";
 import {
   Fragment,
   useCallback,
@@ -28,21 +29,23 @@ import type {
 import {
   Clock,
   ClockCounterClockwise,
-  Info,
   SlidersHorizontal,
   MagnifyingGlass,
   Motorcycle,
   Plus,
   ShoppingBag,
 } from "@phosphor-icons/react";
-import { Button, useWorkspaceActive } from "@gastronomy/ui";
+import { Button, HelpTip, useWorkspaceActive } from "@gastronomy/ui";
 import { NewOrderModal } from "../components/order-details-form";
 export { NewOrderModal } from "../components/order-details-form";
 import { OrderEditor } from "../components/order-editor";
 import { WebOrdersInbox } from "./web-orders-inbox";
 import { formatMoney, formatTime, paymentStatusLabels, promisedTiming, typeLabels } from "../lib";
+import { useLicenseStatus } from "../hooks/use-license-status";
 
 export function OrdersPage({ data }: { data: BootstrapDto }) {
+  const license = useLicenseStatus();
+  const canStartSales = license.data?.canOperate === true;
   const active = useWorkspaceActive();
   const [params, setParams] = useSearchParams();
   const [filter, setFilter] = useState<DispatchFilter>("ALL");
@@ -99,7 +102,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
       newType || editingDraftOrderId || selectedOrder,
     );
     const orderType =
-      value === "TAKEAWAY" || value === "DELIVERY" ? value : null;
+      canStartSales && (value === "TAKEAWAY" || value === "DELIVERY") ? value : null;
     if (viewId && !hasPendingEntry) setSelectedOrder(viewId);
     else if (customerId && orderType && !hasPendingEntry)
       void window.gastronomy
@@ -120,7 +123,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     next.delete("cliente");
     next.delete("ver");
     setParams(next, { replace: true });
-  }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder]);
+  }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder, canStartSales]);
   const index = useMemo(() => dispatchIndex(data.orders), [data.orders]);
   const posBoardVisible = active && ordersTab === "POS";
   const shouldUpdateBoardClock =
@@ -169,9 +172,6 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
       >
         <header className="dispatch-heading">
           <div>
-            <span className="dispatch-kicker">
-              Operación &nbsp;/&nbsp; Despacho
-            </span>
             <h2>Retiros y envíos</h2>
             <p>
               {counts.open} {counts.open === 1 ? "pedido" : "pedidos"} en curso
@@ -185,7 +185,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               aria-label="F3 Para retirar"
               aria-keyshortcuts="F3"
               onClick={() => setNewType("TAKEAWAY")}
-              disabled={!data.cashSession}
+              disabled={!data.cashSession || !canStartSales}
             >
               <ShoppingBag size={17} /> Para retirar <kbd>F3</kbd>
             </button>
@@ -195,7 +195,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               aria-keyshortcuts="F4"
               className="primary"
               onClick={() => setNewType("DELIVERY")}
-              disabled={!data.cashSession}
+              disabled={!data.cashSession || !canStartSales}
             >
               <Motorcycle size={17} /> Nuevo envío <kbd>F4</kbd>
             </button>
@@ -263,12 +263,14 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               <section className="dispatch-board" aria-label="Cola de despacho">
                 <header className="dispatch-board-head">
                   <div className="dispatch-headline">
-                    <div>
-                      <span className="dispatch-kicker">Pedidos del local</span>
-                      <h3>Cola de despacho</h3>
-                    </div>
+                    <h3>Cola de despacho</h3>
                     <span className="dispatch-sort">
                       <Clock size={16} /> Por prioridad y horario
+                      <HelpTip label="Cómo se ordena la cola">
+                        Primero los listos, luego los que están en reparto, en preparación y pendientes.
+                        Dentro de cada grupo se ordenan por hora prometida.
+                        Los que no tienen horario van al final y no se marcan como atrasados.
+                      </HelpTip>
                     </span>
                   </div>
                   <div className="dispatch-filters-row">
@@ -355,7 +357,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
                       <Button
                         variant="secondary"
                         onClick={() => setNewType("TAKEAWAY")}
-                        disabled={!data.cashSession}
+                        disabled={!data.cashSession || !canStartSales}
                       >
                         <Plus size={15} />
                         Nuevo pedido
@@ -363,10 +365,6 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
                     )}
                   </div>
                 )}
-                <p className="dispatch-hint">
-                  <Info size={15} /> Los pedidos sin hora prometida no se marcan
-                  como atrasados.
-                </p>
               </section>
               <DispatchOrderPreview order={preview} onOpen={setSelectedOrder} />
             </div>
@@ -460,7 +458,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
 }
 
 function VirtualizedOrdersTable({
-  orders,
+  orders: sourceOrders,
   label = "Lista de pedidos",
   previewId,
   onPreview,
@@ -480,6 +478,17 @@ function VirtualizedOrdersTable({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const sort = useTableSort(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setScrollTop(0);
+  });
+  const orders = useMemo(() => sort.rows(sourceOrders, {
+    number: (order) => order.number,
+    type: (order) => typeLabels[order.type],
+    status: (order) => dispatchOrderStatus(order).label,
+    promised: (order) => order.promisedAt ? Date.parse(order.promisedAt) : null,
+    total: (order) => order.totalMinor,
+  }), [sourceOrders, sort.rows]);
   const [height, setHeight] = useState(560);
   const heights = useRef(new Map<string, number>());
   const [revision, setRevision] = useState(0);
@@ -618,11 +627,11 @@ function VirtualizedOrdersTable({
       <table className="dispatch-table" aria-rowcount={orders.length + 1}>
         <thead>
           <tr>
-            <th>Pedido / cliente</th>
-            <th>Modalidad</th>
-            <th>Estado</th>
-            <th>Hora prometida</th>
-            <th className="text-right">Total</th>
+            <SortHeader sort={sort} column="number">Pedido / cliente</SortHeader>
+            <SortHeader sort={sort} column="type">Modalidad</SortHeader>
+            <SortHeader sort={sort} column="status">Estado</SortHeader>
+            <SortHeader sort={sort} column="promised">Hora prometida</SortHeader>
+            <SortHeader sort={sort} column="total" className="text-right">Total</SortHeader>
           </tr>
         </thead>
         <tbody>

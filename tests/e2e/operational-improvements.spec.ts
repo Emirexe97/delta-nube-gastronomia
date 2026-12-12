@@ -360,7 +360,7 @@ test("repeat from customer history opens a current-price unpaid draft that can e
   ).toEqual(seeded.source);
   await editor
     .getByRole("button", {
-      name: "Volver a datos del cliente y envío",
+      name: "Cliente y envío",
       exact: true,
     })
     .click();

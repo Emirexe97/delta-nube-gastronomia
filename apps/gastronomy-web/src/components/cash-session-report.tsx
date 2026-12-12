@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   cashClosingTotals,
-  cashOutflowGroups,
   cashReportBreakdown,
 } from "@gastronomy/domain";
 import type {
@@ -11,12 +10,15 @@ import type {
   CashSessionReportDto,
   CashSessionReportPrintSections,
 } from "@gastronomy/contracts";
+import { getPrinterPaperPreset, type PrinterPaperPreset } from "@gastronomy/contracts";
+import { cashSessionReportHtml } from "@gastronomy/domain/cash-session-ticket";
 import { Printer, Eye, Funnel, X, Check, Receipt } from "@phosphor-icons/react";
 import { Badge, Button, Card, Field, Input, Select } from "@gastronomy/ui";
-import { formatMoney, statusLabels, typeLabels } from "../lib";
+import { formatMoney, humanError, statusLabels, typeLabels } from "../lib";
 import { useApiMutation, useBootstrap } from "../api";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import { OperationReview } from "./operation-review";
+import { SortHeader, useTableSort } from "./table-sort";
 
 export function CashSessionHistory({
   onReport,
@@ -27,10 +29,11 @@ export function CashSessionHistory({
 }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const sort = useTableSort(() => setPage(1));
   const pageSize = 20;
   const history = useQuery({
-    queryKey: ["cash-session-history", page, pageSize, search],
-    queryFn: () => window.gastronomy.listCashSessionHistoryPage({ page, pageSize, search: search.trim() || undefined }),
+    queryKey: ["cash-session-history", page, pageSize, search, sort.request],
+    queryFn: () => window.gastronomy.listCashSessionHistoryPage({ page, pageSize, search: search.trim() || undefined, sort: sort.request }),
   });
   useEffect(() => {
     if (history.data && history.data.page !== page) setPage(history.data.page);
@@ -70,11 +73,11 @@ export function CashSessionHistory({
           <table className="dn-table min-w-[720px]">
             <thead>
               <tr>
-                <th>Caja</th>
-                <th>Día comercial</th>
-                <th>Apertura</th>
-                <th>Cierre</th>
-                <th>Total ventas</th>
+                <SortHeader sort={sort} column="number">Caja</SortHeader>
+                <SortHeader sort={sort} column="businessDate">Día comercial</SortHeader>
+                <SortHeader sort={sort} column="openedAt">Apertura</SortHeader>
+                <SortHeader sort={sort} column="closedAt">Cierre</SortHeader>
+                <SortHeader sort={sort} column="salesTotalMinor">Total ventas</SortHeader>
                 <th />
               </tr>
             </thead>
@@ -157,6 +160,8 @@ export function CashSessionReportModal({
   const [applied, setApplied] = useState<FilterState>(empty);
   const [ordersLimit, setOrdersLimit] = useState(100);
   const [movementsLimit, setMovementsLimit] = useState(100);
+  const ordersSort = useTableSort(() => setOrdersLimit(100));
+  const movementsSort = useTableSort(() => setMovementsLimit(100));
   const [printMessage, setPrintMessage] = useState<string | null>(null);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   useEffect(() => {
@@ -199,7 +204,7 @@ export function CashSessionReportModal({
         );
         setPrintModalOpen(false);
       },
-      onError: (error) => setPrintMessage(error.message),
+      onError: (error) => setPrintMessage(humanError(error).replace(/^Error:\s*/, "")),
     },
   );
   const data = report.data as CashSessionReportDto | undefined;
@@ -369,9 +374,7 @@ export function CashSessionReportModal({
             </p>
           ) : report.isError ? (
             <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
-              {report.error instanceof Error
-                ? report.error.message
-                : "No se pudo cargar el informe."}
+              {humanError(report.error, "No se pudo cargar el informe.")}
             </p>
           ) : data ? (
             <>
@@ -514,18 +517,25 @@ export function CashSessionReportModal({
                     <table className="dn-table min-w-[640px]">
                       <thead>
                         <tr>
-                          <th>Pedido</th>
-                          <th>Mesa</th>
-                          <th>Mozo</th>
-                          <th>Tipo</th>
-                          <th>Estado</th>
-                          <th className="text-right whitespace-nowrap">
+                          <SortHeader sort={ordersSort} column="number">Pedido</SortHeader>
+                          <SortHeader sort={ordersSort} column="tableNumber">Mesa</SortHeader>
+                          <SortHeader sort={ordersSort} column="waiterName">Mozo</SortHeader>
+                          <SortHeader sort={ordersSort} column="type">Tipo</SortHeader>
+                          <SortHeader sort={ordersSort} column="operationalStatus">Estado</SortHeader>
+                          <SortHeader sort={ordersSort} column="paidMinor" className="text-right whitespace-nowrap">
                             Importe
-                          </th>
+                          </SortHeader>
                         </tr>
                       </thead>
                       <tbody>
-                        {data.orders.slice(0, ordersLimit).map((o) => (
+                        {ordersSort.rows(data.orders, {
+                          number: (row) => row.number,
+                          tableNumber: (row) => row.tableNumber,
+                          waiterName: (row) => row.waiterName,
+                          type: (row) => typeLabels[row.type],
+                          operationalStatus: (row) => statusLabels[row.operationalStatus],
+                          paidMinor: (row) => row.paidMinor,
+                        }).slice(0, ordersLimit).map((o) => (
                           <tr key={o.id}>
                             <td>#{o.number}</td>
                             <td>{o.tableNumber ?? "—"}</td>
@@ -567,15 +577,22 @@ export function CashSessionReportModal({
                     <table className="dn-table min-w-[640px]">
                       <thead>
                         <tr>
-                          <th>Movimiento</th>
-                          <th>Motivo</th>
-                          <th>Medio</th>
-                          <th>Fecha</th>
-                          <th className="text-right">Importe</th>
+                          <SortHeader sort={movementsSort} column="type">Movimiento</SortHeader>
+                          <SortHeader sort={movementsSort} column="reason">Motivo</SortHeader>
+                          <SortHeader sort={movementsSort} column="paymentMethodName">Medio</SortHeader>
+                          <SortHeader sort={movementsSort} column="createdAt">Fecha</SortHeader>
+                          <SortHeader sort={movementsSort} column="amountMinor" className="text-right">Importe</SortHeader>
                         </tr>
                       </thead>
                       <tbody>
-                        {data.movements.slice(0, movementsLimit).map((m) => (
+                        {movementsSort.rows(data.movements, {
+                          type: (row) => row.type,
+                          reason: (row) => row.reason,
+                          paymentMethodName: (row) => row.paymentMethodName ??
+                            (row.paymentMethodCode === "CASH" ? "Efectivo" : row.paymentMethodCode),
+                          createdAt: (row) => row.createdAt,
+                          amountMinor: (row) => row.amountMinor,
+                        }).slice(0, movementsLimit).map((m) => (
                           <tr key={m.id}>
                             <td>{m.type}</td>
                             <td>{m.reason ?? "—"}</td>
@@ -625,6 +642,11 @@ export function CashSessionReportModal({
       </OperationReview>
       {data && !report.isLoading && !report.isError ? (
           <OperationFooter>
+            {printMessage && !printModalOpen && (
+              <p role={print.isError ? "alert" : "status"} className={`mr-auto max-w-full flex-1 basis-60 text-xs ${print.isError ? "text-rose-700" : "text-slate-600"}`}>
+                {printMessage}
+              </p>
+            )}
             <Button
               disabled={print.isPending}
               onClick={() => print.mutate({ ...mandatoryOnlyPrintSections })}
@@ -635,16 +657,11 @@ export function CashSessionReportModal({
             <Button
               variant="secondary"
               disabled={print.isPending}
-              onClick={() => setPrintModalOpen(true)}
+              onClick={() => { setPrintMessage(null); setPrintModalOpen(true); }}
             >
               <Receipt /> Personalizar ticket
             </Button>
           </OperationFooter>
-        ) : null}
-      {printMessage ? (
-          <p role="status" className="pt-2 text-right text-xs text-slate-600">
-            {printMessage}
-          </p>
         ) : null}
       {printModalOpen && data ? (
           <PrintCashSessionReportModal
@@ -655,6 +672,7 @@ export function CashSessionReportModal({
             data={data}
             appliedFilters={applied}
             isPrinting={print.isPending}
+            printError={print.isError ? printMessage : null}
             onPrint={(sections) => print.mutate(sections)}
           />
       ) : null}
@@ -795,6 +813,7 @@ export function PrintCashSessionReportModal({
   appliedFilters,
   onPrint,
   isPrinting,
+  printError,
 }: {
   open: boolean;
   onClose: () => void;
@@ -802,32 +821,32 @@ export function PrintCashSessionReportModal({
   appliedFilters: FilterState;
   onPrint: (sections: CashSessionReportPrintSections) => void;
   isPrinting: boolean;
+  printError?: string | null;
 }) {
   const bootstrap = useBootstrap();
-  const closingTotals = cashClosingTotals(data.session);
-  const cashMovements = data.session.movements ?? data.movements;
-  const outflowGroups = data.detailAvailable
-    ? cashOutflowGroups(cashMovements)
-    : [];
-  const hasSummarizedOutflows = Boolean(
-    (data.session.cashExpenseMinor ?? 0) > 0 ||
-    (data.session.cashWithdrawalMinor ?? 0) > 0 ||
-    (data.session.cashRefundMinor ?? 0) > 0,
-  );
-  const closingReason = data.detailAvailable
-    ? data.session.movements
-        ?.find((movement) => movement.type === "CLOSING")
-        ?.reason?.trim()
-    : undefined;
-  const businessName =
-    bootstrap.data?.settings.businessName?.trim() || "Informe de caja";
-  const terminalLabel = bootstrap.data?.settings.printing.terminalLabel?.trim();
+  const settings = bootstrap.data?.settings;
+  const profile = settings?.printing.bill;
+  const detected = useQuery({
+    queryKey: ["cash-report-paper", profile?.deviceName],
+    enabled: open && profile?.autoPaper === true,
+    queryFn: () => window.gastronomy.getCashReportPaper(),
+    retry: false,
+  });
+  const paperWidth = (profile?.autoPaper && detected.data) || profile?.paperWidth;
+  const paper = paperWidth && getPrinterPaperPreset(paperWidth);
   const [sections, setSections] = useState<CashSessionReportPrintSections>(
     () => ({ ...mandatoryOnlyPrintSections }),
   );
   useEffect(() => {
     if (open) setSections({ ...mandatoryOnlyPrintSections });
   }, [open]);
+
+  const previewHtml = useMemo(
+    () => settings && profile && paperWidth
+      ? cashSessionReportHtml(data, settings, sections, { ...profile, paperWidth })
+      : null,
+    [data, settings, sections, profile, paperWidth],
+  );
 
   const toggle = (key: keyof CashSessionReportPrintSections) => {
     setSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -866,7 +885,9 @@ export function PrintCashSessionReportModal({
         id="caja-imprimir-informe"
         facts={[
           { label: "Secciones obligatorias", value: "4 incluidas" },
-          { label: "Vista", value: appliedFilterCount ? `${appliedFilterCount} filtros` : "Sin filtros" },
+          { label: "Papel", value: profile?.autoPaper && detected.isFetching
+            ? "Detectando…"
+            : paper && (profile?.autoPaper && !detected.data ? paper.label + " (de respaldo)" : paper.label) },
         ]}
       >
       <div className="grid gap-6 lg:grid-cols-12 max-h-[75vh] overflow-y-auto pr-1">
@@ -989,484 +1010,68 @@ export function PrintCashSessionReportModal({
         </div>
 
         {/* Columna Derecha: Vista previa en vivo del ticket */}
-        <div className="lg:col-span-6 flex flex-col items-center">
+        <div className="lg:col-span-6 min-w-0 flex flex-col items-center">
           <div className="w-full flex items-center justify-between mb-2 px-1">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
               <Receipt className="h-4 w-4 text-slate-600" />
               Vista previa del ticket
             </span>
             <span className="text-xs text-slate-600">
-              {appliedFilterCount > 0
-                ? `${appliedFilterCount} filtro(s) activo(s)`
-                : "Sin filtros"}
+              {appliedFilterCount === 0
+                ? "Sin filtros"
+                : appliedFilterCount === 1 ? "1 filtro activo" : `${appliedFilterCount} filtros activos`}
             </span>
           </div>
 
-          <div
-            role="region"
-            aria-label="Vista previa del ticket"
-            tabIndex={0}
-            className="w-full max-w-[340px] rounded-lg border border-slate-300 bg-white p-4 shadow-sm text-black font-mono text-xs leading-tight overflow-y-auto max-h-[50vh]"
-          >
-            <div className="text-center font-bold">
-              <p className="text-xs uppercase tracking-wider">{businessName}</p>
-              <p className="text-sm font-black">
-                INFORME DE CAJA #{data.session.number}
-              </p>
-              <p className="text-xs font-normal text-slate-600">
-                {terminalLabel ||
-                  (data.session.status === "OPEN"
-                    ? "TURNO EN CURSO"
-                    : "CIERRE DE CAJA")}
-              </p>
-            </div>
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <div className="space-y-0.5 text-xs">
-              <div>
-                <strong>Día comercial:</strong> {data.session.businessDate}
-              </div>
-              <div>
-                <strong>Apertura:</strong>{" "}
-                {new Date(data.session.openedAt).toLocaleString("es-AR", {
-                  timeZone: "America/Buenos_Aires",
-                  hourCycle: "h23",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </div>
-              <div>
-                <strong>Cierre:</strong>{" "}
-                {data.session.closedAt
-                  ? new Date(data.session.closedAt).toLocaleString("es-AR", {
-                      timeZone: "America/Buenos_Aires",
-                      hourCycle: "h23",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })
-                  : "En curso"}
-              </div>
-              <div>
-                <strong>Responsable:</strong> {data.session.openedByName}
-              </div>
-            </div>
-
-            {appliedFilterCount > 0 ? (
-              <p className="my-2 border border-black p-2 text-xs">
-                <strong>Ventas filtradas.</strong> El arqueo corresponde al
-                turno completo, sin filtros.
-              </p>
-            ) : null}
-
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <div className="font-bold uppercase text-xs tracking-wide mb-1">
-              RESUMEN DE VENTAS
-            </div>
-            <div className="space-y-0.5">
-              <div className="flex justify-between font-black text-xs border-y border-black py-0.5">
-                <span>
-                  {appliedFilterCount > 0
-                    ? "Ventas filtradas"
-                    : "Ventas totales"}
-                </span>
-                <span>{formatMoney(data.totals.salesMinor)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Pedidos</span>
-                <span>{data.totals.orderCount}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Ticket promedio</span>
-                <span>{formatMoney(data.totals.averageTicketMinor)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Descuentos</span>
-                <span>{formatMoney(data.totals.discountsMinor)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Devoluciones</span>
-                <span>{formatMoney(data.totals.refundsMinor)}</span>
-              </div>
-            </div>
-
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <div className="font-bold uppercase text-xs tracking-wide mb-1">
-              POR MEDIO DE PAGO
-            </div>
-            <div className="space-y-0.5">
-              {data.byPaymentMethod.map((row) => (
-                <div key={row.code} className="flex justify-between gap-2">
-                  <span>{row.name}</span>
-                  <strong className="whitespace-nowrap">
-                    {formatMoney(row.amountMinor)}
-                  </strong>
-                </div>
-              ))}
-            </div>
-
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <div className="font-bold uppercase text-xs tracking-wide mb-1">
-              POR TIPO
-            </div>
-            <div className="space-y-0.5">
-              {data.byType.map((row) => (
-                <div key={row.type} className="flex justify-between gap-2">
-                  <span className="break-words">
-                    {typeLabels[row.type] ?? row.type}
-                  </span>
-                  <strong className="whitespace-nowrap">
-                    {formatMoney(row.amountMinor)}
-                  </strong>
-                </div>
-              ))}
-            </div>
-
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <div className="font-bold uppercase text-xs tracking-wide mb-1">
-              RESULTADO DEL CIERRE
-            </div>
-            {data.session.status === "CLOSED" ? (
-              <>
-                <div className="space-y-0.5">
-                  <div className="flex justify-between gap-2 font-bold">
-                    <span>Esperado sin cambio</span>
-                    <span className="whitespace-nowrap">
-                      {formatMoney(closingTotals.expectedAmountMinor)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span>Contado sin cambio</span>
-                    <span className="whitespace-nowrap">
-                      {closingTotals.countedAmountMinor != null
-                        ? formatMoney(closingTotals.countedAmountMinor)
-                        : "—"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span>Cambio final</span>
-                    <span className="whitespace-nowrap">
-                      {formatMoney(closingTotals.closingFloatAmountMinor)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 font-bold">
-                    <span>Diferencia</span>
-                    <span className="whitespace-nowrap">
-                      {data.session.differenceMinor != null
-                        ? formatMoney(data.session.differenceMinor)
-                        : "—"}
-                    </span>
-                  </div>
-                </div>
-                {data.session.differenceMinor != null ? (
-                  <p className="text-xs font-bold">
-                    {data.session.differenceMinor === 0
-                      ? "Cuadra"
-                      : data.session.differenceMinor < 0
-                        ? "Faltante"
-                        : "Sobrante"}
-                  </p>
-                ) : null}
-                {closingReason ? (
-                  <p className="text-xs">
-                    <strong>Motivo del cierre:</strong> {closingReason}
-                  </p>
-                ) : null}
-                <p className="mt-1 text-xs">
-                  Esperado y contado excluyen el cambio final que queda en caja.
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="flex justify-between gap-2 font-bold">
-                  <span>Esperado sin cambio</span>
-                  <span className="whitespace-nowrap">
-                    {formatMoney(closingTotals.expectedAmountMinor)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600">
-                  Turno en curso: esperado sin cambio; los movimientos reflejan
-                  el turno actual. El cambio inicial queda excluido; contado,
-                  cambio final y diferencia estarán disponibles al cerrar.
-                </p>
-              </>
-            )}
-
-            <>
-              <div className="my-2 border-t border-dashed border-slate-400" />
-              <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                MOVIMIENTOS DE EFECTIVO
-              </div>
-              <div className="space-y-0.5">
-                {cashReportBreakdown(
-                  data.session,
-                  closingTotals.closingFloatAmountMinor,
-                ).map((row) => (
-                  <div key={row.label} className="flex justify-between gap-2">
-                    <span className="break-words">{row.label}</span>
-                    <span className="whitespace-nowrap">
-                      {formatMoney(row.amountMinor)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <p className="mt-1 text-xs text-slate-600">
-                Los pagos a repartidores ya están incluidos en los egresos.
-              </p>
-            </>
-
-            <>
-              <div className="my-2 border-t border-dashed border-slate-400" />
-              <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                DETALLE DE EGRESOS EN EFECTIVO
-              </div>
-              {!data.detailAvailable ? (
-                <p className="border border-dashed border-black p-2 text-xs">
-                  Detalle de egresos no disponible.
-                </p>
-              ) : outflowGroups.length ? (
-                <>
-                  {outflowGroups.map((group) => {
-                    const annulled = group.items.filter(
-                      (item) => item.reversedById,
-                    ).length;
-                    const reversals = group.items.filter(
-                      (item) => item.referenceId,
-                    ).length;
-                    return (
-                      <div key={group.key} className="mb-2">
-                        <h4 className="mb-0.5 font-bold">{group.title}</h4>
-                        {group.key === "delivery" ? (
-                          <>
-                            <div className="flex justify-between gap-2 font-bold">
-                              <span>
-                                Total envíos y rendiciones ({group.items.length}
-                                )
-                              </span>
-                              <span className="whitespace-nowrap">
-                                {formatMoney(group.totalMinor)}
-                              </span>
-                            </div>
-                            {annulled || reversals ? (
-                              <p className="text-xs text-slate-600">
-                                {annulled} anulados · {reversals} anulaciones.
-                                Importe bruto; las compensaciones están
-                                incluidas en el arqueo.
-                              </p>
-                            ) : null}
-                          </>
-                        ) : (
-                          <div className="space-y-1">
-                            {group.items.map((movement) => (
-                              <div
-                                key={movement.id}
-                                className="border-b border-dotted border-slate-400 pb-1"
-                              >
-                                <div className="flex justify-between items-start gap-2">
-                                  <span className="min-w-0 break-words">
-                                    {movement.reason?.trim() ||
-                                      "Sin concepto registrado"}
-                                  </span>
-                                  <strong className="shrink-0 whitespace-nowrap">
-                                    {formatMoney(movement.outflowMinor)}
-                                  </strong>
-                                </div>
-                                <p className="text-xs text-slate-600">
-                                  {new Date(movement.createdAt).toLocaleString(
-                                    "es-AR",
-                                    {
-                                      timeZone: "America/Buenos_Aires",
-                                      hourCycle: "h23",
-                                      day: "2-digit",
-                                      month: "2-digit",
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    },
-                                  )}
-                                  {movement.reversedById
-                                    ? " · Anulado · Compensado en el arqueo"
-                                    : ""}
-                                  {movement.referenceId ? " · Anulación" : ""}
-                                </p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  <p className="mt-1 text-xs text-slate-600">
-                    Detalle informativo; estos importes ya están incluidos en el
-                    arqueo.
-                  </p>
-                </>
-              ) : hasSummarizedOutflows ? (
-                <p className="border border-dashed border-black p-2 text-xs">
-                  Detalle de egresos no disponible.
-                </p>
-              ) : (
-                <p className="text-xs">Sin egresos en efectivo registrados.</p>
-              )}
-            </>
-
-            {data.detailAvailable &&
-              sections.byProduct &&
-              data.byProduct.length > 0 && (
-                <>
-                  <div className="my-2 border-t border-dashed border-slate-400" />
-                  <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                    POR PRODUCTO
-                  </div>
-                  <div className="space-y-0.5">
-                    {data.byProduct.map((row) => (
-                      <div
-                        key={row.productId ?? row.name}
-                        className="flex justify-between"
-                      >
-                        <span className="break-words pr-2">
-                          {row.name} ×{row.quantity}
-                        </span>
-                        <strong className="whitespace-nowrap">
-                          {formatMoney(row.amountMinor)}
-                        </strong>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-            {data.detailAvailable &&
-              sections.byCategory &&
-              data.byCategory.length > 0 && (
-                <>
-                  <div className="my-2 border-t border-dashed border-slate-400" />
-                  <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                    POR CATEGORÍA
-                  </div>
-                  <div className="space-y-0.5">
-                    {data.byCategory.map((row) => (
-                      <div key={row.name} className="flex justify-between">
-                        <span className="break-words pr-2">
-                          {row.name} ×{row.quantity}
-                        </span>
-                        <strong className="whitespace-nowrap">
-                          {formatMoney(row.amountMinor)}
-                        </strong>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-            {data.detailAvailable &&
-              sections.byTable &&
-              data.byTable.length > 0 && (
-                <>
-                  <div className="my-2 border-t border-dashed border-slate-400" />
-                  <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                    POR MESA
-                  </div>
-                  <div className="space-y-0.5">
-                    {data.byTable.map((row) => (
-                      <div
-                        key={row.tableId ?? row.name}
-                        className="flex justify-between gap-2"
-                      >
-                        <span className="break-words">{row.name}</span>
-                        <strong className="whitespace-nowrap">
-                          {formatMoney(row.amountMinor)}
-                        </strong>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-            {data.detailAvailable &&
-              sections.byWaiter &&
-              data.byWaiter.length > 0 && (
-                <>
-                  <div className="my-2 border-t border-dashed border-slate-400" />
-                  <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                    POR MOZO
-                  </div>
-                  <div className="space-y-2">
-                    {data.byWaiter.map((w) => (
-                      <div
-                        key={w.waiterUserId ?? w.name}
-                        className="border-b border-dotted border-slate-300 pb-1.5 last:border-b-0 last:pb-0"
-                      >
-                        <div className="font-bold text-slate-900">{w.name}</div>
-                        {w.tables && w.tables.length > 0 ? (
-                          <div className="pl-2 space-y-0.5 text-xs text-slate-700">
-                            {w.tables.map((t, i) => (
-                              <div
-                                key={i}
-                                className="flex justify-between gap-2"
-                              >
-                                <span className="break-words">{t.name}</span>
-                                <span className="whitespace-nowrap">
-                                  {formatMoney(t.amountMinor)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                        <div className="flex justify-between gap-2 font-bold text-xs pt-0.5 mt-0.5 border-t border-dashed border-slate-200">
-                          <span className="break-words">Total {w.name}:</span>
-                          <span className="whitespace-nowrap">
-                            {formatMoney(w.amountMinor)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-            {data.detailAvailable &&
-              sections.orderDetails &&
-              data.orders.length > 0 && (
-                <>
-                  <div className="my-2 border-t border-dashed border-slate-400" />
-                  <div className="font-bold uppercase text-xs tracking-wide mb-1">
-                    DETALLE DE PEDIDOS
-                  </div>
-                  <div className="space-y-0.5 text-xs">
-                    {data.orders.map((o) => (
-                      <div key={o.id} className="flex justify-between gap-2">
-                        <span className="break-words pr-2">
-                          #{o.number} ·{" "}
-                          {o.items[0]?.productNameSnapshot ?? o.type}
-                        </span>
-                        <strong className="whitespace-nowrap">
-                          {formatMoney(o.totalMinor)}
-                        </strong>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-            <div className="my-2 border-t border-dashed border-slate-400" />
-            <p className="text-center text-xs text-slate-500">
-              Impreso:{" "}
-              {new Date().toLocaleString("es-AR", {
-                timeZone: "America/Buenos_Aires",
-                hourCycle: "h23",
-              })}
-            </p>
-          </div>
+          {previewHtml && paper ? (
+            <CashTicketPreview html={previewHtml} paper={paper} />
+          ) : (
+            <p role="status">Preparando la vista previa…</p>
+          )}
         </div>
       </div>
 
       </OperationReview>
       <OperationFooter>
+        {printError && <p role="alert" className="mr-auto max-w-full flex-1 basis-60 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">
+          {printError} Reintentá solo si el ticket no salió. El cierre no cambia.
+        </p>}
         <Button variant="secondary" onClick={onClose} disabled={isPrinting}>
           Cancelar
         </Button>
         <Button onClick={() => onPrint(sections)} disabled={isPrinting}>
-          <Printer /> Imprimir ticket
+          <Printer /> {isPrinting ? "Enviando…" : printError ? "Reintentar impresión" : "Imprimir ticket"}
         </Button>
       </OperationFooter>
     </OperationDialog>
+  );
+}
+
+/** Mantiene el ancho de impresión al reducir la hoja para que quepa en la columna. */
+function CashTicketPreview({ html, paper }: { html: string; paper: PrinterPaperPreset }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
+  useEffect(() => {
+    const node = container.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAvailable(entry.contentRect.width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const width = Math.ceil((paper.pageWidthMm - 2 * paper.marginMm) * 96 / 25.4) + 18;
+  const scale = available ? Math.min(1, available / width) : 1;
+  return (
+    <div ref={container} className="w-full overflow-hidden rounded-lg border border-slate-300 bg-slate-100 p-2">
+      <iframe
+        title="Vista previa del ticket"
+        sandbox=""
+        tabIndex={0}
+        srcDoc={html}
+        className="mx-auto block border-0 bg-white shadow-sm"
+        style={{ width, zoom: scale, height: (50 / scale) + "vh" }}
+      />
+    </div>
   );
 }

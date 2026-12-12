@@ -121,7 +121,7 @@ test("Auditoría busca y filtra eventos reales, inspecciona el detalle y solo co
   );
 
   await page.getByRole("link", { name: "Auditoría", exact: true }).click();
-  const search = page.getByPlaceholder("Entidad, usuario o motivo", {
+  const search = page.getByLabel("Buscar", {
     exact: true,
   });
   const rows = page.locator("tbody tr");
@@ -188,21 +188,27 @@ test("Auditoría busca y filtra eventos reales, inspecciona el detalle y solo co
     exact: true,
   });
   await expect(details).toBeVisible();
-  const detailRows = details.locator("dl div");
   for (const [label, value] of [
-    ["Entidad", "Producto"],
-    ["ID de entidad", seeded.event.entityId],
+    ["Registro", "Producto"],
     ["Operador", seeded.event.operatorName!],
     ["Autorizante", seeded.event.authorizerName!],
     ["Permiso", "Ajustar stock"],
   ] as const) {
-    const term = details.locator("dt").getByText(label, { exact: true });
+    const term = details.locator("dt:visible").getByText(label, { exact: true });
     const field = term.locator("xpath=..");
     await expect(field.locator("dd")).toContainText(value);
   }
-  await expect(details.locator(".aud-event-id code")).toHaveText(
-    seeded.event.id,
-  );
+  const references = details.getByText("Referencias para soporte", { exact: true });
+  const eventId = details.getByText(seeded.event.id, { exact: true });
+  const entityId = details.getByText(seeded.event.entityId, { exact: true });
+  await expect(eventId).toBeHidden();
+  await expect(entityId).toBeHidden();
+  await references.press("Enter");
+  await expect(eventId).toBeVisible();
+  await expect(entityId).toBeVisible();
+  await secondRow.locator("button.aud-event-button").click();
+  await expect(details.locator("details")).not.toHaveAttribute("open", "");
+  await eventRow.locator("button.aud-event-button").click();
   await expect(details.locator(".aud-reason")).toContainText(
     seeded.event.reason!,
   );

@@ -224,7 +224,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
       .getByRole("option", { name: "Repartidor E2E" }),
   ).toHaveCount(1);
   const customerCreationDeliveryDialog = page.getByRole("dialog", {
-    name: "Nuevo Envío",
+    name: "Nuevo envío",
   });
   await expect(customerCreationDeliveryDialog).toBeVisible();
   await customerCreationDeliveryDialog
@@ -300,7 +300,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
   await expect(page.getByLabel("Dirección *", { exact: true })).toHaveValue(
     "Mitre 900",
   );
-  const newDeliveryDialog = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const newDeliveryDialog = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     newDeliveryDialog.getByLabel("Costo de envío", { exact: true }),
   ).toHaveValue("3500");
@@ -311,7 +311,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
 
   const draftDialog = page.getByRole("dialog", { name: /Pedido #\d+ · Envío/ });
   await draftDialog
-    .getByRole("button", { name: "Volver a datos del cliente y envío" })
+    .getByRole("button", { name: "Cliente y envío", exact: true })
     .click();
   const editDraftDialog = page.getByRole("region", {
     name: "Datos del cliente y envío",
@@ -620,11 +620,11 @@ test("protege modales anidados y completa atajos y recuperación por teclado", a
   await page.getByRole("link", { name: "Pedidos" }).click();
 
   await page.keyboard.press("F3");
-  const newOrder = page.getByRole("dialog", { name: "Nuevo Para retirar" });
+  const newOrder = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(newOrder).toBeVisible();
   await page.keyboard.press("F4");
   await expect(newOrder).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Nuevo Envío" })).toHaveCount(
+  await expect(page.getByRole("dialog", { name: "Nuevo envío" })).toHaveCount(
     0,
   );
 
@@ -705,7 +705,7 @@ test("protege modales anidados y completa atajos y recuperación por teclado", a
 
   await page.keyboard.press("F3");
   const draftCreation = page.getByRole("dialog", {
-    name: "Nuevo Para retirar",
+    name: "Nuevo pedido para retirar",
   });
   await draftCreation
     .getByLabel("Nombre del cliente *", { exact: true })
@@ -774,7 +774,7 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
   await billProfile.getByLabel("Detectar automáticamente según impresora").uncheck();
   await billMode.selectOption("SYSTEM_DIRECT");
   await billProfile.getByRole("combobox", { name: /^Impresora/ }).selectOption("POS58");
-  await billProfile.getByLabel("Formato de papel").selectOption("A5");
+  await billProfile.getByRole("combobox", { name: /^Formato de papel/ }).selectOption("A5");
   await expect(billMode).toHaveValue("SYSTEM_DIALOG");
   await expect(billProfile.getByRole("combobox", { name: /^Impresora/ })).toHaveValue("");
   await expect(billProfile.getByLabel("Cortador")).toHaveCount(0);
@@ -804,11 +804,11 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
     "Cocina E2E",
   );
   await expect(persistedKitchen.getByLabel("Copias")).toHaveValue("2");
-  await expect(persistedKitchen.getByLabel("Formato de respaldo")).toHaveValue("58mm");
+  await expect(persistedKitchen.getByRole("combobox", { name: /^Formato de respaldo/ })).toHaveValue("58mm");
   await expect(persistedKitchen.getByLabel("Detectar automáticamente según impresora")).toBeChecked();
   await persistedKitchen.getByLabel("Detectar automáticamente según impresora").uncheck();
   await expect(persistedKitchen.getByText("Manual: se usará siempre Rollo térmico 57/58 mm.")).toBeVisible();
-  await expect(page.getByRole("region", { name: "Cuenta del cliente" }).getByLabel("Formato de papel")).toHaveValue("A5");
+  await expect(page.getByRole("region", { name: "Cuenta del cliente" }).getByRole("combobox", { name: /^Formato de papel/ })).toHaveValue("A5");
   await page.getByRole("tab", { name: "Textos", exact: true }).click();
   await expect(page.getByLabel("Encabezado de comanda")).toHaveValue(
     "COCINA E2E",

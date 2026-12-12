@@ -1,4 +1,5 @@
 import "./onboarding-product-states.css";
+import { humanError } from "../lib";
 import {
   useCallback,
   useEffect,
@@ -25,7 +26,7 @@ export async function configureInitialAdminPin(
   });
 }
 
-export function InitialAdminPinGate({ children }: { children: ReactNode }) {
+export function InitialAdminPinGate({ children, accountControls }: { children: ReactNode; accountControls?: ReactNode }) {
   const [state, setState] = useState<
     "checking" | "error" | "pending" | "ready"
   >("checking");
@@ -44,11 +45,7 @@ export function InitialAdminPinGate({ children }: { children: ReactNode }) {
         (await checkInitialAdminPin(window.gastronomy)) ? "pending" : "ready",
       );
     } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "No se pudo verificar el PIN inicial.",
-      );
+      setError(humanError(reason, "No se pudo verificar el PIN inicial."));
       setState("error");
     }
   }, []);
@@ -64,11 +61,7 @@ export function InitialAdminPinGate({ children }: { children: ReactNode }) {
       setFields({ currentPin: "", newPin: "", confirmPin: "" });
       await check();
     } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "No se pudo configurar el PIN.",
-      );
+      setError(humanError(reason, "No se pudo configurar el PIN."));
     } finally {
       setBusy(false);
     }
@@ -99,6 +92,7 @@ export function InitialAdminPinGate({ children }: { children: ReactNode }) {
           <button type="button" onClick={() => void check()}>
             Reintentar verificación
           </button>
+          {accountControls}
         </section>
       </main>
     );
@@ -146,6 +140,7 @@ export function InitialAdminPinGate({ children }: { children: ReactNode }) {
         <button disabled={busy}>
           {busy ? "Guardando…" : "Guardar PIN y continuar"}
         </button>
+        {accountControls}
       </form>
     </main>
   );

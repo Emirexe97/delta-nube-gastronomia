@@ -26,11 +26,12 @@ async function launch(
   // Install mocks before invoking report printing so neither test can reach a physical printer.
   await app.evaluate(
     ({ app: electronApp, BrowserWindow }, { available, result }) => {
-      const state = ((electronApp as any).__reportPrint = {
+      const state: { count: number; options: unknown; printWindows: number } = {
         count: 0,
         options: null,
         printWindows: 0,
-      });
+      };
+      (electronApp as any).__reportPrint = state;
       const install = (window: any) => {
         window.webContents.getPrintersAsync = async () => available;
         window.webContents.print = (
@@ -56,9 +57,10 @@ async function launch(
 async function prepare(
   mode: "SYSTEM_DIALOG" | "SYSTEM_DIRECT",
   deviceName = "",
+  autoPaper = false,
 ) {
   return page.evaluate(
-    async ({ mode, deviceName }) => {
+    async ({ mode, deviceName, autoPaper }) => {
       const api = (window as any).gastronomy;
       const data = await api.bootstrap();
       await api.saveSettings({
@@ -70,7 +72,7 @@ async function prepare(
             mode,
             deviceName,
             paperWidth: "58mm",
-            autoPaper: false,
+            autoPaper,
             copies: 3,
           },
         },
@@ -86,7 +88,7 @@ async function prepare(
         );
       return session.id;
     },
-    { mode, deviceName },
+    { mode, deviceName, autoPaper },
   );
 }
 
@@ -146,6 +148,26 @@ test("report SYSTEM_DIALOG imprime vía diálogo nativo y cancelar no cierra caj
       );
     }, sessionId),
   ).toBe(true);
+});
+
+test("informe con papel automático espera la selección y respeta el destino y formato elegidos", async () => {
+  const laser = "Caja A5 simulada";
+  await launch([
+    { name: "Rollo", isDefault: true },
+    { name: laser, options: { media: "iso_a5_148x210mm" } },
+  ]);
+  const preview = app.waitForEvent("window");
+  await prepare("SYSTEM_DIALOG", "", true);
+  const view = await preview;
+  await view.getByLabel("Impresora", { exact: true }).selectOption(laser);
+  await expect(view.locator("#print-preview-paper")).toContainText("Papel detectado: Hoja A5");
+  expect((await printState()).count).toBe(0);
+  await view.getByRole("button", { name: "Imprimir", exact: true }).evaluate((b: HTMLButtonElement) => b.click());
+  expect((await readResult()).printed).toBe(true);
+  expect(await printState()).toMatchObject({
+    count: 1,
+    options: { deviceName: laser, silent: true, pageSize: "A5", copies: 3 },
+  });
 });
 
 test("report SYSTEM_DIRECT usa impresora configurada y copias sin preview", async () => {

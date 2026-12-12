@@ -142,7 +142,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
 
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
-  const newOrder = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const newOrder = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = newOrder.getByRole("combobox", { name: /Buscar cliente/ });
 
   await search.fill("Ana Selección QA");
@@ -196,7 +196,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
     name: "Ficha · Mariana Selección QA",
   });
   await advancedProfile.getByRole("button", { name: "Nuevo pedido" }).click();
-  const prefilledOrder = page.getByRole("dialog", { name: "Nuevo Envío" });
+  const prefilledOrder = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     prefilledOrder.getByLabel("Teléfono *", { exact: true }),
   ).toHaveValue("11 5555-2000");

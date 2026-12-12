@@ -1,6 +1,7 @@
 import { Info } from "@phosphor-icons/react";
 import type { DetailedReportDto } from "@gastronomy/contracts";
 import { formatMoney } from "../lib";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 const day = new Intl.DateTimeFormat("es-AR", {
   day: "2-digit",
@@ -26,6 +27,16 @@ export function ReportsCashTable({
 }: {
   cash: DetailedReportDto["cash"];
 }) {
+  const sort = useTableSort();
+  const sortedSessions = sort.rows(cash.sessions, {
+    number: (s) => s.number,
+    openedAt: (s) => s.openedAt,
+    closedAt: (s) => s.closedAt,
+    status: (s) => s.status === "OPEN" ? "Abierta" : "Cerrada",
+    expectedAmountMinor: (s) => s.expectedAmountMinor,
+    countedAmountMinor: (s) => s.status === "OPEN" ? null : s.countedAmountMinor,
+    differenceMinor: (s) => s.status === "OPEN" ? null : s.differenceMinor,
+  });
   return (
     <section className="reports-cash dn-card" aria-label={title}>
       <header className="reports-cash__heading">
@@ -51,23 +62,17 @@ export function ReportsCashTable({
           <table aria-label={title}>
             <thead>
               <tr>
-                {[
-                  "Turno",
-                  "Apertura",
-                  "Cierre",
-                  "Estado",
-                  "Esperado",
-                  "Contado",
-                  "Diferencia",
-                ].map((label) => (
-                  <th scope="col" key={label}>
-                    {label}
-                  </th>
-                ))}
+                <SortHeader sort={sort} column="number">Turno</SortHeader>
+                <SortHeader sort={sort} column="openedAt">Apertura</SortHeader>
+                <SortHeader sort={sort} column="closedAt">Cierre</SortHeader>
+                <SortHeader sort={sort} column="status">Estado</SortHeader>
+                <SortHeader sort={sort} column="expectedAmountMinor">Esperado</SortHeader>
+                <SortHeader sort={sort} column="countedAmountMinor">Contado</SortHeader>
+                <SortHeader sort={sort} column="differenceMinor">Diferencia</SortHeader>
               </tr>
             </thead>
             <tbody>
-              {cash.sessions.map((s) => {
+              {sortedSessions.map((s) => {
                 const closed = s.status !== "OPEN";
                 const difference = closed ? s.differenceMinor : null;
                 return (

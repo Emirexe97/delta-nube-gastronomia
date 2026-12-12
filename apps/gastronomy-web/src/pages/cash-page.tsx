@@ -27,6 +27,7 @@ import {
   Button,
   Card,
   Field,
+  HelpTip,
   Input,
   Modal,
   Select,
@@ -61,6 +62,8 @@ import {
 import { CashShiftBoard, CashShiftHeader } from "./cash-shift-board";
 import { cashMethodSummary } from "./cash-method-summary";
 import { cashDrawerComposition, reversalCashEffect } from "./cash-drawer-composition";
+import { useLicenseStatus } from "../hooks/use-license-status";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
 const cashTabs = [
   { id: "current", view: "", label: "Turno actual", icon: CashRegister },
@@ -70,6 +73,11 @@ const cashTabs = [
 ] as const;
 
 export function CashPage({ data }: { data: BootstrapDto }) {
+  const salesSort = useTableSort(() => setSalesPage(1));
+  const movementSort = useTableSort(() => setMovementsLimit(100));
+  const license = useLicenseStatus();
+  const canOperate = license.data?.canOperate === true;
+  const canClose = canOperate || license.data?.state === "EXPIRED";
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [openModal, setOpenModal] = useState(false);
@@ -103,6 +111,22 @@ export function CashPage({ data }: { data: BootstrapDto }) {
   const paidOrders = useMemo(() => salesRowsForShift(data.orders, session?.salesByOrder), [data.orders, session?.salesByOrder]);
   const salesPages = Math.max(1, Math.ceil(paidOrders.length / 20));
   const visibleSalesPage = Math.min(salesPage, salesPages);
+  const visibleSales = salesSort.rows(paidOrders, {
+    number: ({ order }) => order.number,
+    type: ({ order }) => typeLabels[order.type],
+    tableNumber: ({ order }) => order.tableNumber ? `Mesa ${order.tableNumber}` : order.customerNameSnapshot,
+    methodNames: ({ sale }) => sale.methodNames.join(" · "),
+    operationalStatus: ({ order }) => order.type === "DINE_IN" && order.operationalStatus === "DELIVERED"
+      ? "Mesa cerrada" : statusLabels[order.operationalStatus],
+    amountMinor: ({ sale }) => sale.amountMinor,
+  }).slice((visibleSalesPage - 1) * 20, visibleSalesPage * 20);
+  const visibleMovements = movementSort.rows(manualMovements, {
+    type: (row) => movementTypeLabel(row.type),
+    paymentMethodName: (row) => row.paymentMethodName || row.paymentMethodCode || "Efectivo",
+    reason: (row) => row.reason,
+    createdAt: (row) => row.createdAt,
+    amountMinor: (row) => row.type === "INCOME" || row.type === "ADJUSTMENT" ? row.amountMinor : -row.amountMinor,
+  }).slice(0, movementsLimit);
   const channelTotals = useMemo(() => {
     const totals = { DINE_IN: 0, TAKEAWAY: 0, DELIVERY: 0 };
     for (const { order, sale } of paidOrders) {
@@ -154,23 +178,41 @@ export function CashPage({ data }: { data: BootstrapDto }) {
         <CashShiftHeader
           session={session}
           onAudit={() => { setAuditSessionId(session.id); setAuditOpen(true); }}
-          onMovement={() => setMovementOpen(true)}
+          onMovement={canOperate ? () => setMovementOpen(true) : undefined}
         />
       ) : (
         <h2 className="text-lg font-extrabold">Caja y día comercial</h2>
       )}
-      <nav className="cash-shift-tabs" aria-label="Secciones de caja">
-        {cashTabs.map((tab) => (
-          <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => setActiveView(tab.view)}>
-            <tab.icon size={16} aria-hidden="true" />{tab.label}
-          </button>
-        ))}
-      </nav>
+      <div className="cash-shift-toolbar">
+        <nav className="cash-shift-tabs" aria-label="Secciones de caja">
+          {cashTabs.map((tab) => (
+            <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => setActiveView(tab.view)}>
+              <tab.icon size={16} aria-hidden="true" />{tab.label}
+            </button>
+          ))}
+        </nav>
+        {session && activeTab === "current" && (
+          <section className="cash-shift-closing" aria-label="Conciliación y cierre">
+            <button
+              type="button"
+              className="cash-shift-button cash-shift-close-button"
+              disabled={!canClose}
+              onClick={() => setCloseOpen(true)}
+            >
+              <Lock size={16} aria-hidden="true" />
+              Conciliar y cerrar caja
+            </button>
+            <HelpTip label="Cómo se cierra el turno">
+              Primero contás el efectivo y definís el cambio a dejar. Podés revisar las diferencias antes de confirmar el cierre.
+            </HelpTip>
+          </section>
+        )}
+      </div>
       <div className="space-y-4">
       {session ? (
         <>
           {activeTab === "current" && (
-            <CashShiftBoard session={session} methods={methodItems} onClose={() => setCloseOpen(true)} />
+            <CashShiftBoard session={session} methods={methodItems} />
           )}
           {activeTab === "sales" ? (
           <>
@@ -200,16 +242,16 @@ export function CashPage({ data }: { data: BootstrapDto }) {
                 <table className="dn-table min-w-[640px]">
                   <thead>
                     <tr>
-                      <th>Pedido</th>
-                      <th>Canal</th>
-                      <th>Mesa / cliente</th>
-                      <th>Medios</th>
-                      <th>Estado</th>
-                      <th className="text-right whitespace-nowrap">Cobrado</th>
+                      <SortHeader sort={salesSort} column="number">Pedido</SortHeader>
+                      <SortHeader sort={salesSort} column="type">Canal</SortHeader>
+                      <SortHeader sort={salesSort} column="tableNumber">Mesa / cliente</SortHeader>
+                      <SortHeader sort={salesSort} column="methodNames">Medios</SortHeader>
+                      <SortHeader sort={salesSort} column="operationalStatus">Estado</SortHeader>
+                      <SortHeader sort={salesSort} column="amountMinor" className="text-right whitespace-nowrap">Cobrado</SortHeader>
                     </tr>
                   </thead>
                   <tbody>
-                    {paidOrders.slice((visibleSalesPage-1)*20, visibleSalesPage*20).map(({ order, sale }) => (
+                    {visibleSales.map(({ order, sale }) => (
                       <tr key={order.id}>
                         <td className="font-bold">#{order.number}</td>
                         <td>{typeLabels[order.type]}</td>
@@ -259,22 +301,22 @@ export function CashPage({ data }: { data: BootstrapDto }) {
                 <table className="dn-table min-w-[640px]">
                   <thead>
                     <tr>
-                      <th>Tipo</th>
-                      <th>Medio</th>
-                      <th>Motivo</th>
-                      <th>Hora</th>
-                      <th className="text-right whitespace-nowrap">Importe</th>
+                      <SortHeader sort={movementSort} column="type">Tipo</SortHeader>
+                      <SortHeader sort={movementSort} column="paymentMethodName">Medio</SortHeader>
+                      <SortHeader sort={movementSort} column="reason">Motivo</SortHeader>
+                      <SortHeader sort={movementSort} column="createdAt">Hora</SortHeader>
+                      <SortHeader sort={movementSort} column="amountMinor" className="text-right whitespace-nowrap">Importe</SortHeader>
                       <th className="text-center">Estado / Acción</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {manualMovements.slice(0, movementsLimit).map((movement) => {
+                    {visibleMovements.map((movement) => {
                       const isReversal = Boolean(movement.referenceId);
                       const isReversed = Boolean(movement.reversedById);
                       const isIncome =
                         movement.type === "INCOME" ||
                         (movement.type === "ADJUSTMENT" && movement.amountMinor >= 0);
-                      const canReverse =
+                      const canReverse = canOperate &&
                         !isReversal &&
                         !isReversed &&
                         ["INCOME", "EXPENSE", "WITHDRAWAL", "ADJUSTMENT"].includes(
@@ -361,7 +403,9 @@ export function CashPage({ data }: { data: BootstrapDto }) {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <div>
                 <p className="font-bold">
-                  Hay {pendingDeliveryLedger.length} rendición(es) del turno actual sin conciliar
+                  {pendingDeliveryLedger.length === 1
+                    ? "Hay 1 rendición del turno sin conciliar"
+                    : `Hay ${pendingDeliveryLedger.length} rendiciones del turno sin conciliar`}
                 </p>
                 <p className="mt-0.5 text-xs text-amber-800">
                   Ingresan {formatMoney(pendingDriverOwesMinor)} · salen{" "}
@@ -387,10 +431,11 @@ export function CashPage({ data }: { data: BootstrapDto }) {
               La caja está cerrada
             </h3>
             <p className="mt-2 text-sm leading-6 text-slate-500">
-              Abrila con el cambio inicial para habilitar mesas, pedidos y
-              cobros. El día comercial quedará fijado.
+              {canOperate
+                ? "Abrila con el cambio inicial para habilitar mesas, pedidos y cobros. El día comercial quedará fijado."
+                : "Podés consultar los turnos anteriores. Para abrir una nueva caja, revisá el estado de tu cuenta."}
             </p>
-            <Button className="mt-5" onClick={() => setOpenModal(true)}>
+            <Button className="mt-5" disabled={!canOperate} onClick={() => setOpenModal(true)}>
               <PlusCircle size={18} /> Abrir caja
             </Button>
           </div>
@@ -909,15 +954,9 @@ function CloseCashModal({
           }}
           className="op-form grid gap-4"
         >
-          <OperationSection title="Composición del efectivo esperado">
-            <CashBreakdown
-              session={session}
-              closingFloatMinor={closingFloatMinor ?? session.openingAmountMinor}
-            />
-          </OperationSection>
           {hasPendingOrders ? (
             <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
-              <p className="font-bold">No se puede cerrar la caja: hay {pendingOrderCount} pedido(s) o mesa(s) abiertos.</p>
+              <p className="font-bold">No se puede cerrar la caja: hay {pendingOrderCount === 1 ? "1 pedido abierto" : `${pendingOrderCount} pedidos abiertos`}.</p>
               <p className="mt-1 text-xs leading-5">Cerrá o cancelá todos los pedidos abiertos, incluso los iniciados en turnos anteriores. El cierre forzado no permite saltear este bloqueo.</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button type="button" variant="secondary" onClick={() => onGoTo("/salon")}>Ir a Salón</Button>
@@ -928,7 +967,9 @@ function CloseCashModal({
           {pendingDeliveryCount ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <p className="font-bold">
-                {pendingDeliveryCount} rendición(es) de este turno siguen pendientes
+                {pendingDeliveryCount === 1
+                  ? "Hay 1 rendición pendiente en este turno"
+                  : `Hay ${pendingDeliveryCount} rendiciones pendientes en este turno`}
               </p>
               <p className="mt-1 text-xs leading-5">
                 Repartidores deben {formatMoney(pendingDriverOwesMinor)} · el negocio debe{" "}
@@ -936,6 +977,12 @@ function CloseCashModal({
               </p>
             </div>
           ) : null}
+          <OperationSection title="Composición del efectivo esperado">
+            <CashBreakdown
+              session={session}
+              closingFloatMinor={closingFloatMinor ?? session.openingAmountMinor}
+            />
+          </OperationSection>
           <OperationSection title="Conteo y cambio para próxima apertura">
             <OperationGrid>
               <Field
@@ -944,7 +991,7 @@ function CloseCashModal({
                 hintMode="inline"
               >
                 <Input
-                  autoFocus
+                  autoFocus={!hasPendingOrders && pendingDeliveryCount === 0}
                   value={counted}
                   onChange={(event) => setCounted(event.target.value)}
                   inputMode="decimal"

@@ -152,7 +152,7 @@ test("reproduce los importes de la foto sin pagos y liquida por transferencia si
     exact: true,
   });
   await modal
-    .getByLabel("Medio de pago de la liquidación")
+    .getByRole("combobox", { name: "Medio de pago de la liquidación", exact: true })
     .selectOption("TRANSFER");
   await modal.getByLabel("PIN de autorización", { exact: true }).fill("748259");
   await modal

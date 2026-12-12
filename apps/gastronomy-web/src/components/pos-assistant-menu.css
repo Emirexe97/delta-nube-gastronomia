@@ -3,6 +3,23 @@
   display: inline-flex;
 }
 
+.pos-assistant__pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 32px;
+  padding: 5px 9px;
+  background: white;
+  border: 1px solid #bfd4df;
+  border-radius: 6px;
+  color: #095b7b;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+}
+.pos-assistant__pin[aria-pressed="true"] { color: #8c3b1d; background: #fff8ee; }
+
 .pos-assistant__trigger {
   position: relative;
   display: inline-flex;

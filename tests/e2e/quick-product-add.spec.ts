@@ -45,6 +45,13 @@ async function instrumentBootstrap() {
       (globalThis as any).__quickAddBootstrapCount += 1;
       return original(...args);
     });
+    const detail = handlers.get("gastronomy:getOrderPrintState")!;
+    (globalThis as any).__quickAddProjections = 0;
+    handlers.set("gastronomy:getOrderPrintState", async (...args: unknown[]) => {
+      if ((args[1] as { includeConfirmation?: boolean })?.includeConfirmation)
+        (globalThis as any).__quickAddProjections += 1;
+      return detail(...args);
+    });
   });
 }
 
@@ -71,6 +78,23 @@ test("producto simple se agrega de inmediato por clic/Enter; repetición rápida
   await search.press("Enter");
   await expect(quantity).toHaveValue("2");
   await expect(search).toBeFocused();
+});
+
+test("dos Enter tras una búsqueda no agregan otro producto; el próximo código funciona sin demora", async () => {
+  const editor = await openOrder(51);
+  const search = editor.getByPlaceholder(/Código, nombre, categoría/);
+  await search.fill("GAS15");
+  await search.press("Enter");
+  const quantity = editor.getByLabel("Cantidad de Gaseosa 1,5 L");
+  await expect(quantity).toHaveValue("1");
+  await expect(search).toHaveValue("");
+
+  await search.press("Enter");
+  await search.fill("EMPC");
+  await search.press("Enter");
+  await expect(editor.getByLabel("Cantidad de Empanada de carne")).toHaveValue("1");
+  await expect(quantity).toHaveValue("1");
+  await expect(editor.locator(".order-editor-items article")).toHaveCount(2);
 });
 
 test("una búsqueda nueva durante una respuesta demorada se conserva al terminar el alta anterior", async () => {
@@ -206,6 +230,8 @@ test("el alta de borrador evita bootstrap; confirmar refresca y una edición con
       ],
     });
   });
+  // The fixture created the product through IPC, outside the renderer cache.
+  await page.reload();
   const editor = await openOrder(49);
   const search = editor.getByPlaceholder(/Código, nombre, categoría/);
   const quickAdd = editor.locator('[id^="order-editor-product-"]').filter({ hasText: product.name });
@@ -237,14 +263,17 @@ test("el alta de borrador evita bootstrap; confirmar refresca y una edición con
   }, product.id);
   expect(state.stock).toBe(2000);
 
-  // Confirmed orders intentionally take the full-refresh path, and stock is consumed
-  // by confirmed edits as well as by the initial confirmation.
+  // Simple additions to confirmed tables now refresh stock via the order
+  // projection, not another full bootstrap.
   const confirmedRefreshes = await bootstrapCount();
+  const projections = () => app.evaluate(() => (globalThis as any).__quickAddProjections as number);
+  const previousProjections = await projections();
   await search.fill(product.code!);
   await expect(quickAdd).toHaveCount(1);
   await quickAdd.click();
   await expect(editor.getByLabel(`Cantidad de ${product.name}`)).toHaveValue("4");
-  await expect.poll(bootstrapCount).toBeGreaterThan(confirmedRefreshes);
+  await expect.poll(projections).toBeGreaterThan(previousProjections);
+  expect(await bootstrapCount()).toBe(confirmedRefreshes);
   const updatedState = await page.evaluate(async (productId) => {
     const data = await window.gastronomy.bootstrap();
     return { stock: data.products.find((candidate) => candidate.id === productId)!.stockMinor };

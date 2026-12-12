@@ -35,6 +35,7 @@ import {
 } from "@gastronomy/ui";
 import { bootstrapKey, useApiMutation } from "../api";
 import { OrderEditor } from "../components/order-editor";
+import { DiningGuestsInput, parseDiningGuests } from "../components/dining-guests";
 import { TableFloorPlan } from "../components/table-floor-plan";
 import { OperationDialog, OperationFooter, OperationNote, OperationSection } from "../components/operation-dialog";
 import { OperationReview } from "../components/operation-review";
@@ -54,8 +55,10 @@ import {
 import { filterClosedTableOrders } from "../closed-tables-history";
 import { cacheEnsuredTable, cacheOpenedTableOrder } from "../table-opening-cache";
 import { formatServiceAge, getServiceAge, sortByOldestService } from "../salon-service";
+import { useLicenseStatus } from "../hooks/use-license-status";
+import { SortHeader, useTableSort } from "../components/table-sort";
 
-type OpenTableInput = { tableId: string; waiterUserId: string };
+type OpenTableInput = { tableId: string; waiterUserId: string; diningGuests?: number | null };
 const waiterRoleLabels = {
   WAITER: "Mozo",
   MANAGER: "Supervisor",
@@ -90,6 +93,8 @@ function useOpenTableMutation(callbacks: {
 }
 
 export function TablesPage({ data }: { data: BootstrapDto }) {
+  const license = useLicenseStatus();
+  const canStartSales = license.data?.canOperate === true;
   const workspaceActive = useWorkspaceActive();
   const pageRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef<number>(0);
@@ -142,6 +147,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   );
   const openingRequestPending = useRef(false);
   const [waiterUserId, setWaiterUserId] = useState("");
+  const [diningGuests, setDiningGuests] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [tableMessage, setTableMessage] = useState<string | null>(null);
   const [deletingTable, setDeletingTable] = useState<RestaurantTableDto | null>(
@@ -249,21 +255,28 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
       eligibleWaiters.find((user) => user.id === data.currentUser.id) ??
       eligibleWaiters[0];
     setWaiterUserId(preferred?.id ?? "");
+    setDiningGuests("");
     setOpeningTable(table);
   };
   const liveOpeningTable = openingTable && tables.find(t => t.id === openingTable.id);
   const openingState = !liveOpeningTable ? "No disponible" : liveOpeningTable.currentOrderId ? "Ocupada" : "Libre";
   const openingSector = liveOpeningTable && data.tableSectors.find(s => s.id === liveOpeningTable.sectorId);
   const openingBlock = !data.cashSession ? "Abrí caja para iniciar una mesa."
+    : !canStartSales ? "La licencia no permite iniciar nuevas mesas."
     : openingState !== "Libre" ? "Esta mesa ya no está libre."
     : !eligibleWaiters.length ? "No hay responsables activos para asignar." : null;
   const canConfirmOpening = !openingBlock && !createOrder.isPending && eligibleWaiters.some(u => u.id === waiterUserId);
   const confirmOpening = () => {
     if (!liveOpeningTable || !canConfirmOpening || openingRequestPending.current) return;
+    const guests = parseDiningGuests(diningGuests);
+    if (guests === undefined) {
+      setError("Ingresá un número entero entre 1 y 999, o dejalo vacío.");
+      return;
+    }
     // Enter and click can both submit before React renders the pending state.
     openingRequestPending.current = true;
     setError(null);
-    createOrder.mutate({ tableId: liveOpeningTable.id, waiterUserId });
+    createOrder.mutate({ tableId: liveOpeningTable.id, waiterUserId, diningGuests: guests });
   };
   const cancelOpening = () => {
     if (openingRequestPending.current || createOrder.isPending) return;
@@ -339,7 +352,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
 
       {view !== "CLASSIC" && <div className="salon-standalone-toolbar">{toolbar}</div>}
       {view === "CLASSIC" ? (
-        <SalonClassicTables tables={visibleTables} orders={data.orders} canOpenTables={Boolean(data.cashSession)}
+        <SalonClassicTables tables={visibleTables} orders={data.orders} canOpenTables={Boolean(data.cashSession) && canStartSales}
           onOpenTable={activateTable} toolbar={toolbar} emptyMessage={emptyMessage} />
       ) : view === "PLAN" ? (
         <TableFloorPlan
@@ -355,7 +368,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
           tables={visibleTables}
           orders={data.orders}
           canEditOrders={data.currentUser.permissions.includes("orders.edit") || data.currentUser.permissions.includes("*")}
-          canOpenTables={Boolean(data.cashSession)}
+          canOpenTables={Boolean(data.cashSession) && canStartSales}
           pending={markServed.isPending}
           onOpenTable={activateTable}
           onMarkServed={(orderId, expectedServiceRevision) => markServed.mutate({ orderId, expectedServiceRevision })}
@@ -477,6 +490,9 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
               </Select>
             </Field>
           </OperationSection>
+          <OperationSection title="Comensales">
+            <DiningGuestsInput value={diningGuests} onChange={setDiningGuests} disabled={createOrder.isPending || Boolean(openingBlock)} />
+          </OperationSection>
           {(error || openingBlock) && !createOrder.isPending ? (
             <p
               role="alert"
@@ -509,6 +525,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         data={data}
         orderId={selectedOrderId}
         fallbackOrder={selectedOrderSnapshot}
+        canEditDiningGuests={data.currentUser.permissions.includes("orders.edit") || data.currentUser.permissions.includes("*")}
         onClose={() => {
           setSelectedOrderId(null);
           setSelectedOrderSnapshot(null);
@@ -563,6 +580,7 @@ function SalonServiceList({
   onOpenTable(table: RestaurantTableDto): void;
   onMarkServed(orderId: string, expectedServiceRevision: number): void;
 }) {
+  const sort = useTableSort();
   const workspaceActive = useWorkspaceActive();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -591,20 +609,35 @@ function SalonServiceList({
         .map((table) => ({ table, order: null as ServiceTrackedOrder | null })),
     ];
   }, [tables, orders]);
+  const sortedRows = sort.rows(rows, {
+    table: (row) => row.table.number,
+    order: (row) => row.order?.number ?? null,
+    products: (row) => row.order?.items?.map((item) => item.productNameSnapshot).join(", ") ?? null,
+    service: ({ order }) => order?.servicePendingSince && !order.servedAt
+      ? now - Date.parse(order.servicePendingSince) : null,
+    total: (row) => row.order ? row.table.currentTotalMinor : null,
+  });
 
   if (!rows.length) {
     return <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">No hay mesas para mostrar.</p>;
   }
 
   return (
-    <Card className="overflow-hidden">
+    <Card className="min-w-0 overflow-hidden">
       <div className="max-h-[620px] overflow-auto">
-        <table aria-label="Mesas en lista" className="dn-table min-w-[850px]">
+        <table aria-label="Mesas en lista" className="dn-table salon-service-list-table">
           <thead>
-            <tr><th>Mesa</th><th>Pedido / mozo</th><th>Productos</th><th>Tiempo de servicio</th><th className="text-right">Total</th><th className="text-right">Acciones</th></tr>
+            <tr>
+              <SortHeader sort={sort} column="table">Mesa</SortHeader>
+              <SortHeader sort={sort} column="order">Pedido / mozo</SortHeader>
+              <SortHeader sort={sort} column="products">Productos</SortHeader>
+              <SortHeader sort={sort} column="service">Tiempo de servicio</SortHeader>
+              <SortHeader sort={sort} column="total" className="text-right">Total</SortHeader>
+              <th className="text-right">Acciones</th>
+            </tr>
           </thead>
           <tbody>
-            {rows.map(({ table, order }) => {
+            {sortedRows.map(({ table, order }) => {
               const occupied = Boolean(order);
               const age = order ? getServiceAge(order, now) : "neutral";
               const hasItems = Boolean(order?.items?.length);
@@ -622,9 +655,9 @@ function SalonServiceList({
                   : "bg-slate-50 text-slate-700";
               return (
                 <tr key={table.id} className={age === "late" ? "bg-rose-50/70" : age === "pending" ? "bg-amber-50/70" : undefined}>
-                  <td className="whitespace-nowrap font-extrabold">Mesa {table.number}{table.name ? <p className="text-xs font-medium text-slate-600">{table.name}</p> : null}</td>
-                  <td className="whitespace-nowrap">{order ? <><strong>#{order.number}</strong><p className="text-xs text-slate-600">{table.waiterName || "Sin mozo"} · {formatTime(order.createdAt)}</p></> : <Badge tone="green">Libre</Badge>}</td>
-                  <td className="max-w-[300px]">{hasItems ? <div className="space-y-0.5 text-xs">{order!.items!.map((item) => <p key={item.id} className="truncate">{item.quantity}× {item.productNameSnapshot}</p>)}</div> : <span className="text-xs italic text-slate-600">{occupied ? "Sin productos" : "—"}</span>}</td>
+                  <td className="font-extrabold">Mesa {table.number}{table.name ? <p className="text-xs font-medium text-slate-600">{table.name}</p> : null}</td>
+                  <td>{order ? <><strong>#{order.number}</strong><p className="text-xs text-slate-600">{table.waiterName || "Sin mozo"} · <span className="whitespace-nowrap">{formatTime(order.createdAt)}</span></p></> : <Badge tone="green">Libre</Badge>}</td>
+                  <td>{hasItems ? <div className="space-y-0.5 text-xs">{order!.items!.map((item) => <p key={item.id}>{item.quantity}× {item.productNameSnapshot}</p>)}</div> : <span className="text-xs italic text-slate-600">{occupied ? "Sin productos" : "—"}</span>}</td>
                   <td>
                     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${color}`}>
                       {order?.servedAt ? <CheckCircle size={13} weight="fill" /> : <Clock size={13} />}
@@ -667,6 +700,8 @@ function QuickEntry({
   removedEvent?: { tableId: string; revision: number } | null;
   isEditorOpen?: boolean;
 }) {
+  const license = useLicenseStatus();
+  const canStartSales = license.data?.canOperate === true;
   const queryClient = useQueryClient();
   const workspaceActive = useWorkspaceActive();
   const workspaceActiveRef = useRef(workspaceActive);
@@ -754,38 +789,20 @@ function QuickEntry({
         product,
         name: normalizeSearch(product.name),
         code: normalizeSearch(product.code ?? ""),
-        id: normalizeSearch(product.id),
       })),
     [sortedActiveProducts],
   );
   const quickCodeOptions = useMemo(() => {
     if (step !== "ITEM" || sortedActiveProducts.length === 0) return [];
-    if (sortedActiveProducts.length <= 100) {
-      return sortedActiveProducts.flatMap((product) => [
-        ...(product.code
-          ? [
-              {
-                key: `${product.id}-code`,
-                value: product.code,
-                label: product.name,
-              },
-            ]
-          : []),
-        {
-          key: `${product.id}-id`,
-          value: product.id,
-          label: product.name,
-        },
-      ]);
-    }
-    const codeQuery = normalizeSearch(productCode);
+    // El lector aún puede ingresar una referencia exacta, pero no la ofrecemos como código comercial.
+    const codeQuery = sortedActiveProducts.length > 100 ? normalizeSearch(productCode) : "";
+    const limit = sortedActiveProducts.length > 100 ? 80 : 100;
     const options: Array<{ key: string; value: string; label: string }> = [];
     for (const entry of searchableActiveProducts) {
-      if (options.length >= 80) break;
+      if (options.length >= limit) break;
       if (
         codeQuery &&
         !entry.code.includes(codeQuery) &&
-        !entry.id.includes(codeQuery) &&
         !entry.name.includes(codeQuery)
       ) {
         continue;
@@ -797,13 +814,7 @@ function QuickEntry({
           value: product.code,
           label: product.name,
         });
-        if (options.length >= 80) break;
       }
-      options.push({
-        key: `${product.id}-id`,
-        value: product.id,
-        label: product.name,
-      });
     }
     return options;
   }, [step, sortedActiveProducts, searchableActiveProducts, productCode]);
@@ -999,7 +1010,7 @@ function QuickEntry({
   );
 
   const submitTable = async () => {
-    if (tableAdvanceRef.current || ensureTable.isPending) return;
+    if (!canStartSales || tableAdvanceRef.current || ensureTable.isPending) return;
     tableAdvanceRef.current = true;
     if (!data.cashSession) {
       fail("Abrí caja antes de iniciar una mesa.", tableRef);
@@ -1130,6 +1141,7 @@ function QuickEntry({
 
   const matchCode = (value: string) => {
     const normalized = value.trim().toLocaleLowerCase("es-AR");
+    if (!normalized) return undefined;
     return activeProducts.find(
       (product) =>
         product.code?.toLocaleLowerCase("es-AR") === normalized ||
@@ -1157,14 +1169,14 @@ function QuickEntry({
   };
   const chooseProduct = (product: BootstrapDto["products"][number]) => {
     setSelectedProductId(product.id);
-    setProductCode(product.code || product.id);
+    setProductCode(product.code ?? "");
     setProductName(product.name);
     setProductPrice(product);
     setError(null);
   };
   const previewProduct = (product: BootstrapDto["products"][number]) => {
     setSelectedProductId(product.id);
-    setProductCode(product.code || product.id);
+    setProductCode(product.code ?? "");
     setProductPrice(product);
     setError(null);
   };
@@ -1247,7 +1259,7 @@ function QuickEntry({
     const product =
       selectedProduct ?? matchCode(productCode) ?? matchName(productName);
     if (!product) {
-      fail("No existe un producto con ese código, ID o nombre.", codeRef);
+      fail("No existe un producto con ese código o nombre.", codeRef);
       return;
     }
     const catalogPrice = priceForProduct(product);
@@ -1481,7 +1493,7 @@ function QuickEntry({
                 type="button"
                 variant="secondary"
                 className="h-9 w-full sm:col-span-3"
-                disabled={!waiterUserId || busy}
+                disabled={!waiterUserId || busy || !canStartSales}
                 onClick={() => void submitWaiter()}
               >
                 Abrir mesa
@@ -1566,7 +1578,7 @@ function QuickEntry({
                   />
                 </Field>
                 <Field
-                  label="Código / ID"
+                  label="Código"
                   className="sm:col-span-1 lg:col-span-2"
                 >
                   <Input
@@ -1717,7 +1729,7 @@ function QuickEntry({
                                   {product.name}
                                 </strong>
                                 <span className="text-xs text-slate-600">
-                                  {product.code || product.id} ·{" "}
+                                  {product.code && `${product.code} · `}
                                   {product.categoryName}
                                 </span>
                               </span>
@@ -1753,7 +1765,7 @@ function QuickEntry({
                   <Input
                     ref={priceRef}
                     inputMode="decimal"
-                    disabled={!selectedProduct || busy}
+                    disabled={!selectedProduct || busy || !canStartSales}
                     value={unitPrice}
                     onFocus={(event) => event.currentTarget.select()}
                     onChange={(event) => {
@@ -1786,6 +1798,7 @@ function QuickEntry({
                   type="submit"
                   className="h-9 w-full sm:col-span-1 lg:col-span-3"
                   disabled={
+                    !canStartSales ||
                     !quantity ||
                     !selectedProduct ||
                     enteredPriceMinor == null ||
@@ -1930,6 +1943,7 @@ function ClosedTablesHistorySection({
   onSelectOrder: (orderId: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const sort = useTableSort();
 
   const allClosedOrders = useMemo(
     () => filterClosedTableOrders(orders, cashSessionId, ""),
@@ -1940,6 +1954,16 @@ function ClosedTablesHistorySection({
     () => filterClosedTableOrders(orders, cashSessionId, query),
     [orders, cashSessionId, query],
   );
+  const sortedOrders = sort.rows(filteredOrders, {
+    table: (order) => order.tableNumber ?? null,
+    order: (order) => order.number,
+    waiter: (order) => order.waiterName ?? "",
+    products: (order) => order.items?.map((item) => item.productNameSnapshot).join(", ") ?? "",
+    payment: (order) => order.payments?.filter((payment) => payment.status !== "REFUNDED").map((payment) => payment.methodName).join(", "),
+    closure: (order) => new Date(order.updatedAt),
+    total: (order) => order.totalMinor,
+    status: (order) => order.operationalStatus === "CANCELLED" ? "Cancelada" : "Cobrada",
+  });
 
   const totalBilledMinor = useMemo(
     () =>
@@ -1996,19 +2020,19 @@ function ClosedTablesHistorySection({
           <table className="dn-table min-w-[780px]">
             <thead>
               <tr>
-                <th className="whitespace-nowrap">Mesa</th>
-                <th className="whitespace-nowrap">Pedido</th>
-                <th className="whitespace-nowrap">Mozo</th>
-                <th className="min-w-[200px]">Productos vendidos</th>
-                <th className="whitespace-nowrap">Medio de pago</th>
-                <th className="whitespace-nowrap">Cierre</th>
-                <th className="whitespace-nowrap text-right">Total</th>
-                <th className="whitespace-nowrap">Estado</th>
+                <SortHeader sort={sort} column="table" className="whitespace-nowrap">Mesa</SortHeader>
+                <SortHeader sort={sort} column="order" className="whitespace-nowrap">Pedido</SortHeader>
+                <SortHeader sort={sort} column="waiter" className="whitespace-nowrap">Mozo</SortHeader>
+                <SortHeader sort={sort} column="products" className="min-w-[200px]">Productos vendidos</SortHeader>
+                <SortHeader sort={sort} column="payment" className="whitespace-nowrap">Medio de pago</SortHeader>
+                <SortHeader sort={sort} column="closure" className="whitespace-nowrap">Cierre</SortHeader>
+                <SortHeader sort={sort} column="total" className="whitespace-nowrap text-right">Total</SortHeader>
+                <SortHeader sort={sort} column="status" className="whitespace-nowrap">Estado</SortHeader>
                 <th className="w-28 whitespace-nowrap text-right"></th>
               </tr>
             </thead>
             <tbody>
-              {filteredOrders.map((order) => {
+              {sortedOrders.map((order) => {
                 const isCancelled = order.operationalStatus === "CANCELLED";
                 const activePayments = order.payments?.filter(
                   (payment) => payment.status !== "REFUNDED",

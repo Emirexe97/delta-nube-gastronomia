@@ -148,15 +148,16 @@ test("Salón: autocomplete normaliza nombre, permite selección manual y no cobr
   expect(report.session.expectedAmountMinor).toBe(1_000_000);
 });
 
-test("Ingresar cuenta limpia sólo efectivo automático y explica exceso sin ofrecer vuelto", async () => {
+test("Pago mixto no arrastra efectivo automático y explica el exceso en cuenta sin ofrecer vuelto", async () => {
   const setup = await seed("TAKEAWAY", true);
   await page.getByRole("button", { name: /Cobrar.*F8/ }).click();
   const modal = page.getByRole("dialog", { name: "Cobrar pedido", exact: true });
   await modal.getByRole("button", { name: "Pago mixto", exact: true }).click();
   await modal.getByLabel("Cuenta corriente", { exact: true }).fill("0");
-  await expect(modal.getByLabel("Efectivo", { exact: true })).toHaveValue(String(setup.total / 100));
+  await expect(modal.getByLabel("Efectivo", { exact: true })).toHaveValue("");
+  await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeDisabled();
   await modal.getByLabel("Cuenta corriente", { exact: true }).fill(String(setup.total / 100));
-  await expect(modal.getByLabel("Efectivo", { exact: true })).toHaveValue("0");
+  await expect(modal.getByLabel("Efectivo", { exact: true })).toHaveValue("");
   await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeEnabled();
   await modal.getByLabel("Cuenta corriente", { exact: true }).fill(String((setup.total + 100) / 100));
   await expect(modal.getByRole("button", { name: "Confirmar cobro" })).toBeDisabled();
