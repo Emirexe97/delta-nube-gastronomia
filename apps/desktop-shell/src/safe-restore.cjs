@@ -1,6 +1,6 @@
 const fs = require("node:fs/promises");
 const { basename, dirname, join, resolve } = require("node:path");
-const { createValidatedBackup } = require("./safe-backup.cjs");
+const { createValidatedBackup, publishCompleteFile } = require("./safe-backup.cjs");
 
 async function cleanOwnedDirectory(directory, parent, prefix) {
   if (
@@ -62,18 +62,32 @@ async function restoreValidatedCopy({
     recoveryReady = true;
     // Do not close or replace the live database before its recovery copy is validated.
     await close();
+    let replaced = false;
     try {
+      // close() attempts a TRUNCATE checkpoint. If a second connection kept
+      // it from completing, leave the original database AND its WAL together.
+      const wal = await fs.stat(`${databasePath}-wal`).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (wal?.size) throw new Error("Todavía hay operaciones pendientes de guardar.");
       await fs.rm(`${databasePath}-wal`, { force: true });
       await fs.rm(`${databasePath}-shm`, { force: true });
-      await fs.copyFile(stagedSource, databasePath);
+      await publishCompleteFile(stagedSource, databasePath);
+      replaced = true;
       await open();
     } catch (error) {
       try {
-        // An unsuccessful open may have created sidecars; they belong to the failed source.
-        await close();
-        await fs.rm(`${databasePath}-wal`, { force: true });
-        await fs.rm(`${databasePath}-shm`, { force: true });
-        await fs.copyFile(recoveryPath, databasePath);
+        if (replaced) {
+          // Only the failed replacement's sidecars are disposable. Keep the
+          // recovery snapshot even if publishing the rollback also fails.
+          await close();
+          const rollback = join(stagingDirectory, "rollback.sqlite");
+          await fs.copyFile(recoveryPath, rollback);
+          await fs.rm(`${databasePath}-wal`, { force: true });
+          await fs.rm(`${databasePath}-shm`, { force: true });
+          await publishCompleteFile(rollback, databasePath);
+        }
         await open();
       } catch (rollbackError) {
         throw new Error(

@@ -209,17 +209,49 @@ test("open failure rolls back to retained recovery copy and cleans staging", asy
   );
 });
 
+test("neither replacement nor rollback writes directly over the live file", async (t) => {
+  const paths = await setup(t);
+  const copy = fs.copyFile;
+  const directWrites = [];
+  let opens = 0;
+  fs.copyFile = async (source, target, ...args) => {
+    if (target === paths.databasePath) directWrites.push(source);
+    return copy(source, target, ...args);
+  };
+  try {
+    await assert.rejects(restoreValidatedCopy(opts(paths, {
+      open: async () => {
+        if (++opens === 1) throw new Error("simulated failed open");
+      },
+    })), /recuperaron los datos anteriores/);
+  } finally {
+    fs.copyFile = copy;
+  }
+  assert.equal(opens, 2);
+  assert.equal(await fs.readFile(paths.databasePath, "utf8"), "current-data");
+  assert.deepEqual(directWrites, []);
+});
+
+test("a remaining WAL stops replacement without discarding its pending bytes", async (t) => {
+  const paths = await setup(t);
+  const wal = paths.databasePath + "-wal";
+  await fs.writeFile(wal, "pending bytes");
+  await assert.rejects(restoreValidatedCopy(opts(paths)), /recuperaron los datos anteriores/);
+  assert.equal(await fs.readFile(paths.databasePath, "utf8"), "current-data");
+  assert.equal(await fs.readFile(wal, "utf8"), "pending bytes");
+});
+
 test("replacement write failure recovers the prior file without deleting its recovery snapshot", async (t) => {
   const paths = await setup(t);
-  const originalCopy = fs.copyFile;
+  const originalRename = fs.rename;
   let reopened = false;
-  fs.copyFile = async (source, destination, ...args) => {
+  fs.rename = async (source, destination, ...args) => {
     if (
       String(source).includes(".gastronomy-restore-") &&
       destination === paths.databasePath
     )
       throw new Error("controlled replacement write failure");
-    return originalCopy(source, destination, ...args);
+    return originalRename(source, destination, ...args);
   };
   try {
     await assert.rejects(
@@ -237,7 +269,7 @@ test("replacement write failure recovers the prior file without deleting its rec
       },
     );
   } finally {
-    fs.copyFile = originalCopy;
+    fs.rename = originalRename;
   }
   assert.equal(reopened, true);
   assert.equal(await fs.readFile(paths.databasePath, "utf8"), "current-data");

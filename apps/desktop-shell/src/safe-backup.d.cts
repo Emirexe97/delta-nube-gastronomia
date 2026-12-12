@@ -1,3 +1,8 @@
+export function publishCompleteFile(
+  staged: string,
+  target: string,
+): Promise<void>;
+
 export function createValidatedBackup(
   destination: string,
   operations: {

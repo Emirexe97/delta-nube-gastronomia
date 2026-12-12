@@ -1,6 +1,18 @@
 const fs = require("node:fs/promises");
 const { basename, dirname, join, resolve } = require("node:path");
 
+// Stage on the target volume and flush before replacing the old name. Never
+// truncate the active database or the last good backup to publish a copy.
+async function publishCompleteFile(staged, target) {
+  const file = await fs.open(staged, "r+");
+  try {
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await fs.rename(staged, target);
+}
+
 async function createValidatedBackup(destination, { backupTo, validate }) {
   const target = resolve(destination);
   const parent = dirname(target);
@@ -13,7 +25,7 @@ async function createValidatedBackup(destination, { backupTo, validate }) {
     await validate(temporaryFile);
     // Same directory/filesystem: publish only the complete, validated file.
     // Never unlink the existing destination, including if rename fails.
-    await fs.rename(temporaryFile, target);
+    await publishCompleteFile(temporaryFile, target);
   } finally {
     if (
       dirname(resolve(temporaryDirectory)) === parent &&
@@ -32,4 +44,4 @@ async function createValidatedBackup(destination, { backupTo, validate }) {
   }
 }
 
-module.exports = { createValidatedBackup };
+module.exports = { createValidatedBackup, publishCompleteFile };
