@@ -17,13 +17,13 @@ La portada no acepta pedidos ni crea una carta al registrar una cuenta. El local
 
 La barra lateral expandida usa el símbolo a la izquierda y la marca a la derecha. La barra contraída, la pestaña del navegador y los íconos de Windows y Mac usan sólo el símbolo. El POS no descarga la marca de Internet.
 
-Los originales son `simbolo.png` y `marca.png` en `apps/gastronomy-portal/public/portal-assets/`. Después de reemplazarlos, ejecutar desde la raíz `node apps/desktop-shell/scripts/generate-brand-assets.mjs` para actualizar las copias del renderer y los tres recursos nativos (PNG, ICO e ICNS). Comprobar con `node --test apps/desktop-shell/scripts/brand-assets.test.mjs`. Esto no crea una versión ni un instalador.
+Los originales están en `apps/gastronomy-portal/`: `brand/simbolo-original.png` (248 × 248, fuera del sitio público) y `public/portal-assets/marca.png`. Ejecutar desde la raíz `node apps/desktop-shell/scripts/generate-brand-assets.mjs` para generar los íconos nativos (PNG, ICO e ICNS) y actualizar el portal y el POS. El archivo público `portal-assets/simbolo.png` es el mismo PNG transparente que usa la ventana del programa; no reemplazarlo por el original con fondo blanco. Comprobar con `node --test apps/desktop-shell/scripts/brand-assets.test.mjs`. Esto no crea una versión ni un instalador.
 
 ## Desde el POS
 
 Las tres capturas ampliables de Salón, Pedidos y Caja se toman del renderer en **modo demostración**, nunca de un perfil de cliente. Para renovarlas, iniciar `pnpm --filter @gastronomy/web dev:demo --port 5178 --strictPort` en una terminal. En otra, ejecutar `node scripts/capture-portal-pos.mjs` (requiere Chromium de Playwright y FFmpeg). Revisar los tres WebP resultantes y detener el servidor. El empaquetado de licencias copia sólo los recursos compartidos de marca; las capturas se sirven desde el portal.
 
-1. Entrar a **Configuración → Página web**. Elegir el nombre de la web y el WhatsApp, y tocar **Solicitar página web**. En el primer registro también se puede pedir desde **Configuración → Licencia**. No hace falta emparejar con un código ni crear una cuenta aparte. El alta respeta la aprobación existente y la disponibilidad del nombre. [Alta y operación del servicio](WEB_SITES_REGISTRATION.md).
+1. Entrar a **Configuración → Página web**. Elegir el nombre de la web y el WhatsApp, y tocar **Solicitar página web**. En una instalación nueva se inicia sesión al abrir el programa. No hace falta emparejar con un código ni crear una cuenta aparte. El alta respeta la aprobación existente y la disponibilidad del nombre. [Alta y operación del servicio](WEB_SITES_REGISTRATION.md).
 2. Cuando la página esté **Activa**, **Abrir carta** usa el navegador predeterminado; **Copiar enlace** copia sólo la dirección pública; **Descargar QR** abre «Guardar como» para elegir dónde guardar la imagen PNG. Si se cancela, no se escribe nada. Funciona con diseño estándar o exclusivo.
 3. Imprimir el QR dejando su margen blanco intacto. Apunta a la URL del comercio (no a una captura del menú), por lo que cambiar productos o precios no requiere reimprimirlo. El POS genera la imagen sin enviar datos a un proveedor de QR.
 

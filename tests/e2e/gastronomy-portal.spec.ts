@@ -58,6 +58,14 @@ async function servePortal(page: Page) {
   });
   return { unexpected, loaded };
 }
+
+async function expectPortalIcon(page: Page) {
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute(
+    "href",
+    "/portal-assets/simbolo.png?v=2",
+  );
+}
+
 for (const width of [320, 375, 390, 1280]) {
   test(`portada, carta ilustrativa y ayuda sin registro (${width}px)`, async ({
     page,
@@ -72,10 +80,7 @@ for (const width of [320, 375, 390, 1280]) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "Una carta online. Menos vueltas.",
     );
-    await expect(page.locator('link[rel="icon"]')).toHaveAttribute(
-      "href",
-      "/portal-assets/simbolo.png",
-    );
+    await expectPortalIcon(page);
     const symbol = page.locator('.brand img[src="/portal-assets/simbolo.png"]');
     const wordmark = page.locator('.brand img[src="/portal-assets/marca.png"]');
     await expect(symbol).toHaveCount(1);
@@ -141,6 +146,7 @@ for (const width of [320, 375, 390, 1280]) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "La Esquina Verde",
     );
+    await expectPortalIcon(page);
     await expect(page.getByText(/precios ilustrativos/i)).toBeVisible();
     await expect(page.locator("form, input, script")).toHaveCount(0);
     await fits();
@@ -148,6 +154,7 @@ for (const width of [320, 375, 390, 1280]) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "Configurá y compartí tu página web.",
     );
+    await expectPortalIcon(page);
     await expect(page.getByText("Descargar QR", { exact: true })).toBeVisible();
     await fits();
     await page
@@ -178,6 +185,7 @@ for (const width of [320, 390, 1280])
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
     const assertPortalHeader = async (currentPath: string) => {
+      await expectPortalIcon(page);
       const brand = page.locator("header .brand");
       await expect(brand).toHaveAttribute("href", "/");
       await expect(brand).not.toHaveAttribute("aria-current", "page");
@@ -212,7 +220,7 @@ for (const width of [320, 390, 1280])
     ).toBeVisible();
     await page.getByRole("link", { name: "Crear cuenta", exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Probá gratis 30 días" }),
+      page.getByRole("heading", { name: "Probá gratis 20 días" }),
     ).toBeVisible();
     await assertPortalHeader("/registro/");
     await fits();
@@ -224,7 +232,7 @@ for (const width of [320, 390, 1280])
     await fits();
     await page.getByRole("link", { name: "Crear cuenta" }).first().click();
     await expect(
-      page.getByRole("heading", { name: "Probá gratis 30 días" }),
+      page.getByRole("heading", { name: "Probá gratis 20 días" }),
     ).toBeVisible();
     await page.getByRole("link", { name: "Descargar el programa" }).click();
     await expect(

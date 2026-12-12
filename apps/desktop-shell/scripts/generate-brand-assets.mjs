@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const shell = fileURLToPath(new URL("../", import.meta.url));
-const source = join(shell, "../gastronomy-portal/public/portal-assets");
+const portal = join(shell, "../gastronomy-portal");
+const assets = join(portal, "public/portal-assets");
 const renderer = join(shell, "../gastronomy-web/src/assets/brand");
 const native = join(shell, "build/icons");
 // Use the same pinned encoder as electron-builder (no image editor or OS-specific SDK).
@@ -28,10 +29,7 @@ try {
     mkdir(renderer, { recursive: true }),
     mkdir(native, { recursive: true }),
   ]);
-  for (const part of ["simbolo.png", "marca.png"]) {
-    await copyFile(join(source, part), join(renderer, part));
-  }
-  const symbol = await readFile(join(source, "simbolo.png"));
+  const symbol = await readFile(join(portal, "brand/simbolo-original.png"));
   // The supplied 248px tile was on white paper. Clip only its exterior corners;
   // the white cloud, orange cutlery and original pixels inside are untouched.
   const wrap = (
@@ -55,6 +53,11 @@ try {
       join(outDir, name),
       join(native, "app-icon." + (format === "set" ? "png" : format)),
     );
+  }
+  // Favicons cannot use CSS clipping. Publish the same transparent tile as Electron.
+  await copyFile(join(native, "app-icon.png"), join(assets, "simbolo.png"));
+  for (const part of ["simbolo.png", "marca.png"]) {
+    await copyFile(join(assets, part), join(renderer, part));
   }
 } finally {
   await rm(temp, { recursive: true, force: true });

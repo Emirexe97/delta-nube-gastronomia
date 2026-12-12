@@ -16,6 +16,27 @@ test("the renderer uses the portal's exact two original brand assets", async () 
   }
 });
 
+test("the favicon shares the transparent window icon, with no white rim", async () => {
+  const symbol = await read(source + "simbolo.png");
+  const { width, height, data } = PNG.sync.read(symbol);
+  for (const x of [0, width - 1])
+    for (const y of [0, height - 1])
+      assert.equal(data[(y * width + x) * 4 + 3], 0, "opaque favicon corner");
+
+  // Check the outer band on a dark tab, away from the white cloud.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (Math.min(x, y, width - 1 - x, height - 1 - y) >= width * 0.05)
+        continue;
+      const i = (y * width + x) * 4;
+      const alpha = data[i + 3] / 255;
+      const light = Math.min(data[i], data[i + 1], data[i + 2]);
+      assert.ok(light * alpha + 32 * (1 - alpha) < 80, `white rim at ${x},${y}`);
+    }
+  }
+  assert.ok(symbol.equals(await read("build/icons/app-icon.png")));
+});
+
 test("native window, Windows and macOS resources contain the symbol without a wordmark", async () => {
   const { from, to } = build.extraResources.find(
     (r) => r.to === "icons/app-icon.png",
