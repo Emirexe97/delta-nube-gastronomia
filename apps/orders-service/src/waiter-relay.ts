@@ -24,6 +24,9 @@ type RelayRequest = {
   payloadHash?: string;
   pairReceiptHash?: string;
   receiptConsumed?: boolean;
+  receiptBytes?: number;
+  readDelivered?: boolean;
+  wake?: () => void;
 };
 type Challenge = { storeId: string; terminalId: string; expiresAt: number };
 type Session = { storeId: string; terminalId: string; expiresAt: number; validUntil?: "CASH_CLOSE"; cashSessionId?: string };
@@ -32,8 +35,11 @@ const digest = (v: string) => createHash("sha256").update(v).digest("hex");
 const MAX_BODY = 64 * 1024;
 const MAX_RESPONSE = 512 * 1024;
 const QUEUE_LIMIT = 32;
-const STORE_REQUEST_LIMIT = 64;
-const TOTAL_REQUEST_LIMIT = 512;
+// Reserve a worst-case response while pending. Once resolved, charge for
+// actual payload with a floor bounding even tiny receipts (1,024 per store).
+const STORE_BUDGET = 64 * MAX_RESPONSE;
+const TOTAL_BUDGET = 512 * MAX_RESPONSE;
+const MIN_RECEIPT_BYTES = 32 * 1024;
 const QUEUE_TTL_MS = 120_000;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const SESSION_LIMIT = 10_000;
@@ -126,6 +132,8 @@ export class WaiterRelay {
   private readonly publicBaseUrl: string;
   private challenges = new Map<string, Challenge>();
   private requests = new Map<string, RelayRequest>();
+  private pendingByStore = new Map<string, Set<RelayRequest>>();
+  private byKey = new Map<string, RelayRequest>();
   private sessions = new Map<string, Session>();
   private rates = new Map<string, { count: number; reset: number }>();
   constructor(
@@ -184,11 +192,25 @@ export class WaiterRelay {
     const secure = new URL(this.publicBaseUrl).protocol === "https:" ? "; Secure" : "";
     return `${SESSION_COOKIE}=${clear ? "" : token}; Path=/v1/waiter; HttpOnly; SameSite=Strict${secure}; Max-Age=${clear ? 0 : SESSION_COOKIE_MAX_AGE}`;
   }
+  private dequeue(entry: RelayRequest) {
+    const queue = this.pendingByStore.get(entry.storeId);
+    if (queue?.delete(entry) && !queue.size) this.pendingByStore.delete(entry.storeId);
+  }
+  private drop(entry: RelayRequest) {
+    this.dequeue(entry);
+    this.requests.delete(entry.id);
+    if (entry.dedupeKey) this.byKey.delete(entry.dedupeKey);
+    entry.wake?.();
+  }
   private sweep(now = Date.now()) {
     for (const [k, v] of this.challenges)
       if (v.expiresAt <= now) this.challenges.delete(k);
-    for (const [k, v] of this.requests)
-      if (v.expiresAt <= now) this.requests.delete(k);
+    // Insertion order is expiry order (same TTL); avoid scanning every
+    // retained receipt on each status poll.
+    for (const v of this.requests.values()) {
+      if (v.expiresAt > now) break;
+      this.drop(v);
+    }
     for (const [k, v] of this.sessions)
       if (v.validUntil !== "CASH_CLOSE" && v.expiresAt <= now) this.deleteSession(k);
     for (const [k, v] of this.rates) if (v.reset <= now) this.rates.delete(k);
@@ -251,20 +273,27 @@ export class WaiterRelay {
     req: Omit<RelayRequest, "id" | "createdAt" | "expiresAt">,
   ): RelayRequest {
     this.sweep();
-    if (
-      this.requests.size >= TOTAL_REQUEST_LIMIT ||
-      [...this.requests.values()].filter((x) => x.storeId === req.storeId)
-        .length >= STORE_REQUEST_LIMIT
-    )
-      fail(429, "queue_full");
-    const count = [...this.requests.values()].filter(
-      (x) =>
-        x.storeId === req.storeId &&
-        x.result === undefined &&
-        !x.error &&
-        !x.receiptConsumed,
-    ).length;
-    if (count >= QUEUE_LIMIT) fail(429, "queue_full");
+    const queue = this.pendingByStore.get(req.storeId) ?? new Set<RelayRequest>();
+    if (queue.size >= QUEUE_LIMIT) fail(429, "queue_full");
+    let storeBytes = MAX_RESPONSE, totalBytes = MAX_RESPONSE;
+    for (const entry of this.requests.values()) {
+      const bytes = entry.receiptBytes ?? MAX_RESPONSE;
+      totalBytes += bytes;
+      if (entry.storeId === req.storeId) storeBytes += bytes;
+    }
+    // Under pressure only replace already delivered reads. Never evict a
+    // pending operation, an unclaimed reply or a write's idempotency key.
+    if (storeBytes > STORE_BUDGET || totalBytes > TOTAL_BUDGET) {
+      for (const entry of this.requests.values()) {
+        if (!entry.readDelivered || !entry.receiptBytes) continue;
+        if (storeBytes > STORE_BUDGET && entry.storeId !== req.storeId) continue;
+        if (entry.storeId === req.storeId) storeBytes -= entry.receiptBytes;
+        totalBytes -= entry.receiptBytes;
+        this.drop(entry);
+        if (storeBytes <= STORE_BUDGET && totalBytes <= TOTAL_BUDGET) break;
+      }
+      if (storeBytes > STORE_BUDGET || totalBytes > TOTAL_BUDGET) fail(429, "queue_full");
+    }
     const now = Date.now();
     const entry: RelayRequest = {
       ...req,
@@ -273,7 +302,25 @@ export class WaiterRelay {
       expiresAt: now + QUEUE_TTL_MS,
     };
     this.requests.set(entry.id, entry);
+    queue.add(entry);
+    this.pendingByStore.set(entry.storeId, queue);
+    if (entry.dedupeKey) this.byKey.set(entry.dedupeKey, entry);
     return entry;
+  }
+  private waitForReply(entry: RelayRequest, res: ServerResponse) {
+    // At most one short wait per pending request. Legacy clients keep polling.
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        res.off("close", finish);
+        entry.wake = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.min(3000, entry.expiresAt - Date.now()));
+      entry.wake = finish;
+      res.once("close", finish);
+      if (res.destroyed) finish();
+    });
   }
   private requestStatus(id: string) {
     const r = this.requests.get(id);
@@ -391,7 +438,6 @@ export class WaiterRelay {
         c.expiresAt <= Date.now()
       )
         fail(401, "pairing_expired");
-      this.challenges.delete(b.challengeId);
       const entry = this.add({
         storeId: c.storeId,
         terminalId: c.terminalId,
@@ -400,6 +446,7 @@ export class WaiterRelay {
         params: { challengeId: b.challengeId, pin: b.pin },
         pairReceiptHash: digest(b.challengeId),
       });
+      this.challenges.delete(b.challengeId);
       return (send(res, 202, { requestId: entry.id }), true);
     }
     const pair = /^\/v1\/waiter\/pair\/([0-9a-f-]{36})$/.exec(pathname);
@@ -433,16 +480,9 @@ export class WaiterRelay {
           if (session.storeId === scope.storeId && session.terminalId === terminalId && session.validUntil === "CASH_CLOSE" && session.cashSessionId !== cashSessionHeader)
             this.deleteSession(key);
       }
-      const requests = [...this.requests.values()]
-        .filter(
-          (x) =>
-            x.storeId === scope.storeId &&
-            x.terminalId === terminalId &&
-            x.result === undefined &&
-            !x.error &&
-            !x.receiptConsumed &&
-            x.expiresAt > Date.now(),
-        )
+      // Idle terminals never scan other stores or the retained receipts.
+      const requests = [...(this.pendingByStore.get(scope.storeId) ?? [])]
+        .filter((x) => x.terminalId === terminalId && x.expiresAt > Date.now())
         .map((x) => ({
           requestId: x.id,
           kind: x.kind,
@@ -465,14 +505,19 @@ export class WaiterRelay {
       if (!scope.receiveInstallationId) fail(401, "unauthorized");
       const terminalId = scope.receiveInstallationId;
       if (current.terminalId !== terminalId) fail(404, "not_found");
-      if (current.result !== undefined || current.error)
+      if (current.receiptBytes !== undefined)
         return (send(res, 200, { ok: true }), true);
       const b = await body(req, MAX_RESPONSE);
+      // Another POST may have completed the same request while we read its body.
+      if (current.receiptBytes !== undefined)
+        return (send(res, 200, { ok: true }), true);
+      if (this.requests.get(current.id) !== current || current.expiresAt <= Date.now())
+        fail(404, "not_found");
+      const resultBytes = b.result === undefined ? 0 : Buffer.byteLength(JSON.stringify(b.result));
       if (
         Object.keys(b).some((k) => !["result", "error"].includes(k)) ||
         (b.error !== undefined && !validRelayError(b.error)) ||
-        (b.result !== undefined &&
-          Buffer.byteLength(JSON.stringify(b.result)) > MAX_RESPONSE)
+        resultBytes > MAX_RESPONSE
       )
         fail(400, "bad_request");
       if (b.error === undefined && b.result === undefined)
@@ -531,6 +576,9 @@ export class WaiterRelay {
       }
       current.params = null;
       current.sessionId = undefined;
+      current.receiptBytes = Math.max(MIN_RECEIPT_BYTES, resultBytes);
+      this.dequeue(current);
+      current.wake?.();
       if (
         current.sessionHash &&
         (current.method === "waiter.revoke" ||
@@ -568,9 +616,7 @@ export class WaiterRelay {
       const payloadHash = digest(
         JSON.stringify({ method: b.method, params: b.params }),
       );
-      const existing = [...this.requests.values()].find(
-        (x) => x.dedupeKey === dedupeKey,
-      );
+      const existing = this.byKey.get(dedupeKey);
       if (existing) {
         if (existing.payloadHash !== payloadHash)
           fail(409, "idempotency_conflict");
@@ -597,7 +643,15 @@ export class WaiterRelay {
       if (!s) return true;
       const r = this.requests.get(rpcStatus[1]!);
       if (!r || r.sessionHash !== s.hash) fail(404, "not_found");
+      if (req.headers.prefer === "wait=3" && r.receiptBytes === undefined && !r.wake) {
+        await this.waitForReply(r, res);
+        if (res.destroyed) return true;
+        // Session may have changed or the shift closed while waiting.
+        if (!this.sessionResponse(req, res)) return true;
+      }
       const status = this.requestStatus(r.id);
+      if (status.status !== "pending" && r.method.startsWith("waiter.get"))
+        r.readDelivered = true;
       const cookieHeaders: Record<string, string> = r.method === "waiter.revoke" && status.status === "completed"
         ? { "set-cookie": this.cookie("", true) }
         : r.method === "waiter.getState" && status.status === "completed"
@@ -611,7 +665,10 @@ export class WaiterRelay {
   }
   close() {
     this.challenges.clear();
+    for (const entry of this.requests.values()) entry.wake?.();
     this.requests.clear();
+    this.pendingByStore.clear();
+    this.byKey.clear();
     this.sessions.clear();
     this.rates.clear();
   }

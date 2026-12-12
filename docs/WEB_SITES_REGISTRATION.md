@@ -1,5 +1,7 @@
 # Alta automática de la web de pedidos
 
+Ver [operación de la carta: horarios, disponibilidad, combos, sugerencias y envío](PEDIDOS_WEB_OPERACION.md) para la configuración posterior al alta y las pruebas previas a la publicación.
+
 **Actualización local — 14/11/2026:** las licencias nacidas de la prueba pública transmiten una vigencia firmada para el subdominio; al vencer, la carta se pausa y no acepta nuevos pedidos. Una renovación verificada por el POS extiende esa vigencia. Los sitios anteriores sin fecha no cambian; suspensión administrativa y vencimiento no son lo mismo. Ver [Registro y prueba gratuita](REGISTRO_Y_PRUEBA_GRATUITA.md). Sin despliegue realizado.
 
 Cada **comercio** tiene una carta y un POS receptor. En el alta de licencia se eligen el subdominio y el WhatsApp. Cuando el equipo recibe la aprobación del negocio, registra la tienda sin crear un proyecto aparte, copiar tokens ni dar de alta DNS por cliente. Abrir sesión o crear otro empleado **no** crea otra tienda.
@@ -8,7 +10,7 @@ Cada **comercio** tiene una carta y un POS receptor. En el alta de licencia se e
 
 La [portada pública, la carta de ejemplo y la ayuda](GASTRONOMIA_PORTADA.md) no son un formulario de registro. El alta del comercio se hace en el POS.
 
-1. En **Configuración → Licencia**, escribir el nombre del negocio. «Crear mi página de pedidos» viene marcado: el POS propone un subdominio (por ejemplo, `bonis`), el responsable puede cambiarlo y completa el WhatsApp con código de país. Si todavía no quiere web, desmarca la opción. Con una instalación ya aprobada mediante el registro seguro, puede iniciar el alta más adelante en **Configuración → Página web**.
+1. Con cuenta del portal, iniciar sesión al abrir el programa y entrar en **Configuración → Página web**. Solo para instalaciones anteriores con habilitación manual: en **Configuración → Licencia**, escribir el nombre del negocio. «Crear mi página de pedidos» viene marcado: el POS propone un subdominio (por ejemplo, `bonis`), el responsable puede cambiarlo y completa el WhatsApp con código de país. Si todavía no quiere web, desmarca la opción. Con una instalación ya aprobada mediante el registro seguro, puede iniciar el alta más adelante en **Configuración → Página web**.
 2. Una vez aprobada la instalación, con conexión se asigna la dirección. Si el nombre está ocupado, elegir otro. Reintentar el mismo alta no crea una segunda tienda. Un POS con licencia antigua por código necesita vincular su identidad segura a la licencia existente: no se transfiere una web sólo porque coincidan los nombres.
 3. **Productos → Mostrar en la web** publica los artículos elegidos y sus precios de retiro y delivery. Sin productos publicados la carta queda vacía. El cliente envía una solicitud; el local puede editarla en **Pedidos → Pedidos web** antes de confirmar. La web no cobra ni confirma en nombre del local.
 4. Con la web activa, desde **Página web** se puede **Abrir carta** en el navegador, **Copiar enlace** o **Descargar QR** como PNG para imprimir o compartir.

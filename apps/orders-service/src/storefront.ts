@@ -93,7 +93,7 @@ export function createStorefrontServer(options: StorefrontOptions): {
             "content-length": Buffer.byteLength(html),
             "cache-control": "no-store",
             "content-security-policy":
-              "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+              "default-src 'self'; img-src 'self' https://tile.openstreetmap.org; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer",
           });
@@ -105,10 +105,10 @@ export function createStorefrontServer(options: StorefrontOptions): {
           return json(
             res,
             200,
-            await client.getCatalog({
+            { published: true, ...await client.getCatalog({
               storeId: options.storeId,
               siteId: options.siteId,
-            }),
+            }) },
           );
         }
         if (req.method === "POST" && url.pathname === "/api/checkout") {
@@ -125,10 +125,9 @@ export function createStorefrontServer(options: StorefrontOptions): {
             return json(res, 400, { error: "bad_request" });
           const submission = parseWebOrderSubmission(await body(req));
           if (
-            submission.deliveryFeeMinor !== 0 ||
             submission.paymentMethod !== "OTHER" ||
             submission.requestedFor ||
-            submission.items.some((item) => item.options || item.notes)
+            submission.items.some((item) => item.options)
           )
             return json(res, 400, { error: "unsupported_checkout" });
           const result = await client.submit(submission, key, {

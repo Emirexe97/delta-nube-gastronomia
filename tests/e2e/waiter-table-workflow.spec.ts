@@ -108,6 +108,53 @@ test("el flujo de mesa QR separa consumos previos, borrador e impresión por alc
   }
 });
 
+test("caja ocupada: recupera mesa y comprueba la tanda sin repetirla ni pedir PIN", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  let reads = 0, writes = 0, checks = 0;
+  let saved: Rpc | undefined;
+  try {
+    await page.route("**/v1/waiter/rpc", async route => {
+      const call = route.request().postDataJSON() as Rpc;
+      const busy = () => route.fulfill({status:429, json:{error:"queue_full"}});
+      if (call.method === "waiter.getTable" && ++reads === 1) return busy();
+      if (call.method === "waiter.submitBatch") {
+        writes++;
+        saved = call;
+        return route.abort("connectionreset");
+      }
+      if (call.method === "waiter.getBatch") {
+        if (++checks === 1) return busy();
+        expect(call.params?.requestId).toBe(saved?.params?.requestId);
+        return route.fulfill({status:202,json:{requestId:"confirmed-by-pos"}});
+      }
+      return route.continue();
+    });
+    await page.route("**/v1/waiter/requests/confirmed-by-pos", route => route.fulfill({
+      json: {status:"completed", result:{requestId:saved?.params?.requestId,orderId:"order-12",status:"PRINTED"}},
+    }));
+    await page.locator("#tableNumber").fill("12");
+    await page.locator("#openTableNumber").click();
+    await expect(page.locator("#tableCount")).toContainText("Caja está ocupada");
+    await expect(page.locator("#openMenu")).toBeEnabled();
+    await page.locator("#openMenu").click();
+    await page.getByRole("button",{name:"Agregar Milanesa",exact:true}).click();
+    await page.locator("#reviewOrder").click();
+    await page.locator("#send").click();
+    await page.locator("#scopeSubmit").click();
+    await expect(page.locator("#pendingTitle")).toHaveText("Caja está ocupada");
+    await expect(page.locator("#retryPending")).toBeHidden();
+    await expect(page.locator("#printStatus")).toHaveText("Comanda enviada a la impresora",{timeout:8000});
+    await expect(page.locator("#openMenu")).toBeEnabled();
+    await expect(page.locator("#pin")).toBeHidden();
+    expect(writes).toBe(1);
+    expect(checks).toBe(2);
+    expect(calls.filter(c=>c.method==="waiter.getState")).toHaveLength(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(()=>resolve()));
+  }
+});
+
 test("confirmación secundaria envía sin diálogo y el legacy conserva el envío directo", async ({ page }) => {
   const current = await openWaiter(page, true);
   try {

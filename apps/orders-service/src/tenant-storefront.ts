@@ -1,4 +1,5 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { OrdersStore } from "./store.js";
 import { mobilePreviewCache, serveMobilePreview } from "./mobile-preview.js";
@@ -68,8 +69,21 @@ export function resolveTenantHost(
     return;
   return slug;
 }
-function json(res: ServerResponse, status: number, data: unknown) {
+function json(res: ServerResponse, status: number, data: unknown, catalog?: { storeId: string; validator?: string }) {
   const body = JSON.stringify(data);
+  // Validate the entire *current* representation, including opening hours,
+  // POS connectivity and photo versions, not just the last catalog revision.
+  if (catalog) {
+    const digest = createHash("sha256").update(catalog.storeId).update("\0").update(body).digest("base64url");
+    const tag = 'W/"' + digest + '"';
+    res.setHeader("ETag", tag);
+    res.setHeader("Vary", "Host");
+    if (catalog.validator === tag) {
+      res.writeHead(304, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+  }
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
@@ -165,7 +179,7 @@ export function createTenantStorefront(options: TenantStorefrontOptions) {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
-      "content-security-policy": `default-src 'self'; script-src 'sha256-${storefrontScriptCspHash}'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'self'; img-src 'self' https://tile.openstreetmap.org; script-src 'sha256-${storefrontScriptCspHash}'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
     };
     const expired = site.access_until !== null && site.access_until !== undefined && Date.now() >= Date.parse(site.access_until);
     if (options.mobilePreviews && url.pathname === "/vista-previa") return await serveMobilePreview(options.mobilePreviews,site.store_id,expired || site.design_mode !== "STANDARD",req,res,origin);
@@ -217,7 +231,16 @@ export function createTenantStorefront(options: TenantStorefrontOptions) {
         });
         return true;
       }
-      json(res, 200, { published: true, ...catalog, productPhotos: db.getVisibleTenantProductPhotos(site.store_id) });
+      json(res, 200, {
+        published: true, ...catalog, ...db.acceptance(site.store_id, catalog.snapshot),
+        productPhotos: db.getVisibleTenantProductPhotos(site.store_id),
+      }, { storeId: site.store_id, validator: req.headers["if-none-match"] });
+      return true;
+    }
+    if (req.method === "GET" && url.pathname === "/api/order-status") {
+      const token = req.headers["x-order-tracking"];
+      const status = !expired && typeof token === "string" && /^[a-f0-9-]{36}$/.test(token) && db.track(site.store_id, token);
+      json(res, status ? 200 : 404, status || { error: "not_found" });
       return true;
     }
     if (req.method === "POST" && url.pathname === "/api/checkout") {
@@ -239,16 +262,15 @@ export function createTenantStorefront(options: TenantStorefrontOptions) {
       try {
         const submission = parseWebOrderSubmission(await readBody(req));
         if (
-          submission.deliveryFeeMinor !== 0 ||
           submission.paymentMethod !== "OTHER" ||
           submission.requestedFor ||
-          submission.items.some((i) => i.options || i.notes)
+          submission.items.some((i) => i.options)
         ) {
           json(res, 400, { error: "unsupported_checkout" });
           return true;
         }
         const result = db.submit(site.store_id, "web", key, submission, true);
-        json(res, result.status, result.result);
+        json(res, result.status, { ...result.result, trackingToken: result.result.order.id });
         return true;
       } catch (e) {
         const status =

@@ -12,7 +12,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const call = (
   port,
   path,
-  { method = "GET", body, auth, origin, terminal, challenge, cashSession, cookie } = {},
+  { method = "GET", body, auth, origin, terminal, challenge, cashSession, cookie, prefer } = {},
 ) =>
   new Promise((resolveCall, reject) => {
     const data =
@@ -38,6 +38,7 @@ const call = (
           ...(challenge ? { "x-waiter-challenge": challenge } : {}),
           ...(cashSession !== undefined ? { "x-pos-cash-session": cashSession } : {}),
           ...(origin ? { origin } : {}),
+          ...(prefer ? { prefer } : {}),
         },
       },
       (res) => {
@@ -63,7 +64,7 @@ const call = (
     req.end();
   });
 
-test("waiter relay pairs, queues and returns per-request RPC responses without persisting credentials", async (t) => {
+async function startRelay(t) {
   const dir = await mkdtemp(join(tmpdir(), "waiter-relay-"));
   const terminalToken = token(),
     sessionToken = token();
@@ -93,6 +94,81 @@ test("waiter relay pairs, queues and returns per-request RPC responses without p
     service.server.listen(port, "127.0.0.1", resolveListen),
   );
   const origin = `http://127.0.0.1:${port}`;
+  return {port, origin, terminalToken, sessionToken};
+}
+
+test("completed reads release capacity, while unclaimed results, mutations and the 32 pending limit survive a rush", async t => {
+  const { port, origin, terminalToken } = await startRelay(t);
+  const terminal = { auth: terminalToken, terminal: true };
+  const respond = async (id, result) => {
+    const ack = await call(port, "/v1/waiter/terminal/requests/" + id + "/response",
+      { ...terminal, method:"POST", body:{result} });
+    assert.equal(ack.status,200);
+  };
+  const phones = [];
+  for (let i=0;i<4;i++) {
+    const challengeId=randomBytes(24).toString("base64url");
+    const auth=token();
+    const invite=await call(port,"/v1/waiter/invitations",{...terminal,method:"POST",body:{challengeId}});
+    assert.equal(invite.status,201);
+    const pair=await call(port,"/v1/waiter/pair",{origin,method:"POST",body:{
+      challengeId,tenantId:"shop1",terminalId:"terminal1",pin:"1234"
+    }});
+    await respond(pair.json.requestId,{sessionToken:auth,expiresAt:new Date(Date.now()+3600000).toISOString()});
+    await call(port,"/v1/waiter/pair/"+pair.json.requestId,{challenge:challengeId});
+    phones.push(auth);
+  }
+  const rpc=(auth,body={method:"waiter.getTable",requestId:token(),params:{tableId:"t"}})=>
+    call(port,"/v1/waiter/rpc",{method:"POST",origin,auth,body});
+  const status=(auth,id,prefer)=>call(port,"/v1/waiter/requests/"+id,{auth,prefer});
+  const mutation={method:"waiter.submitBatch",requestId:token(),params:{requestId:token()}};
+  const first=(await rpc(phones[0],mutation)).json.requestId;
+  const receipt=status(phones[0],first,"wait=3");
+  await new Promise(resolve=>setTimeout(resolve,35));
+  await respond(first,{orderId:"paid-once"});
+  assert.deepEqual((await receipt).json.result,{orderId:"paid-once"});
+  const unread=(await rpc(phones[0])).json.requestId;
+  await respond(unread,{tableId:"unread"});
+  for(let i=0;i<100;i++){
+    const auth=phones[i%4];
+    const accepted=await rpc(auth);
+    assert.equal(accepted.status,202,"read "+i);
+    const id=accepted.json.requestId;
+    await respond(id,{tableId:"t"});
+    assert.equal((await status(auth,id)).json.status,"completed");
+  }
+  const pending=[];
+  for(let i=0;i<32;i++){
+    const queued=await rpc(phones[i%4]);
+    assert.equal(queued.status,202);
+    pending.push(queued.json.requestId);
+  }
+  assert.equal((await rpc(phones[1])).json.error,"queue_full");
+  assert.equal((await rpc(phones[0],mutation)).json.requestId,first);
+  assert.equal((await rpc(phones[0],{...mutation,params:{}})).status,409);
+  assert.deepEqual((await status(phones[0],first)).json.result,{orderId:"paid-once"});
+  assert.equal((await status(phones[1],unread)).status,404);
+  await respond(pending[0],{tableId:"t"});
+  assert.equal((await rpc(phones[2])).status,202);
+  assert.equal((await call(port,"/v1/waiter/terminal/requests",terminal)).json.requests.length,32);
+  // Keep 31 unanswered requests while filling the response budget. Large
+  // consumed reads can rotate; a write and an unread response must survive.
+  await respond(pending[1],{tableId:"t"});
+  const large = { page: "x".repeat(500 * 1024) };
+  for (let i=0;i<42;i++) {
+    const auth=phones[i%4];
+    const queued=await rpc(auth);
+    assert.equal(queued.status,202);
+    await respond(queued.json.requestId,large);
+    assert.equal((await status(auth,queued.json.requestId)).json.status,"completed");
+  }
+  assert.equal((await rpc(phones[0],mutation)).json.requestId,first);
+  assert.deepEqual((await status(phones[0],unread)).json.result,{tableId:"unread"});
+  assert.equal((await call(port,"/v1/waiter/terminal/requests",terminal)).json.requests.length,31);
+});
+
+test("waiter relay pairs, queues and returns per-request RPC responses without persisting credentials", async (t) => {
+  const {port, origin, terminalToken, sessionToken}=await startRelay(t);
 
   const page = await call(port, "/waiter");
   assert.equal(page.status, 200);

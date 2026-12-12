@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { deliveryQuote, matchesCatalog, orderAcceptance } from "./storefront-rules.js";
 import type { StoreConfig } from "./config.js";
 import type { TenantSite } from "./tenant-storefront.js";
 import {
@@ -10,6 +11,7 @@ import {
   WebOrderValidationError,
   type WebCatalogSnapshot,
   type WebOrderRecord,
+  type WebOrderUpdate,
   type CreateWebOrderResult,
 } from "@gastronomy/web-orders";
 
@@ -34,6 +36,8 @@ const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
 export class OrdersStore {
+  // A restart must not make a disconnected POS appear online.
+  private readonly lastConnection = new Map<string, number>();
   readonly db: DatabaseSync;
   readonly scopes = new Map<string, AuthScope>();
   private readonly catalogCache = new Map<
@@ -64,6 +68,11 @@ export class OrdersStore {
         UNIQUE(store_id,site_id,idempotency_key), FOREIGN KEY(store_id,site_id) REFERENCES sites(store_id,id)
       );
       CREATE INDEX IF NOT EXISTS orders_store_sequence ON orders(store_id,sequence);
+      CREATE TABLE IF NOT EXISTS order_decisions (
+        order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('CONFIRMED','REJECTED')),
+        total_minor INTEGER
+      );
       CREATE TABLE IF NOT EXISTS web_catalogs (store_id TEXT PRIMARY KEY REFERENCES stores(id), snapshot TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tenant_sites (
         license_id TEXT PRIMARY KEY, installation_id TEXT NOT NULL UNIQUE,
@@ -419,6 +428,7 @@ export class OrdersStore {
       this.db.prepare("UPDATE tenant_product_photos SET is_visible=CASE WHEN product_ref IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END WHERE store_id=?").run(visibleRefs,storeId);
       this.db.exec("COMMIT");
       this.catalogCache.set(storeId, { revision, updatedAt, snapshot });
+      this.noteConnection(storeId);
       return { revision };
     } catch (error) {
       try {
@@ -478,6 +488,44 @@ export class OrdersStore {
       revision: row.revision,
       updatedAt: row.updated_at,
     };
+  }
+  noteConnection(storeId: string) {
+    this.lastConnection.set(storeId, Date.now());
+  }
+  acceptance(storeId: string, snapshot: WebCatalogSnapshot) {
+    return orderAcceptance(snapshot.policy, this.lastConnection.get(storeId) ?? 0);
+  }
+  recordDecisions(storeId: string, input: unknown) {
+    const bad = () => { throw Object.assign(new Error("invalid updates"), { status: 400 }); };
+    if (!Array.isArray(input) || !input.length || input.length > 40) return bad();
+    const updates: WebOrderUpdate[] = input.map(v => {
+      if (!v || typeof v.id !== "string" || !/^[0-9a-f-]{36}$/i.test(v.id) ||
+          !["CONFIRMED", "REJECTED"].includes(v.status) ||
+          (v.status === "CONFIRMED" ? !Number.isSafeInteger(v.totalMinor) || v.totalMinor < 0 : v.totalMinor !== undefined)) return bad();
+      return { id: v.id, status: v.status, totalMinor: v.totalMinor };
+    });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const insert = this.db.prepare(`INSERT INTO order_decisions(order_id,status,total_minor)
+        SELECT id,?,? FROM orders WHERE store_id=? AND id=?
+        ON CONFLICT(order_id) DO NOTHING`);
+      const check = this.db.prepare(`SELECT 1 FROM orders o JOIN order_decisions d ON o.id=d.order_id
+        WHERE o.store_id=? AND o.id=? AND d.status=? AND d.total_minor IS ?`);
+      for (const update of updates) {
+        insert.run(update.status, update.totalMinor ?? null, storeId, update.id);
+        if (!check.get(storeId, update.id, update.status, update.totalMinor ?? null))
+          throw Object.assign(new Error("invalid decision"), { status: 409 });
+      }
+      this.db.exec("COMMIT");
+      return updates.map(u => u.id);
+    } catch (err) { this.db.exec("ROLLBACK"); throw err; }
+  }
+  // Client holds the random UUID from its own receipt; never return customer data.
+  track(storeId: string, id: string) {
+    return this.db.prepare(`SELECT COALESCE(d.status, CASE WHEN o.received_at IS NULL THEN 'PENDING' ELSE 'RECEIVED' END) AS status,
+      d.total_minor AS totalMinor FROM orders o LEFT JOIN order_decisions d ON d.order_id=o.id
+      WHERE o.store_id=? AND o.site_id='web' AND o.id=? AND o.created_at>=?`)
+      .get(storeId, id, new Date(Date.now() - 86400000).toISOString());
   }
   private record(row: Row): WebOrderRecord {
     return {
@@ -550,7 +598,7 @@ export class OrdersStore {
         throw Object.assign(new Error("site_expired"), { status: 403, code: "site_expired" });
       }
       const currentCatalog = this.getCatalog(storeId);
-      if (!currentCatalog && requirePublishedCatalog) {
+      if (!currentCatalog && (requirePublishedCatalog || submission.items.some(item => item.secondHalfRef || item.selections))) {
         this.db.exec("ROLLBACK");
         throw Object.assign(new Error("catalog_not_published"), {
           status: 409,
@@ -558,29 +606,21 @@ export class OrdersStore {
         });
       }
       if (currentCatalog) {
-        const prices = new Map(
-          currentCatalog.snapshot.products.map((p) => [p.productRef, p]),
-        );
-        const priceKey =
-          submission.fulfillment.type === "DELIVERY"
-            ? "deliveryPriceMinor"
-            : "takeawayPriceMinor";
-        if (
-          submission.items.some((item) => {
-            const product = prices.get(item.productRef);
-            return (
-              !product ||
-              product[priceKey] !== item.unitPriceMinor ||
-              (requirePublishedCatalog && item.name !== product.name)
-            );
-          })
-        ) {
-          this.db.exec("ROLLBACK");
-          throw Object.assign(new Error("catalog_changed"), {
-            status: 409,
-            code: "catalog_changed",
-          });
+        const changed = (): never => { throw Object.assign(new Error("catalog_changed"), { status: 409, code: "catalog_changed" }); };
+        if (!this.acceptance(storeId, currentCatalog.snapshot).accepting) changed();
+        const policy = currentCatalog.snapshot.policy?.delivery;
+        if (submission.fulfillment.type === "DELIVERY") {
+          const point = submission.fulfillment.location;
+          if (policy) {
+            if (!point) return changed();
+            const subtotal = quotedTotalMinor(submission) - submission.deliveryFeeMinor;
+            const quote = deliveryQuote(policy, point, subtotal);
+            if (!quote.valid || quote.feeMinor !== submission.deliveryFeeMinor) changed();
+          } else if (point || (requirePublishedCatalog && submission.deliveryFeeMinor !== 0)) {
+            throw Object.assign(new Error("unsupported_checkout"), { status: 400, code: "unsupported_checkout" });
+          }
         }
+        if (!matchesCatalog(currentCatalog.snapshot, submission, requirePublishedCatalog)) changed();
       }
       const id = randomUUID();
       const reference = `WEB-${randomUUID()}`;

@@ -7,6 +7,7 @@ import {
   WebOrderValidationError,
   type CreateWebOrderResult,
   type WebOrderPage,
+  type WebOrderUpdate,
   type WebOrderRecord,
   type WebOrderSubmission,
   parseWebCatalogSnapshot,
@@ -235,6 +236,8 @@ export class WebOrdersClient {
     snapshot: WebCatalogSnapshot;
     revision: number;
     updatedAt: string;
+    accepting?: boolean;
+    reason?: string;
   }> {
     if (
       expected?.storeId !== undefined &&
@@ -266,7 +269,15 @@ export class WebOrdersClient {
       snapshot: parseWebCatalogSnapshot(data.snapshot),
       revision: Number(data.revision),
       updatedAt: data.updatedAt,
+      ...(typeof data.accepting === "boolean" ? { accepting: data.accepting, reason: typeof data.reason === "string" ? data.reason : "" } : {}),
     };
+  }
+
+  async reportDecisions(storeId: string, updates: WebOrderUpdate[]): Promise<void> {
+    const response = await this.request("v1/web-orders/decisions", "POST", updates, undefined, storeId) as { ids?: unknown };
+    const ids = response?.ids;
+    if (!Array.isArray(ids) || ids.length !== updates.length || updates.some((u, i) => u.id !== ids[i]))
+      throw new WebOrderValidationError("El servicio no confirmó los estados enviados.");
   }
 
   /** Persist each returned order and its cursor locally BEFORE acknowledging it. */

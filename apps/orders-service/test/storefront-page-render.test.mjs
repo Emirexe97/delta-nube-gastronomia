@@ -28,7 +28,7 @@ test("rendered menu uses the shared cover and keeps fulfillment controls and con
   assert.match(html, /<section class="order-controls">[\s\S]*id="channel"/);
   assert.match(html, /El costo y la zona de envío se confirman/);
   assert.match(html, /El comercio debe confirmar disponibilidad e importe/);
-  assert.match(html, /<main>[\s\S]*<h2>La carta<\/h2>/);
+  assert.match(html, /<main>[\s\S]*<h2 id="cartStepTitle">La carta<\/h2>/);
   assert.match(html, /--accent: #8b2635/);
 });
 

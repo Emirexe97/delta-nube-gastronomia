@@ -3,7 +3,7 @@ export interface WebOrderSubmission {
   schemaVersion: 1;
   currency: "ARS";
   customer: { name: string; phone: string };
-  fulfillment: { type: "DELIVERY" | "TAKEAWAY"; address?: string };
+  fulfillment: { type: "DELIVERY" | "TAKEAWAY"; address?: string; location?: WebPoint };
   items: Array<{
     productRef: string;
     name: string;
@@ -11,6 +11,8 @@ export interface WebOrderSubmission {
     /** Final quoted unit price, including the selected options. */
     unitPriceMinor: number;
     options?: Array<{ group: string; name: string }>;
+    secondHalfRef?: string;
+    selections?: Array<{ slotId: string; productId: string }>;
     notes?: string;
   }>;
   deliveryFeeMinor: number;
@@ -50,21 +52,74 @@ export interface WebCatalogProduct {
   category: string;
   takeawayPriceMinor: number;
   deliveryPriceMinor: number;
+  /** Sellable units, capped at the checkout limit. Omitted when not counted. */
+  availableQuantity?: number;
+  half?: { groupRef: string; pricing: "HALF_PLUS_HALF" | "MOST_EXPENSIVE" };
+  comboSlots?: Array<{ id: string; name: string; quantity: number; productRefs: string[] }>;
 }
-export interface WebCatalogSnapshot { products: WebCatalogProduct[] }
+export interface WebPoint { latitude: number; longitude: number }
+export interface WebDeliveryPolicy extends WebPoint {
+  radiusMeters: number;
+  includedMeters: number;
+  baseFeeMinor: number;
+  perKmMinor: number;
+  minimumMinor: number;
+  freeFromMinor: number | null;
+}
+export interface WebStorePolicy {
+  paused: boolean;
+  pauseOffline: boolean;
+  weeklyHours: Array<{ day: number; open: string; close: string }>;
+  upsells: Array<{ category: string; productRefs: string[] }>;
+  delivery: WebDeliveryPolicy | null;
+}
+export interface WebOrderUpdate {
+  id: string;
+  status: "CONFIRMED" | "REJECTED";
+  totalMinor?: number;
+}
+export interface WebCatalogSnapshot { products: WebCatalogProduct[]; policy?: WebStorePolicy }
 
-/** Strict public catalog contract. Only these five fields may be published. */
+/** Strict public catalog contract; never include private inventory or cost fields. */
 export function parseWebCatalogSnapshot(value: unknown): WebCatalogSnapshot {
-  const row = object(value, ["products"], [], "catalog");
+  const row = object(value, ["products"], ["policy"], "catalog");
   if (!Array.isArray(row.products) || row.products.length > 5000) return fail("catalog.products");
   const seen = new Set<string>();
-  return { products: row.products.map((value, index) => {
-    const product = object(value, ["productRef", "name", "category", "takeawayPriceMinor", "deliveryPriceMinor"], [], `catalog.products[${index}]`);
+  const products = row.products.map((value, index): WebCatalogProduct => {
+    const product = object(value, ["productRef", "name", "category", "takeawayPriceMinor", "deliveryPriceMinor"], ["availableQuantity","half","comboSlots"], `catalog.products[${index}]`);
     const productRef = text(product.productRef, 128, "catalog.productRef");
     if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(productRef) || seen.has(productRef)) return fail("catalog.productRef");
     seen.add(productRef);
-    return { productRef, name: text(product.name, 120, "catalog.name"), category: text(product.category, 80, "catalog.category"), takeawayPriceMinor: integer(product.takeawayPriceMinor, 0, MAX_MONEY, "catalog.takeawayPriceMinor"), deliveryPriceMinor: integer(product.deliveryPriceMinor, 0, MAX_MONEY, "catalog.deliveryPriceMinor") };
-  }) };
+    const composition: Pick<WebCatalogProduct, "half" | "comboSlots"> = {};
+    if (Object.hasOwn(product, "half")) {
+      const half = object(product.half, ["groupRef", "pricing"], [], "mitades");
+      if (half.pricing !== "HALF_PLUS_HALF" && half.pricing !== "MOST_EXPENSIVE") return fail("precio mitades");
+      composition.half = { groupRef: text(half.groupRef, 128, "grupo"), pricing: half.pricing };
+    }
+    if (Object.hasOwn(product, "comboSlots")) {
+      const slots = product.comboSlots;
+      if (composition.half || !Array.isArray(slots) || !slots.length || slots.length > 12) return fail("combo");
+      const ids = new Set<string>();
+      composition.comboSlots = slots.map(s => {
+        const slot = object(s, ["id","name","quantity","productRefs"], [], "grupo de combo");
+        const id = text(slot.id, 80, "id de grupo");
+        if (ids.has(id) || !Array.isArray(slot.productRefs) || !slot.productRefs.length || slot.productRefs.length > 100) return fail("opciones");
+        ids.add(id);
+        const productRefs = slot.productRefs.map(ref => text(ref, 128, "opción"));
+        if (new Set(productRefs).size !== productRefs.length) return fail("opciones repetidas");
+        return { id, name: text(slot.name,80,"nombre de grupo"), quantity: integer(slot.quantity,1,99,"cantidad de grupo"), productRefs };
+      });
+    }
+    return { productRef, name: text(product.name, 120, "catalog.name"), category: text(product.category, 80, "catalog.category"), takeawayPriceMinor: integer(product.takeawayPriceMinor, 0, MAX_MONEY, "catalog.takeawayPriceMinor"), deliveryPriceMinor: integer(product.deliveryPriceMinor, 0, MAX_MONEY, "catalog.deliveryPriceMinor"),
+      ...composition,
+      ...(Object.hasOwn(product, "availableQuantity") ? { availableQuantity: integer(product.availableQuantity, 1, 100, "catalog.availableQuantity") } : {}) };
+  });
+  const singles = new Set(products.filter(p => !p.comboSlots).map(p => p.productRef));
+  if (products.some(p => p.comboSlots?.some(s => s.productRefs.some(ref => !singles.has(ref))))) return fail("componente no publicado");
+  if (!Object.hasOwn(row, "policy")) return { products };
+  const policy = parseWebStorePolicy(row.policy);
+  if (policy.upsells.some(rule => rule.productRefs.some(ref => !seen.has(ref)))) fail("upsells.productRefs");
+  return { products, policy };
 }
 
 export class WebOrderValidationError extends Error {
@@ -134,6 +189,58 @@ function integer(
   return value;
 }
 
+export function parseWebPoint(value: unknown): WebPoint {
+  const point = object(value, ["latitude", "longitude"], [], "ubicación");
+  return coordinates(point);
+}
+function coordinates(point: Record<string, unknown>): WebPoint {
+  const { latitude, longitude } = point;
+  if (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180)
+    return fail("ubicación");
+  return { latitude, longitude };
+}
+export function parseWebStorePolicy(value: unknown): WebStorePolicy {
+  const row = object(value, ["paused", "pauseOffline", "weeklyHours", "upsells", "delivery"], [], "tienda");
+  if (typeof row.paused !== "boolean" || typeof row.pauseOffline !== "boolean" ||
+      !Array.isArray(row.weeklyHours) || row.weeklyHours.length > 7 ||
+      !Array.isArray(row.upsells) || row.upsells.length > 50) return fail("tienda");
+  const days = new Set<number>();
+  const weeklyHours = row.weeklyHours.map(raw => {
+    const h = object(raw, ["day", "open", "close"], [], "horario");
+    const day = integer(h.day, 0, 6, "día");
+    const open = text(h.open, 5, "apertura"), close = text(h.close, 5, "cierre");
+    if (days.has(day) || open === close || ![open, close].every(t => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))) return fail("horario");
+    days.add(day);
+    return { day, open, close };
+  });
+  const categories = new Set<string>();
+  const upsells = row.upsells.map(raw => {
+    const rule = object(raw, ["category", "productRefs"], [], "sugerencia");
+    const category = text(rule.category, 80, "categoría");
+    if (categories.has(category) || !Array.isArray(rule.productRefs) || rule.productRefs.length > 6) return fail("sugerencias");
+    categories.add(category);
+    const productRefs = rule.productRefs.map(ref => text(ref, 128, "producto"));
+    if (new Set(productRefs).size !== productRefs.length || productRefs.some(ref => !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(ref))) return fail("productos sugeridos");
+    return { category, productRefs };
+  });
+  let delivery: WebDeliveryPolicy | null = null;
+  if (row.delivery !== null) {
+    const d = object(row.delivery, ["latitude", "longitude", "radiusMeters", "includedMeters", "baseFeeMinor", "perKmMinor", "minimumMinor", "freeFromMinor"], [], "envío");
+    const radiusMeters = integer(d.radiusMeters, 1, 100000, "radio");
+    delivery = {
+      ...coordinates(d), radiusMeters,
+      includedMeters: integer(d.includedMeters, 0, radiusMeters, "distancia incluida"),
+      baseFeeMinor: integer(d.baseFeeMinor, 0, MAX_MONEY, "tarifa base"),
+      perKmMinor: integer(d.perKmMinor, 0, MAX_MONEY, "adicional"),
+      minimumMinor: integer(d.minimumMinor, 0, MAX_MONEY, "mínimo"),
+      freeFromMinor: d.freeFromMinor === null ? null : integer(d.freeFromMinor, 1, MAX_MONEY, "envío gratis"),
+    };
+    if (delivery.baseFeeMinor + Math.ceil((radiusMeters - delivery.includedMeters) / 1000) * delivery.perKmMinor > MAX_MONEY) return fail("tarifa máxima");
+  }
+  return { paused: row.paused, pauseOffline: row.pauseOffline, weeklyHours, upsells, delivery };
+}
+
 function iso(value: unknown, field: string): string {
   if (
     typeof value !== "string" ||
@@ -173,13 +280,13 @@ export function parseWebOrderSubmission(value: unknown): WebOrderSubmission {
   const fulfillment = object(
     row.fulfillment,
     ["type"],
-    ["address"],
+    ["address", "location"],
     "fulfillment",
   );
   if (fulfillment.type !== "DELIVERY" && fulfillment.type !== "TAKEAWAY")
     return fail("fulfillment.type");
   const delivery = fulfillment.type === "DELIVERY";
-  if (!delivery && Object.hasOwn(fulfillment, "address"))
+  if (!delivery && (Object.hasOwn(fulfillment, "address") || Object.hasOwn(fulfillment, "location")))
     return fail("fulfillment.address");
   if (!Array.isArray(row.items) || !row.items.length || row.items.length > 50)
     return fail("items");
@@ -188,12 +295,29 @@ export function parseWebOrderSubmission(value: unknown): WebOrderSubmission {
     const item = object(
       value,
       ["productRef", "name", "quantity", "unitPriceMinor"],
-      ["options", "notes"],
+      ["options", "notes", "secondHalfRef", "selections"],
       field,
     );
     const productRef = text(item.productRef, 128, `${field}.productRef`);
     if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(productRef))
       return fail(`${field}.productRef`);
+    const composition: Pick<WebOrderSubmission["items"][number], "secondHalfRef" | "selections"> = {};
+    if (Object.hasOwn(item, "secondHalfRef")) {
+      const other = text(item.secondHalfRef, 128, "segunda mitad");
+      if (other === productRef || !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(other) || Object.hasOwn(item, "options")) return fail("segunda mitad");
+      composition.secondHalfRef = other;
+    }
+    if (Object.hasOwn(item, "selections")) {
+      if (composition.secondHalfRef || Object.hasOwn(item, "options") || !Array.isArray(item.selections) || !item.selections.length || item.selections.length > 12) return fail("combo");
+      const ids = new Set<string>();
+      composition.selections = item.selections.map(raw => {
+        const selection = object(raw, ["slotId","productId"], [], "selección");
+        const slotId = text(selection.slotId,80,"grupo"), productId = text(selection.productId,128,"producto");
+        if (ids.has(slotId) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(productId)) return fail("selección");
+        ids.add(slotId);
+        return { slotId, productId };
+      });
+    }
     let options: Array<{ group: string; name: string }> | undefined;
     if (Object.hasOwn(item, "options")) {
       if (!Array.isArray(item.options) || item.options.length > 20)
@@ -209,7 +333,8 @@ export function parseWebOrderSubmission(value: unknown): WebOrderSubmission {
     return {
       productRef,
       name: text(item.name, 120, `${field}.name`),
-      quantity: integer(item.quantity, 1, 100, `${field}.quantity`),
+      quantity: integer(item.quantity, 1, composition.secondHalfRef || composition.selections ? 99 : 100, `${field}.quantity`),
+      ...composition,
       unitPriceMinor: integer(
         item.unitPriceMinor,
         0,
@@ -243,6 +368,7 @@ export function parseWebOrderSubmission(value: unknown): WebOrderSubmission {
       type: fulfillment.type,
       ...(delivery
         ? {
+            ...(Object.hasOwn(fulfillment, "location") ? { location: parseWebPoint(fulfillment.location) } : {}),
             address: text(
               fulfillment.address,
               500,

@@ -96,9 +96,10 @@ test("simple add and unit notes are separate from explicit grouped half-and-half
   assert.match(waiterHtml, /querySelectorAll\('\.product-actions button'\)\) button\.disabled = locked/);
   assert.match(waiterHtml, /querySelectorAll\('\.product-actions button\[data-product-id\]'\)/);
   assert.match(waiterHtml, /if \(!state \|\| busy \|\| pending\(\)\) return;/);
-  assert.match(waiterHtml, /el\('saveItem'\)\.hidden = startHalf/);
+  assert.match(waiterHtml, /el\('saveItem'\)\.disabled = !select\.value/);
+  assert.doesNotMatch(waiterHtml, /el\('saveItem'\)\.hidden = startHalf/);
   assert.match(waiterHtml, /halfAndHalfGroupId/);
-  assert.match(waiterHtml, /el\('secondProduct'\)\.onchange = finishHalfSelection/);
+  assert.match(waiterHtml, /el\('secondProduct'\)\.onchange = updateHalfSelection/);
   assert.match(waiterHtml, /addLine\(first, second\)/);
   assert.doesNotMatch(waiterHtml, /halfEligible|pizzaOptions|pizzaMode/);
   assert.doesNotMatch(waiterHtml, /nombre de la pizza|No encontramos esa pizza/);
@@ -310,7 +311,7 @@ test("manual pending lookup guides to result, background lookup does not scroll 
   const match = waiterHtml.match(/async function checkPending\(reveal = false\) \{([\s\S]*?)\n        \}\n        el\('checkPending'\)/);
   assert.ok(match);
   const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'updateBatch', 'revealOrderStatus',
-    `let checkingPending = false; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
+    `let checkingPending = false, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
   let queries = 0, reveals = 0, updates = 0, resolveRpc;
   const response = new Promise(resolve => { resolveRpc = resolve; });
   const check = create(() => ({ requestId: 'same-order' }), () => {}, () => ({}), () => {},
@@ -328,7 +329,7 @@ test("manual pending lookup guides to result, background lookup does not scroll 
 test("failed lookup releases pending controls and still reveals feedback", async () => {
   const match = waiterHtml.match(/async function checkPending\(reveal = false\) \{([\s\S]*?)\n        \}\n        el\('checkPending'\)/);
   const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'updateBatch', 'revealOrderStatus',
-    `let checkingPending = false; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
+    `let checkingPending = false, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
   let queries = 0, reveals = 0; const messages = [];
   const check = create(() => ({ requestId: 'same-order' }), title => messages.push(title), () => ({}), () => {},
     async () => { queries++; throw new Error('not_found'); }, () => { throw new Error('must not accept'); }, () => { reveals++; });

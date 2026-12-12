@@ -518,6 +518,9 @@ export const waiterHtml = String.raw`<!doctype html>
           busy = false,
           checkingPending = false;
         let tableDetail = null, tableError = '', detailVersion = 0, workView = 'detail', printIntent = null;
+        let tableTimer, pendingTimer, pendingDelay = 1200;
+        const isBusyResponse = error => error.status === 429 || error.code === 'queue_full';
+        const retryDelay = (error, delay) => (error.code === 'rate_limited' ? 30000 : delay) + Math.random() * 350;
         let canDiscoverSession = true;
         function deviceWasReplaced() {
           const current = readDevice();
@@ -562,7 +565,7 @@ export const waiterHtml = String.raw`<!doctype html>
             e && typeof e === 'object' ? e.message || e.code || 'Error' : String(e || 'Error'),
           waitRequest = async (id, signal) => {
             for (let i = 0; i < 120; i++) {
-              const r = await request('/requests/' + encodeURIComponent(id), { signal });
+              const r = await request('/requests/' + encodeURIComponent(id), { signal, headers: { Prefer: 'wait=3' } });
               if (r.status === 'completed') {
                 if (r.error) {
                   const e = new Error(errorText(r.error));
@@ -660,6 +663,7 @@ export const waiterHtml = String.raw`<!doctype html>
           safeRemove(sessionStorage, TOKEN_KEY);
           safeRemove(sessionStorage, TAB_GENERATION);
           clearTimeout(watchTimer); clearTimeout(resumeTimer);
+          clearTimeout(tableTimer); clearTimeout(pendingTimer);
           setAppVisible(false); el('sendBar').hidden = true; el('pairing').hidden = false;
           el('retrySession').hidden = true; el('pairForm').hidden = true; el('pairGuide').hidden = true;
           el('connection').textContent = 'Sin vincular';
@@ -869,21 +873,32 @@ export const waiterHtml = String.raw`<!doctype html>
             if (el('itemDialog').open) el('itemDialog').close();
           }
         }
-        async function loadTable() {
+        async function loadTable(snapshot, delay = 1000) {
+          clearTimeout(tableTimer);
           const id = draft.tableId, version = ++detailVersion;
           tableDetail = null; tableError = '';
-          render();
+          if (!snapshot) render();
           if (!id || !state?.waiterTableWorkflow) return;
           try {
-            const result = await rpc('waiter.getTable', { tableId: id });
+            const result = snapshot || await rpc('waiter.getTable', { tableId: id });
             if (version !== detailVersion || draft.tableId !== id || !state) return;
             if (!result || result.tableId !== id || !Array.isArray(result.items)) throw new Error();
             tableDetail = result;
             const table = state.tables.find((t) => String(t.id) === id);
             if (table) table.openOrderId = result.orderId || null;
-          } catch {
+          } catch (error) {
             if (version !== detailVersion || !state) return;
-            tableError = 'No se pudo abrir esta mesa. Revisá la asignación en caja o tocá Actualizar.';
+            if (error.definitive) {
+              tableError = 'No se pudo abrir esta mesa. Revisá la asignación en caja.';
+            } else {
+              tableError = isBusyResponse(error)
+                ? 'Caja está ocupada. Volvemos a consultar la mesa en unos segundos.'
+                : 'No pudimos conectar con caja. Vamos a volver a consultar la mesa.';
+              tableTimer = setTimeout(() => {
+                if (version === detailVersion && state && draft.tableId === id && !document.hidden && navigator.onLine && !pending())
+                  void loadTable(null, Math.min(15000, delay * 2));
+              }, retryDelay(error, delay));
+            }
           }
           render();
         }
@@ -1126,7 +1141,7 @@ export const waiterHtml = String.raw`<!doctype html>
           el('send').disabled = action.disabled;
           el('send').hidden = false;
           el('send').textContent = action.label;
-          el('checkPending').disabled = checkingPending;
+          el('checkPending').disabled = checkingPending || busy;
           el('send').onclick = pending() ? () => checkPending(true) : () => sendBatch();
           const modern = state.waiterTableWorkflow && !pending();
           el('confirmOnly').hidden = !modern;
@@ -1185,20 +1200,27 @@ export const waiterHtml = String.raw`<!doctype html>
           select.replaceChildren(new Option(query && !matches.length ? 'Sin coincidencias' : 'Elegí la otra mitad', ''));
           const first = allProducts().find(p => productId(p) === editingProductId);
           for (const p of matches) select.add(new Option(secondHalfLabel(first, p), productId(p)));
-          // A unique visible result can be accepted directly with Enter.
+          // Preselect one match, but wait for explicit confirmation on touch or keyboard.
           select.value = query && matches.length === 1 ? productId(matches[0]) : '';
+          updateHalfSelection();
+        }
+        function updateHalfSelection() {
+          if (el('secondChoice').hidden) return;
+          const select = el('secondProduct');
+          const query = normalizeName(el('secondProductSearch').value);
+          el('saveItem').disabled = !select.value;
           const message = el('secondProductMessage');
-          message.hidden = !query;
-          message.textContent = !matches.length ? 'No encontramos ese producto. Probá con otro nombre.'
-            : select.value ? select.selectedOptions[0].textContent + ' seleccionada.'
+          message.className = 'muted';
+          message.hidden = !query && !select.value;
+          message.textContent = select.options.length === 1 ? 'No encontramos ese producto. Probá con otro nombre.'
+            : select.value ? 'Otra mitad seleccionada. Tocá «Agregar al pedido» para confirmar.'
             : 'Elegí la otra mitad entre las coincidencias.';
         }
         el('secondProductSearch').oninput = searchSecondProducts;
         el('secondProductSearch').onkeydown = (event) => {
-          if (event.key === 'Enter' && el('secondProduct').value) {
-            event.preventDefault();
-            finishHalfSelection();
-          }
+          if (event.key !== 'Enter' || event.isComposing) return;
+          event.preventDefault();
+          if (!el('saveItem').disabled) el('itemForm').requestSubmit();
         };
         function openItem(product, existingLine = null, startHalf = false, noteMode = false) {
           if (!state || busy || pending()) return;
@@ -1209,13 +1231,11 @@ export const waiterHtml = String.raw`<!doctype html>
           el('itemTitle').textContent = existingLine ? displayLineName(existingLine, product) : product.name || product.label;
           el('halfOptions').hidden = noteMode || !!noteTarget || !others.length;
           el('secondChoice').hidden = !startHalf;
-          const select = el('secondProduct');
+          el('saveItem').disabled = false;
           el('secondProductSearch').value = '';
           searchSecondProducts();
-          select.required = false;
           el('itemNote').value = noteTarget?.note || '';
           el('itemNoteField').hidden = startHalf;
-          el('saveItem').hidden = startHalf;
           el('saveItem').textContent = noteTarget ? 'Guardar nota' : 'Agregar al pedido';
           el('itemDialog').showModal();
           if (startHalf) el('secondProductSearch').focus();
@@ -1224,11 +1244,15 @@ export const waiterHtml = String.raw`<!doctype html>
           if (!el('itemDialog').open) return;
           const first = allProducts().find((p) => productId(p) === editingProductId);
           const second = otherHalfProducts().find((p) => productId(p) === el('secondProduct').value);
-          if (!first || !canPairHalf(first, second)) return;
+          if (!canPairHalf(first, second)) {
+            searchSecondProducts();
+            setMsg('secondProductMessage', 'La otra mitad ya no está disponible. Volvé a elegir un producto.', 'warn');
+            return;
+          }
           el('itemDialog').close();
           addLine(first, second);
         }
-        el('secondProduct').onchange = finishHalfSelection;
+        el('secondProduct').onchange = updateHalfSelection;
         el('cancelItem').onclick = () => el('itemDialog').close();
         el('itemForm').onsubmit = (event) => {
           event.preventDefault();
@@ -1442,19 +1466,20 @@ export const waiterHtml = String.raw`<!doctype html>
             render();
             if (state.waiterTableWorkflow && draft.tableId) void loadTable();
             const p = pending();
-            if (p) await checkPending();
+            if (p && !busy) await checkPending();
             else if (readWatch()) await checkPrint();
           } catch (e) {
             if (!live()) return;
-            el('connection').textContent = 'Desconectado';
+            const occupied = isBusyResponse(e);
+            el('connection').textContent = occupied ? 'Caja ocupada' : 'Desconectado';
             el('connection').dataset.state = 'offline';
-            setMsg('appMessage', 'Sin conexión con caja. Tu pedido sigue guardado; tocá «Actualizar» para comprobarlo.', 'warn');
+            setMsg('appMessage', occupied ? 'Caja está ocupada. Tu pedido sigue guardado y volveremos a consultar.' : 'Sin conexión con caja. Tu pedido sigue guardado. Vamos a reconectar.', 'warn');
             if (!challengeId && (token || device)) {
               if (!state) {
                 el('pairing').hidden = false;
                 el('pairForm').hidden = true; el('pairGuide').hidden = true;
                 el('retrySession').hidden = false;
-                setMsg('pairMessage', 'No pudimos conectar con caja. Tu vínculo se conserva; no necesitás otro QR.', 'warn');
+                setMsg('pairMessage', occupied ? 'Caja está ocupada. Vamos a reconectar sin pedirte otro QR.' : 'No pudimos conectar con caja. Tu vínculo se conserva; no necesitás otro QR.', 'warn');
               }
               scheduleResume();
             }
@@ -1500,6 +1525,7 @@ export const waiterHtml = String.raw`<!doctype html>
                 : 'Caja no confirmó el ingreso. Verificá tu PIN y pedí un QR nuevo en caja.', 'error');
             } else {
               setMsg('pairMessage', pairReceipt ? 'No pudimos leer la respuesta de caja. Recuperá la conexión y tocá «Consultar estado»; no reenvíes el PIN.'
+                : err.code === 'queue_full' ? 'Caja está ocupada. Esperá unos segundos y volvé a intentar con este QR.'
                 : err.status === 429 ? 'Hay demasiados intentos. Esperá un momento antes de volver a intentar.'
                 : 'No pudimos confirmar el envío del PIN. Comprobá la conexión y volvé a intentar.', 'warn');
             }
@@ -1558,6 +1584,23 @@ export const waiterHtml = String.raw`<!doctype html>
           window.scrollTo({ top: 0, behavior: 'instant' });
           el('productSearch').focus({ preventScroll: true });
         };
+        let lastReviewTouch = null;
+        el('reviewOrder').addEventListener('touchstart', (event) => {
+          const touch = event.touches[0];
+          if (touch) lastReviewTouch = { x: touch.clientX, y: touch.clientY, at: performance.now() };
+        }, { passive: true });
+        el('confirmOnly').addEventListener('touchstart', (event) => {
+          const touch = event.touches[0];
+          const previous = lastReviewTouch;
+          lastReviewTouch = null;
+          if (touch && previous && performance.now() - previous.at <= 250 &&
+              Math.abs(touch.clientX - previous.x) <= 24 && Math.abs(touch.clientY - previous.y) <= 24) {
+            // The view changed beneath the finger: consume only the follow-up
+            // touch at the same point. Mouse and keyboard activation are untouched.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }, { passive: false });
         el('reviewOrder').onclick = () => {
           if (busy || pending() || !draft.lines.length) return;
           workView = 'review'; render(); el('addedToast').hidden = true; stageFocus('draftTitle');
@@ -1623,7 +1666,7 @@ export const waiterHtml = String.raw`<!doctype html>
             setMsg('printStatus', result?.status === 'FAILED' ? 'Falló la reimpresión. Consultá en caja.' : 'Solicitud de reimpresión recibida en caja.');
           } catch (err) {
             if (err.definitive) safeRemove(sessionStorage, key);
-            setMsg('printStatus', err.definitive ? 'No se pudo reimprimir. Revisá la comanda y la impresora en caja.' : 'No pudimos confirmar la reimpresión. Revisá en caja antes de intentar otra copia.', 'warn');
+            setMsg('printStatus', isBusyResponse(err) ? 'Caja está ocupada. Comprobá la copia en caja antes de pedir otra.' : err.definitive ? 'No se pudo reimprimir. Revisá la comanda y la impresora en caja.' : 'No pudimos confirmar la reimpresión. Revisá en caja antes de intentar otra copia.', 'warn');
           } finally {
             busy = false; render(); revealOrderStatus();
           }
@@ -1642,6 +1685,20 @@ export const waiterHtml = String.raw`<!doctype html>
         el('sessionMenuTrigger').onclick = () => el('sessionDialog').showModal();
         el('closeSession').onclick = () => el('sessionDialog').close();
         el('sessionRefresh').onclick = () => { el('sessionDialog').close(); void resume(); };
+        // A transport error says nothing about the durable order. Only query
+        // its status automatically; a new submission always needs a human.
+        function recoverPending(record, error) {
+          if (!state || pending()?.requestId !== record.requestId) return;
+          el('retryPending').hidden = true;
+          showPending(isBusyResponse(error) ? 'Caja está ocupada' : 'Comprobando el envío',
+            'Tu pedido está guardado. Consultaremos si llegó. No lo envíes de nuevo.');
+          clearTimeout(pendingTimer);
+          pendingTimer = setTimeout(() => {
+            if (state && !document.hidden && navigator.onLine && !busy && pending()?.requestId === record.requestId)
+              void checkPending();
+          }, retryDelay(error, pendingDelay));
+          pendingDelay = Math.min(15000, pendingDelay * 2);
+        }
         async function sendBatch(printMode) {
           if (!state || busy || pending() || !draft.lines.length) return;
           if (state.waiterTableWorkflow && (!navigator.onLine || !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId ||
@@ -1680,9 +1737,7 @@ export const waiterHtml = String.raw`<!doctype html>
           } catch (err) {
             if (err.definitive)
               updateBatch({ requestId: record.requestId, status: 'rejected', error: err.message });
-            else {
-              showPending('Comprobá si llegó', 'No pudimos confirmar el envío. Tocá «Ver estado» antes de volver a pedirlo.');
-            }
+            else recoverPending(record, err);
           } finally {
             busy = false;
             render();
@@ -1753,7 +1808,10 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           if (sameCashSession && state?.waiterTableWorkflow) {
             workView = draft.lines.length ? 'review' : 'detail';
-            void loadTable();
+            const current = d.orderId && d.table?.orderId === d.orderId &&
+              d.table.tableId === draft.tableId && d.table.tableId === record.tableId &&
+              Array.isArray(d.table.items);
+            void loadTable(current ? d.table : null);
           } else render();
         }
         function updateBatch(d) {
@@ -1852,6 +1910,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (!w) return;
           try {
             const d = await rpc('waiter.getBatch', { requestId: w.requestId });
+            if (!state || readWatch()?.requestId !== w.requestId) return;
             const status = String(d.status || '').toLowerCase();
             setMsg(
               'printStatus',
@@ -1875,10 +1934,12 @@ export const waiterHtml = String.raw`<!doctype html>
                 watchTimer = null;
               }
             } else schedulePrintCheck();
-          } catch {
+          } catch (error) {
+            if (!state || readWatch()?.requestId !== w.requestId) return;
             setMsg(
               'printStatus',
-              'El pedido ya fue recibido. No pudimos comprobar la impresión; consultá en caja.',
+              isBusyResponse(error) ? 'Pedido recibido. Caja está ocupada; vamos a comprobar la impresión.' :
+                'Pedido recibido. Volveremos a comprobar la impresión. No lo envíes de nuevo.',
               'warn',
             );
             schedulePrintCheck();
@@ -1891,6 +1952,7 @@ export const waiterHtml = String.raw`<!doctype html>
         async function checkPending(reveal = false) {
           const p = pending();
           if (!p || checkingPending) return;
+          clearTimeout(pendingTimer);
           checkingPending = true;
           oldShiftNotFoundId = '';
           showPending('Consultando pedido…', 'Esperá un momento.');
@@ -1900,6 +1962,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (reveal) revealOrderStatus();
           try {
             const d = await rpc('waiter.getBatch', { requestId: p.requestId });
+            pendingDelay = 1200;
             updateBatch(d);
           } catch (err) {
             if (String(err.message).toLowerCase().includes('not_found')) {
@@ -1909,7 +1972,7 @@ export const waiterHtml = String.raw`<!doctype html>
               return;
             }
             el('closeOldPending').hidden = true;
-            showPending('No pudimos comprobarlo', 'El pedido sigue guardado. Volvé a consultar; no lo envíes de nuevo.');
+            recoverPending(p, err);
           } finally {
             checkingPending = false;
             render();
@@ -1920,12 +1983,17 @@ export const waiterHtml = String.raw`<!doctype html>
         el('closeOldPending').onclick = closeOldPending;
         el('retryPending').onclick = async () => {
           const p = pending();
-          if (!p) return;
+          if (!p || busy || checkingPending || !state) return;
+          const version = accessVersion;
+          checkingPending = true;
+          clearTimeout(pendingTimer);
           el('retryPending').disabled = true;
+          render();
           try {
             // The relay queue is short-lived. Always ask the durable POS first;
             // an expired transport request does not mean the batch was lost.
             const current = await rpc('waiter.getBatch', { requestId: p.requestId });
+            if (version !== accessVersion || !state || pending()?.requestId !== p.requestId) return;
             if (String(current.status || '').toLowerCase() !== 'not_found') {
               updateBatch(current);
               return;
@@ -1939,10 +2007,11 @@ export const waiterHtml = String.raw`<!doctype html>
             await submit(p);
           } catch (err) {
             if (err.definitive) updateBatch({ requestId: p.requestId, status: 'rejected', error: err.message });
-            else
-              showPending('Comprobá si llegó', 'No pudimos confirmar el envío. Tocá «Ver estado» antes de volver a pedirlo.');
+            else recoverPending(p, err);
           } finally {
+            checkingPending = false;
             el('retryPending').disabled = false;
+            render();
             revealOrderStatus();
           }
         };
@@ -1962,6 +2031,7 @@ export const waiterHtml = String.raw`<!doctype html>
         let resumeRead = null, resumeTimer = null, resumeDelay = 3000;
         function suspendSessionRead() {
           clearTimeout(resumeTimer);
+          clearTimeout(tableTimer); clearTimeout(pendingTimer);
           // Never abort or replay a pairing, order, print or revoke on wake.
           resumeRead?.abort();
           resumeRead = null;

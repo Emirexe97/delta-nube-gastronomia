@@ -1,6 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createServer } from "node:http";
 
+test.use({ hasTouch: true });
+
 type Rpc = { method: string; params?: Record<string, any>; requestId?: string };
 
 /** Real waiter page with an in-process RPC endpoint; no Electron, network, or printer. */
@@ -152,6 +154,7 @@ test("modern waiter keeps prior consumption read-only, preserves the draft throu
     // Compatible half-and-half pizza; note remains attached to that single line.
     await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).click();
     await dialog.getByLabel("Otra mitad", { exact: true }).selectOption("napo");
+    await dialog.getByRole("button", { name: "Agregar al pedido", exact: true }).click();
     await page.getByRole("button", { name: "Observaciones: Pizza Muzzarella", exact: true }).click();
     await dialog.getByLabel("Observaciones").fill("Bien cocida");
     await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();
@@ -211,6 +214,41 @@ test("modern confirmation without printer sends NONE with exact annotated lines 
   } finally { await closeServer(server); }
 });
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 660 }]) {
+  for (const printerReady of [false, true]) {
+    test(`same-position double tap (${viewport.width}x${viewport.height}, printer ${printerReady ? "ready" : "off"}) never confirms; intentional tap sends`, async ({ page }) => {
+      const { server, calls } = await openWaiter(page, { printerReady });
+      try {
+        await page.setViewportSize(viewport);
+        await selectTable(page);
+        await page.locator("#openMenu").click();
+        await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
+        const review = page.locator("#reviewOrder");
+        const box = await review.boundingBox();
+        expect(box).not.toBeNull();
+
+        // Reproduce two taps at the same physical point, like a finger that lands on
+        // the confirmation control after the view changes under it.
+        await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+        await expect(page.locator("#confirmOnly")).toBeVisible();
+        await page.waitForTimeout(130);
+        await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+        await page.waitForTimeout(260);
+        expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+
+        // A fresh intentional touch after the tap interval submits immediately.
+        const confirmBox = await page.locator("#confirmOnly").boundingBox();
+        expect(confirmBox).not.toBeNull();
+        await page.touchscreen.tap(confirmBox!.x + confirmBox!.width / 2, confirmBox!.y + confirmBox!.height / 2);
+        await expect.poll(() => calls.filter(c => c.method === "waiter.submitBatch").length).toBe(1);
+        expect(calls.find(c => c.method === "waiter.submitBatch")?.params?.printMode).toBe("NONE");
+      } finally {
+        await closeServer(server);
+      }
+    });
+  }
+}
+
 test("with printer, choosing print scope alone does not submit; final scope submit sends FULL and IDs", async ({ page }) => {
   const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
@@ -220,6 +258,7 @@ test("with printer, choosing print scope alone does not submit; final scope subm
     const dialog = page.locator("#itemDialog");
     await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).click();
     await dialog.getByLabel("Otra mitad", { exact: true }).selectOption("napo");
+    await dialog.getByRole("button", { name: "Agregar al pedido", exact: true }).click();
     await page.getByRole("button", { name: "Observaciones: Pizza Muzzarella", exact: true }).click();
     await dialog.getByLabel("Observaciones").fill("Bien cocida");
     await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();

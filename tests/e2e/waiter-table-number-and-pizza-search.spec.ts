@@ -117,6 +117,7 @@ test("el mozo abre mesas por número y busca la otra mitad sin perder el flujo h
     await expect(second.locator("option", { hasText: "Muzzarella" })).toHaveCount(0);
     await expect(second.locator("option", { hasText: "Napolitana" })).toHaveCount(1);
     await second.selectOption("napo");
+    await dialog.getByRole("button", { name: "Agregar al pedido", exact: true }).tap();
     await expect(dialog).toBeHidden();
     await expect(page.locator("#draft")).toContainText("mitad");
     await expect(table).toBeHidden();

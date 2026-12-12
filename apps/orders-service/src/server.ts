@@ -7,6 +7,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { resolve, isAbsolute } from "node:path";
 import { OrdersStore } from "./store.js";
+import { WebOrderValidationError } from "@gastronomy/web-orders";
 import { loadStores, validateStores, type StoreConfig } from "./config.js";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -470,7 +471,7 @@ export function createOrdersServer(options: OrdersServerOptions): {
         if (store.tenantAccessExpired(scope.storeId)) error(403, "site_expired");
         const catalog = store.getCatalog(scope.storeId);
         return catalog
-          ? json(res, 200, catalog)
+          ? json(res, 200, { ...catalog, ...store.acceptance(scope.storeId, catalog.snapshot) })
           : json(res, 404, { error: "catalog_not_published" });
       }
       if (req.method === "POST" && url.pathname === "/v1/web-orders") {
@@ -506,7 +507,15 @@ export function createOrdersServer(options: OrdersServerOptions): {
           limit > 100
         )
           error(400, "bad_request");
-        return json(res, 200, store.list(scope.storeId, after, limit));
+        const page = store.list(scope.storeId, after, limit);
+        store.noteConnection(scope.storeId);
+        return json(res, 200, page);
+      }
+      if (req.method === "POST" && url.pathname === "/v1/web-orders/decisions") {
+        if (!scope || scope.role !== "receive") error(401, "unauthorized");
+        if (req.headers["x-expected-store-id"] !== scope.storeId) error(403, "forbidden");
+        if (!isJson(req)) error(415, "unsupported_media_type");
+        return json(res, 200, { ids: store.recordDecisions(scope.storeId, await readJson(req)) });
       }
       const ack = /^\/v1\/web-orders\/([A-Za-z0-9-]{36})\/received$/.exec(
         url.pathname,
@@ -519,6 +528,7 @@ export function createOrdersServer(options: OrdersServerOptions): {
       }
       return json(res, 404, { error: "not_found" });
     } catch (e) {
+      if (e instanceof WebOrderValidationError) return json(res, 400, { error: "bad_request" });
       const candidate =
         typeof e === "object" && e !== null
           ? (e as { status?: unknown; code?: unknown })

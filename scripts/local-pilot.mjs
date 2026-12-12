@@ -219,26 +219,31 @@ try {
     process.exit(0);
   }
   if (args.includes('--auto-login')) {
-    await page.getByRole('link', { name: 'Configuración', exact: true }).click();
-    await page.getByRole('button', { name: 'Licencia', exact: true }).click();
-    await page.getByLabel('Correo de la cuenta').fill(email);
-    await page.getByLabel('Contraseña de la cuenta').fill(password);
-    await page.getByRole('button', { name: 'Ingresar y activar este equipo', exact: true }).click();
+    await page.getByLabel('Correo de la cuenta', { exact: true }).fill(email);
+    await page.getByLabel('Contraseña de la cuenta', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
   }
   // Poll the resolved IPC result; an async browser predicate can be treated as a truthy Promise.
   const activationDeadline = args.includes('--auto-login') ? Date.now() + 30_000 : Infinity;
   for (;;) {
     const status = await page.evaluate(() => window.gastronomy.getLicenseStatus());
     if (status.state === 'ACTIVE' && status.canOperate) break;
-    if (Date.now() >= activationDeadline) throw new Error(`No se activó la cuenta de prueba: ${await page.locator('#settings-license [role="alert"]').textContent().catch(() => status.message)}`);
+    if (Date.now() >= activationDeadline) throw new Error(`No se activó la cuenta de prueba: ${await page.getByRole('alert').first().textContent().catch(() => status.message)}`);
     await new Promise((done) => setTimeout(done, 300));
   }
+  // These launchers always use mkdtemp profiles. Only after the server confirms
+  // login does the PIN gate mount. Use the same synthetic PIN for QA authorizations.
+  await page.getByLabel('PIN actual', { exact: true }).fill('1234');
+  await page.getByLabel('PIN nuevo', { exact: true }).fill('748259');
+  await page.getByLabel('Repetí el PIN nuevo', { exact: true }).fill('748259');
+  await page.getByRole('button', { name: 'Guardar PIN y continuar', exact: true }).click();
+  await page.getByRole('button', { name: 'Omitir por ahora', exact: true }).click();
   const seeded = await page.evaluate(async () => {
     const api = window.gastronomy;
     const data = await api.bootstrap();
     await api.openCashSession({ openingAmountMinor: 0 });
     await api.ensureTable({ number: 88 });
-    const waiter = await api.createUser({ fullName: 'Mozo piloto', roleCode: 'WAITER', pin: '5731', authorizerPin: '1234' });
+    const waiter = await api.createUser({ fullName: 'Mozo piloto', roleCode: 'WAITER', pin: '5731', authorizerPin: '748259' });
     for (const name of ['Plato piloto uno', 'Plato piloto dos']) await api.createProduct({ categoryId: data.categories[0].id, name, prices: [
       { priceListCode: 'SALON', amountMinor: 9900 }, { priceListCode: 'TAKEAWAY', amountMinor: 9900 }, { priceListCode: 'DELIVERY', amountMinor: 9900 },
     ] });
@@ -247,15 +252,16 @@ try {
   console.log(`Licencia activada mediante cuenta; datos de prueba creados: mesa ${seeded.table}, mozo ${seeded.waiterName} (PIN 5731), dos productos ficticios.`);
   await page.reload();
   await page.getByRole('link', { name: 'Configuración' }).click();
+  await page.getByRole('tab', { name: 'Impresión', exact: true }).click();
   const kitchen = page.getByRole('region', { name: 'Comanda de cocina', exact: true });
   await kitchen.getByLabel('Modo', { exact: false }).selectOption('SYSTEM_DIRECT');
   await kitchen.getByLabel('Impresora', { exact: false }).selectOption('PILOTO-SIMULADA');
   await kitchen.getByRole('button', { name: 'Imprimir prueba' }).click();
   await page.getByRole('button', { name: 'Guardar configuración', exact: true }).click();
   const waiterPanel = page.locator('#settings-waiter');
-  await page.getByRole('button', { name: 'Modo Mozo', exact: true }).click().catch(() => {});
+  await page.getByRole('tab', { name: 'Modo Mozo', exact: true }).click();
   await waiterPanel.locator('select').selectOption(seeded.waiterId);
-  await waiterPanel.getByRole('button', { name: 'Generar QR presencial' }).click();
+  await waiterPanel.getByRole('button', { name: 'Vincular teléfono', exact: true }).click();
   await waiterPanel.locator('img').waitFor({ state: 'visible' });
   await waiterPanel.locator('img').scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(profile, 'ready.png') });

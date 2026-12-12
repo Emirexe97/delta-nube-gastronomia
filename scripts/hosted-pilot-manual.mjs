@@ -69,7 +69,7 @@ const electronExe = require('electron');
 const child = spawn(electronExe, [bootstrap], { cwd: root, env, stdio: 'inherit', windowsHide: false });
 child.once('spawn', () => {
   console.log(`Piloto alojado aislado iniciado. Perfil: ${profile}`);
-  console.log(`Licencias: ${config.licenseOrigin}; Mozo: ${config.ordersOrigin}. Usá la UI manualmente; cuenta/contraseña sólo se ingresan en la aplicación.`);
+  console.log(`Licencias: ${config.licenseOrigin}; Mozo: ${config.ordersOrigin}. Usá la UI manualmente; iniciá sesión en la pantalla inicial y completá allí cualquier configuración inicial del PIN. Cuenta/contraseña sólo se ingresan en la aplicación.`);
   console.log(`Impresión simulada únicamente; evidencia: ${join(profile, 'simulated-printer.jsonl')}. Catálogo web deshabilitado.`);
 });
 child.once('error', (error) => { console.error(`No se pudo iniciar Electron: ${error.message}`); process.exitCode = 1; });
