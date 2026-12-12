@@ -2,6 +2,8 @@
 
 API independiente para emitir permisos Ed25519 de Delta Nube Gastronomía. El panel privado permite administrar comercios, vigencias, cortesías y pagos manuales. El módulo opcional Mercado Pago es **exclusivamente de prueba**: no cobra ni otorga permisos reales. No utiliza los datos del POS. Requiere Node.js >=22.13 (usa `node:sqlite`). Ver [cómo probar el panel y las suscripciones](docs/COMERCIOS_Y_COBROS_DE_PRUEBA.md).
 
+El registro público otorga 20 días a las altas nuevas desde la primera activación autenticada, salvo que ya exista una vigencia paga previa al primer ingreso: esa vigencia se conserva sin iniciar/reiniciar trial. La migración SQLite conserva 30 días para trials y enlaces de alta existentes, incluso pendientes, y el validador de leases acepta ambos plazos para compatibilidad.
+
 ## Configuración y ejecución
 
 **Gemini (opcional):** el servidor puede interpretar preguntas del POS con cupos por comercio y operador, sin recibir reportes ni PIN. Ver [activación de Consultar con IA](../../docs/POS_IA.md) para la ubicación del secreto, el override de Docker y una prueba controlada.
@@ -11,6 +13,10 @@ Construir desde la raíz del monorepo con `pnpm install`, `pnpm --filter @gastro
 Definir `DB_PATH` como ruta absoluta; `ADMIN_TOKEN_FILE` como ruta a un archivo con secreto de al menos 32 bytes; `LEASE_PRIVATE_KEY_FILE` como ruta a una clave privada Ed25519 PEM; opcionalmente `HOST` y `PORT` (predeterminados `0.0.0.0` y `8097`). Los secretos se leen desde archivos solo en el entrypoint, no se imprimen ni se devuelven. Proteger esos archivos y limitar la red al administrador.
 
 Para aprovisionar sitios públicos y/o la aplicación de mozos, montar secretos aleatorios distintos de `ADMIN_TOKEN` (mínimo 32 bytes) mediante `WEB_SITE_PROVISION_SECRET_FILE` y `WAITER_PROVISION_SECRET_FILE`. El secreto waiter puede omitirse para reutilizar `WEB_SITE_PROVISION_SECRET`; también puede configurarse independientemente sin habilitar aprovisionamiento de sitios. El servicio sólo emite `waiterTicket` junto a credenciales de una licencia activa y vigente después de probar la posesión de la clave de una instalación aprobada; tickets de sitio y de mozos usan audiencias firmadas separadas.
+
+### Correos de suscripción (opcional)
+
+El servicio central puede enviar [avisos de vencimiento y confirmaciones de pagos manuales](docs/COMERCIOS_Y_COBROS_DE_PRUEBA.md#correos-de-suscripción) sin abrir el POS. Requiere `SUBSCRIPTION_EMAILS_ENABLED=true` y el [SMTP del servicio](../../docs/REGISTRO_Y_PRUEBA_GRATUITA.md#configuración-del-servicio-de-licencias). Está apagado por defecto y es independiente de `PUBLIC_REGISTRATION_ENABLED`. Al activarlo, el servicio revisa las vigencias de **todas las cuentas elegibles de su base**. No apuntar una prueba a datos ni destinatarios reales.
 
 ## Operación manual
 

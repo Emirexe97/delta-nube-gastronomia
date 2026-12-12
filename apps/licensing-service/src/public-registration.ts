@@ -51,10 +51,16 @@ export function createPublicRegistration(
     throw new Error("Invalid public registration origin");
   const now = config.now ?? Date.now;
   db.exec(`PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS public_email_tokens (token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('REGISTER','RESET')), expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS public_email_tokens (token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('REGISTER','RESET')), expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30)));
     CREATE INDEX IF NOT EXISTS public_email_tokens_email ON public_email_tokens(email,purpose);
     CREATE TABLE IF NOT EXISTS public_email_cooldowns (email TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS license_trials (license_id TEXT PRIMARY KEY REFERENCES licenses(id), started_at INTEGER, ends_at INTEGER);`);
+    CREATE TABLE IF NOT EXISTS license_trials (license_id TEXT PRIMARY KEY REFERENCES licenses(id), started_at INTEGER, ends_at INTEGER, duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30)));`);
+  // Tokens issued before this policy change retain the old 30-day promise.
+  if (!(db.prepare("PRAGMA table_info(public_email_tokens)").all() as { name: string }[]).some((column) => column.name === "duration_days"))
+    db.exec("ALTER TABLE public_email_tokens ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30))");
+  // Legacy rows are existing promises; SQLite's DEFAULT 30 preserves them on upgrade.
+  if (!(db.prepare("PRAGMA table_info(license_trials)").all() as { name: string }[]).some((column) => column.name === "duration_days"))
+    db.exec("ALTER TABLE license_trials ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30))");
   let mailJobs = 0;
   let hashJobs = 0;
   const cooldown = db.prepare(
@@ -89,8 +95,8 @@ export function createPublicRegistration(
     const token = randomBytes(32).toString("base64url"),
       time = now();
     db.prepare(
-      "INSERT INTO public_email_tokens(token_hash,email,purpose,expires_at,created_at) VALUES(?,?,?,?,?)",
-    ).run(sha(token), email, purpose, time + TTL, time);
+      "INSERT INTO public_email_tokens(token_hash,email,purpose,expires_at,created_at,duration_days) VALUES(?,?,?,?,?,?)",
+    ).run(sha(token), email, purpose, time + TTL, time, purpose === "REGISTER" ? 20 : 30);
     db.prepare(
       "INSERT INTO public_email_cooldowns(email,created_at) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET created_at=excluded.created_at",
     ).run(email, time);
@@ -125,7 +131,7 @@ export function createPublicRegistration(
     tokenInput: unknown,
     purpose: "REGISTER" | "RESET",
     password: unknown,
-    action: (email: string, passwordHash: string) => void,
+    action: (email: string, passwordHash: string, durationDays: number) => void,
     businessName?: unknown,
   ) {
     if (typeof tokenInput !== "string" || tokenInput.length > 256)
@@ -138,9 +144,9 @@ export function createPublicRegistration(
       time = now();
     const row = db
       .prepare(
-        "SELECT email FROM public_email_tokens WHERE token_hash=? AND purpose=? AND expires_at>?",
+        "SELECT email,duration_days FROM public_email_tokens WHERE token_hash=? AND purpose=? AND expires_at>?",
       )
-      .get(tokenHash, purpose, time) as { email: string } | undefined;
+      .get(tokenHash, purpose, time) as { email: string; duration_days: number } | undefined;
     if (!row)
       throw new PublicRegistrationError(400, "invalid_or_expired_token");
     if (
@@ -161,10 +167,10 @@ export function createPublicRegistration(
     }
     const fresh = db
       .prepare(
-        "SELECT email FROM public_email_tokens WHERE token_hash=? AND purpose=? AND expires_at>?",
+        "SELECT email,duration_days FROM public_email_tokens WHERE token_hash=? AND purpose=? AND expires_at>?",
       )
-      .get(tokenHash, purpose, now()) as { email: string } | undefined;
-    if (!fresh || fresh.email !== row.email)
+      .get(tokenHash, purpose, now()) as { email: string; duration_days: number } | undefined;
+    if (!fresh || fresh.email !== row.email || fresh.duration_days !== row.duration_days)
       throw new PublicRegistrationError(400, "invalid_or_expired_token");
     try {
       db.exec("BEGIN IMMEDIATE");
@@ -175,7 +181,7 @@ export function createPublicRegistration(
         .run(tokenHash, purpose, now());
       if (Number(claimed.changes) !== 1)
         throw new PublicRegistrationError(400, "invalid_or_expired_token");
-      action(row.email, hashed);
+      action(row.email, hashed, row.duration_days);
       db.prepare(
         "DELETE FROM public_email_tokens WHERE email=? AND purpose=?",
       ).run(row.email, purpose);
@@ -187,7 +193,7 @@ export function createPublicRegistration(
       if (e instanceof PublicRegistrationError) throw e;
       throw new PublicRegistrationError(409, "registration_conflict");
     }
-    return { email: row.email };
+    return { email: row.email, ...(purpose === "REGISTER" ? { trialDays: row.duration_days } : {}) };
   }
   return {
     startRegistration(email: unknown) {
@@ -202,7 +208,7 @@ export function createPublicRegistration(
         input.token,
         "REGISTER",
         input.password,
-        (email, passwordHash) => {
+        (email, passwordHash, durationDays) => {
           const time = now(),
             license = randomBytes(18).toString("base64url"),
             activation = randomBytes(32).toString("hex");
@@ -227,8 +233,8 @@ export function createPublicRegistration(
             new Date(time).toISOString(),
           );
           db.prepare(
-            "INSERT INTO license_trials(license_id,started_at,ends_at) VALUES(?,NULL,NULL)",
-          ).run(license);
+            "INSERT INTO license_trials(license_id,started_at,ends_at,duration_days) VALUES(?,NULL,NULL,?)",
+          ).run(license, durationDays);
         },
         input.businessName,
       );

@@ -25,17 +25,21 @@ import {
 } from "@gastronomy/licensing";
 import { hashAccountPassword, isValidAccountPassword, verifyAccountPassword, verifyPanelPassword } from "./panel-auth.js";
 import { issueWebSiteTicket, issueWaiterTicket } from "@gastronomy/web-orders/provision";
+import { createTransferSettings } from "./transfer-settings.js";
+import { createDeviceTransfers } from "./device-transfers.js";
 import { createMerchantLedger, MerchantLedgerError } from "./merchant-ledger.js";
 import { arsToCents, BillingError, createSandboxBilling, type SandboxGateway } from "./sandbox-billing.js";
 import { createMpGateway, readSandboxConfig, verifyWebhookSignature, MercadoPagoSandboxError } from "./mercadopago-sandbox.js";
 import { createPosAiProvider } from "./pos-ai-provider.js";
 import { createPosAiQuota } from "./pos-ai-quota.js";
 import { createPublicAccountHttp, downloadsFromEnv, type PublicAccountConfig, type Downloads } from "./public-account-http.js";
+import { createSubscriptionEmails, readSubscriptionEmailHistory, type SubscriptionEmailOptions } from "./subscription-emails.js";
 import { createRegistrationMailer } from "./registration-mail.js";
 
 const MAX_BODY = 16 * 1024;
 type Env = {
   publicRegistration?: PublicAccountConfig;
+  subscriptionEmails?: SubscriptionEmailOptions;
   publicDownloads?: Downloads;
   sandboxBilling?: { gateway: SandboxGateway; webhookSecret: string };
   webSiteProvisionSecret?: string;
@@ -62,8 +66,7 @@ type LicenseRow = {
   installation_id: string | null;
 };
 type AccountRow = { email: string; password_hash: string; license_id: string; status: "ACTIVE" };
-type TrialRow = { license_id: string; started_at: number | null; ends_at: number | null };
-const TRIAL_MS = 30 * 86_400_000;
+type TrialRow = { license_id: string; started_at: number | null; ends_at: number | null; duration_days: number };
 type RateEntry = { count: number; reset: number; blockedUntil: number };
 type DeviceStatus = "PENDING" | "APPROVED" | "REJECTED";
 type DeviceRequestRow = {
@@ -161,7 +164,7 @@ function validId(v: unknown): v is string {
 export function createLicenseServer(
   env: Env,
   suppliedDb?: DatabaseSync,
-): { server: Server; close: () => void } {
+): { server: Server; close: () => void; subscriptionEmails?: ReturnType<typeof createSubscriptionEmails> } {
   if (Buffer.byteLength(env.adminToken) < 32)
     throw new Error("ADMIN_TOKEN must be at least 32 bytes");
   if (env.webSiteProvisionSecret !== undefined &&
@@ -243,10 +246,18 @@ export function createLicenseServer(
   db.exec(schema);
   // Additive schema is present even when new public signups are disabled.
   db.exec(`CREATE TABLE IF NOT EXISTS license_trials (
-    license_id TEXT PRIMARY KEY REFERENCES licenses(id), started_at INTEGER, ends_at INTEGER
+    license_id TEXT PRIMARY KEY REFERENCES licenses(id), started_at INTEGER, ends_at INTEGER,
+    duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30))
   );`);
+  // Additive migration: legacy promises (including unstarted trials) stay at 30 days.
+  if (!(db.prepare("PRAGMA table_info(license_trials)").all() as { name: string }[]).some((column) => column.name === "duration_days"))
+    db.exec("ALTER TABLE license_trials ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 30 CHECK(duration_days IN (20,30))");
   const publicAccountHttp = createPublicAccountHttp(db, env.publicRegistration, env.publicDownloads);
-  const merchants = createMerchantLedger(db);
+  const transfers = createTransferSettings(db);
+  const subscriptionEmails = env.subscriptionEmails
+    ? createSubscriptionEmails(db, env.subscriptionEmails, () => !!transfers.current().settings)
+    : undefined;
+  const merchants = createMerchantLedger(db, { onManualPayment: subscriptionEmails?.queuePayment });
   const posAiQuota = createPosAiQuota(db);
   const posAiProvider = env.posAi?.apiKey
     ? createPosAiProvider({ apiKey: env.posAi.apiKey, model: env.posAi.model, timeoutMs: env.posAi.timeoutMs, fetchImpl: env.posAi.fetchImpl })
@@ -297,12 +308,14 @@ export function createLicenseServer(
     if (typeof value !== "string" || value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return null;
     return value.trim().toLowerCase();
   };
-  const issueToken = (row: LicenseRow, installationId: string): string => {
+  const issueToken = (row: LicenseRow, installationId: string, verifiedDevice = false): string => {
     const paid = Date.parse(row.paid_through);
     const trial = db.prepare("SELECT * FROM license_trials WHERE license_id=?").get(row.id) as TrialRow | undefined;
     const activeTrial = trial?.started_at != null && trial.ends_at != null && paid === trial.ends_at
       ? { startedAt: new Date(trial.started_at).toISOString(), endsAt: new Date(trial.ends_at).toISOString() }
       : undefined;
+    const offer = verifiedDevice && row.status === "ACTIVE" && new Date(paid).getUTCFullYear() < 9999
+      ? transfers.current().settings : null;
     const lease: LicenseLease = {
       schema: 1,
       product: "delta-nube-gastronomia",
@@ -314,13 +327,15 @@ export function createLicenseServer(
       graceUntil: activeTrial ? row.paid_through : new Date(paid + GRACE_MS).toISOString(),
       revision: row.revision,
       status: row.status,
+      ...(row.status === "SUSPENDED" && installationId !== row.installation_id ? { transferred: true as const } : {}),
       ...(activeTrial ? { trial: activeTrial } : {}),
+      ...(offer ? { transferSettings: offer } : {}),
     };
     return signLease(lease, privateKey);
   };
   // Only call after a fresh, verified v2 proof from the approved installation.
   const deviceCredentials = (row: LicenseRow, installationId: string) => {
-    const token = issueToken(row, installationId);
+    const token = issueToken(row, installationId, true);
     if (row.status !== "ACTIVE" || Date.parse(row.paid_through) <= Date.now())
       return { token };
     const credentials: { token: string; webSiteTicket?: string; waiterTicket?: string } = { token };
@@ -401,6 +416,7 @@ export function createLicenseServer(
         "INSERT INTO owner_audit(action,license_id,request_id,reason,created_at,actor) VALUES(?,?,?,?,?,?)",
       )
       .run(action, licenseId, requestId, reason, createdAt, actor);
+  const deviceTransfers = createDeviceTransfers(db, writeAudit);
   const panelRequestShape = (row: DeviceRequestRow) => ({
     id: row.id,
     installationId: row.installation_id,
@@ -585,6 +601,7 @@ export function createLicenseServer(
         }>;
         json(res, 200, {
           requests: requests.map(panelRequestShape),
+          deviceTransfers: deviceTransfers.list(),
           licenses: licenses.map(panelLicenseShape),
           audit: audit.map((row) => ({
             id: row.id,
@@ -599,6 +616,23 @@ export function createLicenseServer(
       }
       if (mutating && !isJson(req)) {
         json(res, 415, { error: "unsupported_media_type" });
+        return true;
+      }
+      if (url.pathname === "/manage/api/transfer-settings" && req.method === "GET") {
+        json(res, 200, transfers.current());
+        return true;
+      }
+      if (url.pathname === "/manage/api/transfer-settings" && req.method === "POST") {
+        const b = await body(req);
+        const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+        if (!reason || reason.length > 500) throw new BillingError("invalid_reason");
+        const snapshot = withTransaction(() => {
+          const next = transfers.update(b.expectedRevision, b.settings);
+          writeAudit(next.settings ? "TRANSFER_SETTINGS_PUBLISHED" : "TRANSFER_SETTINGS_UNPUBLISHED",
+            null, null, reason, new Date().toISOString(), session.username);
+          return next;
+        });
+        json(res, 200, snapshot);
         return true;
       }
       if (url.pathname === "/manage/api/merchants" && req.method === "GET") {
@@ -617,11 +651,51 @@ export function createLicenseServer(
         json(res, 201, merchants.createMerchant({businessName:b.businessName, paidThrough:b.paidThrough, reason:b.reason, idempotencyKey:b.idempotencyKey}, session.username));
         return true;
       }
+      const emailRetryRoute = /^\/manage\/api\/merchants\/([\w-]{8,128})\/emails\/([a-f0-9]{64})\/retry$/.exec(url.pathname);
+      if (emailRetryRoute && req.method === "POST") {
+        if (!subscriptionEmails) throw new BillingError("subscription_emails_disabled", 409);
+        const b = await body(req);
+        const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+        if (!reason || reason.length > 500) throw new BillingError("invalid_reason");
+        const activeSession = sessionFor(req);
+        if (!activeSession || !safeEqual(activeSession.csrf_token, session.csrf_token)) {
+          json(res, 401, { error: "unauthorized" });
+          return true;
+        }
+        const merchantId = emailRetryRoute[1]!;
+        const eventId = emailRetryRoute[2]!;
+        withTransaction(() => {
+          const problem = subscriptionEmails.retryFailed(merchantId, eventId);
+          if (problem) throw new BillingError(problem, problem === "email_event_not_found" ? 404 : 409);
+          writeAudit("SUBSCRIPTION_EMAIL_RETRY_QUEUED", merchantId, null, reason, new Date().toISOString(), session.username);
+        });
+        setImmediate(subscriptionEmails.wake);
+        json(res, 202, { ok: true });
+        return true;
+      }
+      const move = /^\/manage\/api\/merchants\/([\w-]{8,128})\/device-transfers\/([\w-]{24})\/(approve|reject)$/.exec(url.pathname);
+      if (move && req.method === "POST") {
+        const b = await body(req);
+        const active = sessionFor(req);
+        if (!active || !safeEqual(active.csrf_token, session.csrf_token)) {
+          json(res, 401, { error: "unauthorized" });
+          return true;
+        }
+        withTransaction(() => deviceTransfers.decide(move[1]!, move[2]!, move[3] === "approve",
+          typeof b.reason === "string" ? b.reason.trim() : "", session.username));
+        json(res, 200, { ok: true });
+        return true;
+      }
       const merchantRoute = /^\/manage\/api\/merchants\/([\w-]{8,128})(?:\/(payment|courtesy|sandbox|sandbox\/cancel|sandbox\/reconcile))?$/.exec(url.pathname);
       if (merchantRoute) {
         const [, merchantId, action] = merchantRoute;
         if (!action && req.method === "GET") {
-          json(res, 200, { ...merchants.getMerchant(merchantId!), sandboxEnabled: sandbox.enabled, sandbox: sandbox.summary(merchantId!) });
+          json(res, 200, {
+            ...merchants.getMerchant(merchantId!),
+            deviceTransfers: deviceTransfers.list(merchantId!),
+            emails: readSubscriptionEmailHistory(db, merchantId!, subscriptionEmails),
+            sandboxEnabled: sandbox.enabled, sandbox: sandbox.summary(merchantId!),
+          });
           return true;
         }
         if (req.method === "POST" && (action === "payment" || action === "courtesy")) {
@@ -630,6 +704,8 @@ export function createLicenseServer(
             throw new BillingError("invalid_adjustment");
           const payload = {expectedRevision:b.expectedRevision, paidThrough:b.paidThrough, reason:b.reason, idempotencyKey:b.idempotencyKey};
           const result = action === "payment" ? merchants.recordManualPayment(merchantId!, {...payload, amountCents:arsToCents(b.amountArs)}, session.username) : merchants.recordCourtesy(merchantId!, payload, session.username);
+          if (subscriptionEmails && action === "payment" && !result.idempotent)
+            setImmediate(subscriptionEmails.wake);
           json(res, 200, result);
           return true;
         }
@@ -710,6 +786,8 @@ export function createLicenseServer(
                 throw Object.assign(new Error("license_binding_conflict"), { panelStatus: 409 });
               return { request: requestRow, license: prior, idempotent: true };
             }
+            if (requestRow.license_id)
+              throw Object.assign(new Error("license_binding_conflict"), { panelStatus: 409 });
             const approvedForInstall = db
               .prepare(
                 "SELECT id FROM device_requests WHERE installation_id = ? AND status = 'APPROVED'",
@@ -1300,7 +1378,7 @@ export function createLicenseServer(
         if (purpose === "lease") {
           const device = db
             .prepare(
-              "SELECT * FROM device_requests WHERE installation_id = ? AND key_fingerprint = ? AND status = 'APPROVED'",
+              "SELECT * FROM device_requests WHERE installation_id = ? AND key_fingerprint = ?",
             )
             .get(challenge.installation_id, challenge.key_fingerprint) as
             | DeviceRequestRow
@@ -1308,6 +1386,14 @@ export function createLicenseServer(
           if (!device?.license_id)
             return json(res, 401, { error: "device_not_approved" });
           const license = rowById(device.license_id);
+          if (license && device.status === "REJECTED" && license.installation_id !== device.installation_id &&
+              deviceTransfers.retired(license.id, device.installation_id)) {
+            // Sign a denial specifically for the old device. A plain HTTP error would
+            // leave the previously cached offline permission valid on that PC.
+            return json(res, 200, { request: panelRequestShape(device),
+              token: issueToken({ ...license, status: "SUSPENDED" }, device.installation_id) });
+          }
+          if (device.status !== "APPROVED") return json(res, 401, { error: "device_not_approved" });
           if (!license || license.installation_id !== device.installation_id)
             return json(res, 401, { error: "device_not_approved" });
           return json(res, 200, {
@@ -1394,7 +1480,13 @@ export function createLicenseServer(
           const dummyHash = "account-scrypt-v1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
           const validPassword = await verifyAccountPassword(password, account?.password_hash ?? dummyHash);
           if (!account || !validPassword) return json(res, 401, { error: "invalid_credentials" });
-          if (db.prepare("SELECT license_id FROM license_trials WHERE license_id=?").get(account.license_id) && b.trialProtocol !== 1)
+          const accountTrial = db.prepare("SELECT started_at,ends_at,duration_days FROM license_trials WHERE license_id=?").get(account.license_id) as { started_at: number | null; ends_at: number | null; duration_days: number } | undefined;
+          if (accountTrial && b.trialProtocol !== 1)
+            return json(res, 409, { error: "trial_client_update_required" });
+          const accountLicense = rowById(account.license_id);
+          const isTwentyDayTrial = accountTrial?.duration_days === 20 &&
+            ((accountTrial.started_at === null && accountLicense !== undefined && Date.parse(accountLicense.paid_through) === 0) || (accountTrial.started_at !== null && accountTrial.ends_at !== null && accountLicense?.paid_through === new Date(accountTrial.ends_at).toISOString()));
+          if (isTwentyDayTrial && b.supportsTrial20 !== true)
             return json(res, 409, { error: "trial_client_update_required" });
           let fingerprint: string;
           try { fingerprint = devicePublicKeyFingerprint(publicKey); } catch { return json(res, 401, { error: "invalid_credentials" }); }
@@ -1403,7 +1495,7 @@ export function createLicenseServer(
           if (!challenge || Date.parse(challenge.expires_at) <= Date.now() || challenge.purpose !== "lease" || challenge.installation_id !== installationId || challenge.key_fingerprint !== fingerprint || challenge.public_key !== publicKey) return json(res, 401, { error: "invalid_credentials" });
           const proof: DeviceProof = { purpose: "lease", challengeId: challenge.id, nonce: challenge.nonce, installationId: challenge.installation_id, keyFingerprint: fingerprint };
           if (!verifyDeviceProof(proof, b.signature, challenge.public_key)) return json(res, 401, { error: "invalid_credentials" });
-          let activated: { device: DeviceRequestRow; license: LicenseRow };
+          let activated: { device: DeviceRequestRow; license: LicenseRow } | { transferId: string | null };
           try {
             activated = withTransaction(() => {
               const latestAccount = db.prepare("SELECT * FROM accounts WHERE email = ? AND status = 'ACTIVE'").get(email) as AccountRow | undefined;
@@ -1413,11 +1505,31 @@ export function createLicenseServer(
               const consumed = db.prepare("UPDATE device_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?").run(now, challenge.id, now);
               if (Number(consumed.changes) !== 1) throw Object.assign(new Error("challenge_replayed"), { accountStatus: 409 });
               let license = rowById(account.license_id);
+              if (!license) throw Object.assign(new Error("license_unavailable"), { accountStatus: 403 });
+              // Never let an already-bound installation consume a different account's pending trial.
+              const installationOwner = db.prepare("SELECT id FROM licenses WHERE installation_id=?").get(challenge.installation_id) as { id: string } | undefined;
+              if (installationOwner && installationOwner.id !== license.id)
+                throw Object.assign(new Error("installation_mismatch"), { accountStatus: 409 });
+              if (license.installation_id && license.installation_id !== challenge.installation_id)
+                return { transferId: deviceTransfers.request(license.id, license.installation_id, challenge, now) };
+              const approvedForInstallation = db.prepare("SELECT * FROM device_requests WHERE installation_id=? AND status='APPROVED'").all(challenge.installation_id) as DeviceRequestRow[];
+              if (approvedForInstallation.some((row) => row.license_id !== license!.id || row.key_fingerprint !== fingerprint || row.public_key !== publicKey))
+                throw Object.assign(new Error("installation_mismatch"), { accountStatus: 409 });
+              const existingApproved = db.prepare("SELECT * FROM device_requests WHERE installation_id=? AND key_fingerprint=? AND status='APPROVED' AND license_id=?").get(challenge.installation_id, fingerprint, license.id) as DeviceRequestRow | undefined;
               const trial = db.prepare("SELECT * FROM license_trials WHERE license_id=?").get(account.license_id) as TrialRow | undefined;
+              const startsPendingTrial = license.status === "ACTIVE" && trial?.started_at === null && trial.ends_at === null && Date.parse(license.paid_through) === 0;
+              // Credentials remain recoverable on the SAME approved device after trial expiry or suspension.
+              // This branch is read-only apart from consuming the one-use proof challenge.
+              if (!startsPendingTrial && (license.status !== "ACTIVE" || Date.parse(license.paid_through) <= Date.now())) {
+                if (!existingApproved || existingApproved.public_key !== publicKey || license.installation_id !== challenge.installation_id)
+                  throw Object.assign(new Error("license_unavailable"), { accountStatus: 403 });
+                return { device: existingApproved, license };
+              }
               // Registration alone never grants time. The first authenticated, bound device
-              // starts the trial in this same transaction; a rejected/racing device rolls it back.
-              if (license?.status === "ACTIVE" && trial && trial.started_at === null && trial.ends_at === null) {
-                const started = Date.parse(now), ends = started + TRIAL_MS;
+              // starts the trial only while its paid-through is still the epoch sentinel;
+              // a pre-login payment takes precedence and the pending trial remains untouched.
+              if (startsPendingTrial) {
+                const started = Date.parse(now), ends = started + trial.duration_days * 86_400_000;
                 // Do not shorten a license manually paid before its first desktop login.
                 const paidThrough = new Date(Math.max(ends, Date.parse(license.paid_through))).toISOString();
                 db.prepare("UPDATE license_trials SET started_at=?,ends_at=? WHERE license_id=? AND started_at IS NULL").run(started, ends, license.id);
@@ -1457,6 +1569,8 @@ export function createLicenseServer(
             const code = error instanceof Error ? error.message : "installation_mismatch";
             return json(res, status, { error: status === 403 ? "license_unavailable" : status === 401 ? "invalid_credentials" : code === "challenge_replayed" ? code : "installation_mismatch" });
           }
+          if ("transferId" in activated) return json(res, 409, { error: "installation_mismatch",
+            ...(activated.transferId ? { deviceTransferPending: true, transferId: activated.transferId } : {}) });
           return json(res, 200, { request: panelRequestShape(activated.device), ...deviceCredentials(activated.license, installationId), account: { email } });
         } finally { releaseAccountHashSlot(); }
       }
@@ -1506,6 +1620,9 @@ export function createLicenseServer(
         try {
           const lease = verifyLease(b.token, publicKey, b.installationId);
           const row = rowById(lease.licenseId);
+          if (row && row.installation_id !== b.installationId && lease.revision <= row.revision &&
+              deviceTransfers.retired(row.id, b.installationId))
+            return json(res, 200, { token: issueToken({ ...row, status: "SUSPENDED" }, b.installationId) });
           if (
             !row ||
             row.installation_id !== b.installationId ||
@@ -1543,14 +1660,17 @@ export function createLicenseServer(
   server.on("connection", (socket) =>
     socket.setTimeout(15_000, () => socket.destroy()),
   );
+  if (subscriptionEmails) server.once("listening", subscriptionEmails.start);
   let databaseClosed = false;
   const close = () => {
     if (databaseClosed) return;
     databaseClosed = true;
     if (server.listening) server.close();
-    db.close();
+    const pending = subscriptionEmails?.stop();
+    if (pending) void pending.then(() => db.close(), () => db.close());
+    else db.close();
   };
-  return { server, close };
+  return { server, close, subscriptionEmails };
 }
 function publicRow(row: LicenseRow): unknown {
   return {
@@ -1587,12 +1707,17 @@ if (
     throw new Error(
       "Set PANEL_USERNAME, PANEL_PASSWORD_HASH_FILE and PANEL_ORIGIN together to enable the owner panel",
     );
+  const registrationEnabled = process.env.PUBLIC_REGISTRATION_ENABLED === "true";
+  const subscriptionEmailsEnabled = process.env.SUBSCRIPTION_EMAILS_ENABLED === "true";
+  const sendMail = registrationEnabled || subscriptionEmailsEnabled
+    ? createRegistrationMailer(process.env) : undefined;
   const { server, close } = createLicenseServer({
     publicDownloads: downloadsFromEnv(process.env),
-    ...(process.env.PUBLIC_REGISTRATION_ENABLED === "true" ? {
+    ...(subscriptionEmailsEnabled && sendMail ? { subscriptionEmails: { sendMail } } : {}),
+    ...(registrationEnabled && sendMail ? {
       publicRegistration: {
         origin: process.env.PUBLIC_REGISTRATION_ORIGIN ?? "",
-        sendMail: createRegistrationMailer(process.env),
+        sendMail,
       },
     } : {}),
     ...(process.env.MP_SANDBOX_ENABLED === "true" ? {

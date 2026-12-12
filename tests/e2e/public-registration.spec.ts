@@ -101,7 +101,7 @@ test("registro conserva formulario, reenvía después de cooldown y completa cue
     await page.clock.install();
     await page.goto(`${fixture.origin}/registro/`);
     await expect(
-      page.getByRole("heading", { name: "Probá gratis 30 días" }),
+      page.getByRole("heading", { name: "Probá gratis 20 días" }),
     ).toBeVisible();
     await page.getByLabel("Correo electrónico").fill("hola@example.com");
     await page.getByRole("button", { name: "Enviar enlace" }).click();
@@ -206,9 +206,7 @@ test("descargas guía por plataforma, instalación y activación, y ofrece asist
       page.getByRole("heading", { name: "Prepará el acceso local" }),
     ).toBeVisible();
     await expect(page.locator(".install-steps")).toContainText("1234");
-    await expect(page.locator(".install-steps")).toContainText(
-      "Configuración → Licencia",
-    );
+    await expect(page.locator(".install-steps")).toContainText(/iniciá sesión/i);
     await expect(
       page.getByRole("link", { name: "Solicitar asistencia oficial" }),
     ).toHaveAttribute("href", "https://deltanubeweb.com/gastronomia/#contacto");

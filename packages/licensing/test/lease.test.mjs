@@ -70,6 +70,19 @@ test("validates product, schema, dates, grace arithmetic, and positive safe revi
   assert.throws(() => signLease(validLease({ product: "bad" }), privatePem));
 });
 
+test("trial lease validator accepts new 20-day and previously issued 30-day terms only", () => {
+  const startedAt = "2027-01-01T00:00:00.000Z";
+  for (const days of [20, 30]) {
+    const endsAt = new Date(Date.parse(startedAt) + days * DAY_MS).toISOString();
+    const lease = validLease({ paidThrough: endsAt, graceUntil: endsAt, trial: { startedAt, endsAt } });
+    assert.deepEqual(parseLease(lease), lease);
+    assert.deepEqual(verifyLease(signLease(lease, privatePem), publicPem, installationId), lease);
+  }
+  const started = Date.parse(startedAt);
+  const endsAt = new Date(started + 21 * DAY_MS).toISOString();
+  assert.throws(() => parseLease(validLease({ paidThrough: endsAt, graceUntil: endsAt, trial: { startedAt, endsAt } })), /Prueba gratuita inválida/);
+});
+
 test("active paid term wins while offline; paidThrough and grace end are exclusive", () => {
   const lease = validLease();
   const paid = Date.parse(lease.paidThrough);
@@ -93,9 +106,27 @@ test("expired mode allows explicit read-only methods and rejects unknown or mone
   assert.equal(licenseAllowsMethod("assignPriceBooks", false), false);
   assert.equal(licenseAllowsMethod("getLicenseStatus", false), true);
   assert.equal(licenseAllowsMethod("createBackup", false), true);
+  assert.equal(licenseAllowsMethod("getAutomaticBackups", false), true);
+  assert.equal(licenseAllowsMethod("configureAutomaticBackups", false), false);
   assert.equal(licenseAllowsMethod("newUnreviewedMethod", false), false);
   assert.equal(licenseAllowsMethod("createOrder", false), false);
   assert.equal(licenseAllowsMethod("addPayment", false), false);
   assert.equal(licenseAllowsMethod("closeCashSession", false), false);
   assert.equal(licenseAllowsMethod("createOrder", true), true);
+});
+
+test("the optional transfer offer is signed, bounded, and independent of access", () => {
+  const transferSettings = { amountCents: 100050, holder: "Titular de prueba", bank: "Banco de prueba",
+    alias: "demo.local", accountNumber: null };
+  const lease = validLease({ transferSettings });
+  const token = signLease(lease, privatePem);
+  const received = verifyLease(token, publicPem, installationId);
+  assert.deepEqual(received.transferSettings, transferSettings);
+  assert.equal(leaseAccess(received, Date.parse(received.graceUntil)), "EXPIRED");
+  const changed = { ...lease, transferSettings: { ...transferSettings, alias: "otro.alias" } };
+  const tampered = Buffer.from(JSON.stringify(changed)).toString("base64url") + "." + token.split(".")[1];
+  assert.throws(() => verifyLease(tampered, publicPem, installationId));
+  for (const patch of [{ amountCents: 0 }, { amountCents: 1.1 }, { alias: null },
+    { bank: " " }, { holder: "x".repeat(121) }, { accountNumber: "123" }, { extra: 1 }])
+    assert.throws(() => parseLease(validLease({ transferSettings: { ...transferSettings, ...patch } })));
 });

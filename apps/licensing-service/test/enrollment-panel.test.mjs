@@ -495,6 +495,89 @@ test("account activation atomically claims a fresh license/device and one of two
   assert.equal((await afterRestart.json()).account.email, email);
 });
 
+test("device transfer requires current credentials and an owner decision; only the new PC can renew", async () => {
+  await login();
+  const license = await createLegacyLicense("Café mudanza");
+  const email = "traslado@example.test";
+  let secret = randomBytes(24).toString("hex");
+  const credentials = () => api("/admin/accounts", { method: "POST", auth: true,
+    data: { email, password: secret, licenseId: license.id } });
+  assert.ok((await credentials()).ok);
+  const panel = { cookie: "dng_owner=" + ownerCookie, csrf: csrfToken };
+  const merchant = "/manage/api/merchants/" + license.id;
+  const detail = async () => (await api(merchant, panel)).json();
+  const pc = () => ({ key: deviceKeyPair(), id: randomBytes(12).toString("hex") });
+  const [from, to, other] = [pc(), pc(), pc()];
+  const signIn = async (device, password = secret) => api("/v2/accounts/activate", {
+    method: "POST", data: { email, password, ...await deviceLeaseProof(device.key, device.id) },
+  });
+  async function request(device) {
+    const response = await signIn(device);
+    assert.equal(response.status, 409);
+    const result = await response.json();
+    assert.equal(result.deviceTransferPending, true);
+    assert.equal(result.token, undefined);
+    return result.transferId;
+  }
+  const decide = (id, action = "approve", reason = "PC verificada con el cliente") =>
+    api(merchant + "/device-transfers/" + id + "/" + action, { ...panel, method: "POST", data: { reason } });
+  const source = await (await signIn(from)).json();
+  const initial = verifyLease(source.token, publicKey, from.id);
+  const before = await detail();
+  assert.equal((await signIn(to, "wrong-password")).status, 401);
+  assert.deepEqual((await detail()).deviceTransfers, []);
+  const stale = await request(to);
+  assert.equal(await request(to), stale);
+  assert.equal((await decide(stale, "approve", "x")).status, 400);
+  secret = randomBytes(24).toString("hex");
+  assert.ok((await credentials()).ok);
+  assert.equal((await decide(stale)).status, 409);
+  assert.deepEqual((await detail()).deviceTransfers, []);
+  const denied = await request(to);
+  assert.ok((await decide(denied, "reject")).ok);
+  assert.equal((await decide(denied)).status, 409);
+  assert.equal((await signIn(from)).status, 200);
+  const previous = await request(other);
+  const transfer = await request(to);
+  const pending = await detail();
+  assert.equal(pending.deviceTransfers.length, 2);
+  assert.equal(pending.deviceTransfers.find(x => x.id === transfer).installationId, to.id);
+  assert.equal(JSON.stringify(pending.deviceTransfers).includes("PUBLIC KEY"), false);
+  assert.equal((await api(merchant + "/device-transfers/" + transfer + "/approve", {
+    cookie: panel.cookie, method: "POST", data: { reason: "Falta CSRF" },
+  })).status, 403);
+  assert.equal((await decide(transfer)).status, 200);
+  assert.equal((await decide(transfer)).status, 409);
+  assert.equal((await decide(previous)).status, 409);
+  const moved = await detail();
+  assert.deepEqual(moved.deviceTransfers, []);
+  const billing = result => result.history.filter(e => ["MANUAL_PAYMENT_RECORDED","COURTESY_RECORDED"].includes(e.action));
+  assert.deepEqual(billing(moved), billing(before));
+  assert.equal(moved.history.filter(e => e.action === "DEVICE_TRANSFER_APPROVED" && e.actor === "owner").length, 1);
+  const old = await (await api("/v2/devices/lease", { method: "POST", data: await deviceLeaseProof(from.key, from.id) })).json();
+  assert.equal(old.request.status, "REJECTED");
+  assert.equal(old.webSiteTicket, undefined);
+  assert.equal(old.waiterTicket, undefined);
+  const v1 = await (await api("/v1/verify", { method: "POST", data: { token: source.token, installationId: from.id } })).json();
+  for (const result of [old, v1]) {
+    const revoked = verifyLease(result.token, publicKey, from.id);
+    assert.equal(revoked.status, "SUSPENDED");
+    assert.equal(revoked.transferred, true);
+  }
+  const legacy = await api("/manage/api/requests/" + source.request.id + "/approve", {
+    ...panel, method: "POST", data: { licenseId: license.id, reason: "No debe poder reasignarse" },
+  });
+  assert.equal(legacy.status, 409);
+  const destination = await (await signIn(to)).json();
+  const active = verifyLease(destination.token, publicKey, to.id);
+  assert.equal(active.licenseId, initial.licenseId);
+  assert.equal(active.paidThrough, initial.paidThrough);
+  assert.equal(active.status, initial.status);
+  assert.equal(active.revision, initial.revision + 1);
+  assert.equal((await decide(await request(from))).status, 200);
+  assert.equal((await signIn(from)).status, 200);
+});
+
 test("account creation accepts 8 characters, rejects 7 and preserves the 128-character maximum", async () => {
   await login();
   const cases = [
@@ -741,4 +824,45 @@ test("legacy v1 activation/admin remain intact and owner routes are disabled wit
   } finally {
     disabled.close();
   }
+});
+
+test("private transfer settings: fail closed, validate, prevent stale overwrites and audit independently of payments", async () => {
+  const path = "/manage/api/transfer-settings";
+  const session = { cookie: `dng_owner=${ownerCookie}`, csrf: csrfToken };
+  const current = async () => (await api(path, session)).json();
+  const save = (settings, expectedRevision = 0, reason = "Datos de prueba local") =>
+    api(path, { method: "POST", data: { expectedRevision, settings, reason }, ...session });
+  const fixture = { amountArs: "12500,50", holder: "Comercio de prueba", bank: "Banco de prueba",
+    alias: "negocio.demo", accountNumber: "0000000000000000000001" };
+  const payload = { settings: fixture, expectedRevision: 0, reason: "Prueba" };
+  assert.equal((await api(path)).status, 401);
+  assert.equal((await api(path, { method: "POST", data: payload, auth: true })).status, 401);
+  assert.equal((await api(path, { method: "POST", data: payload, cookie: session.cookie })).status, 403);
+  assert.equal((await api(path, { method: "POST", data: payload, ...session, requestOrigin: "https://other.example.test" })).status, 403);
+  assert.deepEqual(await current(), { revision: 0, settings: null });
+  assert.equal((await save(fixture, 0, "  ")).status, 400);
+  for (const bad of [undefined, {}, { ...fixture, holder: " " }, { ...fixture, bank: "\u202eBanco" },
+    { ...fixture, alias: null, accountNumber: null }, { ...fixture, amountArs: "1.333" },
+    { ...fixture, amountArs: "0" }, { ...fixture, alias: "sin espacios" },
+    { ...fixture, alias: "12345" }, { ...fixture, accountNumber: "1234" },
+    { ...fixture, accountNumber: 123456 }, { ...fixture, accountNumber: "0".repeat(22) }])
+    assert.equal((await save(bad)).status, 400);
+  const responses = await Promise.all([save(fixture), save(fixture)]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  const published = await current();
+  assert.deepEqual(published, { revision: 1, settings: { holder: fixture.holder, bank: fixture.bank,
+    amountCents: 1250050, alias: fixture.alias, accountNumber: fixture.accountNumber } });
+  assert.equal((await save(null, 0)).status, 409);
+  assert.equal((await save({ ...fixture, accountNumber: null }, 1)).status, 200);
+  assert.equal((await current()).settings.accountNumber, null);
+  assert.equal((await save({ ...fixture, alias: null }, 2)).status, 200);
+  assert.equal((await current()).settings.alias, null);
+  assert.equal((await save(null, 3)).status, 200);
+  assert.deepEqual(await current(), { revision: 4, settings: null });
+  const overview = await (await api("/manage/api/overview", session)).json();
+  const actions = overview.audit.filter(r => r.action.startsWith("TRANSFER_SETTINGS_"));
+  assert.equal(actions.length, 4);
+  assert.equal(actions[0].action, "TRANSFER_SETTINGS_UNPUBLISHED");
+  assert.ok(actions.every(r => r.licenseId === null && r.reason === "Datos de prueba local"));
+  assert.ok(!JSON.stringify(actions).includes(fixture.accountNumber));
 });

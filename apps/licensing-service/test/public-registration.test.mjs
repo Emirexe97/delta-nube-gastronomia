@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   createPublicRegistration,
@@ -47,6 +48,7 @@ test("email-first registration creates no account until verification and token i
     ).email,
     "new@example.test",
   );
+  assert.equal(db.prepare("SELECT duration_days FROM license_trials").get().duration_days, 20);
   assert.equal(
     db
       .prepare(
@@ -66,6 +68,22 @@ test("email-first registration creates no account until verification and token i
       e.code === "invalid_or_expired_token",
   );
   db.close();
+});
+
+test("uncompleted registration tokens issued before migration preserve 30 days and do not extend expiry", async (t) => {
+  const { db, close } = fixture();
+  t.after(close);
+  db.exec("DROP TABLE public_email_tokens; CREATE TABLE public_email_tokens(token_hash TEXT PRIMARY KEY,email TEXT NOT NULL,purpose TEXT NOT NULL CHECK(purpose IN ('REGISTER','RESET')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL)");
+  const rawToken = "previously-issued-registration-token";
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+  const created = 1_800_000_000_000, expires = created + 30 * 60_000;
+  db.prepare("INSERT INTO public_email_tokens(token_hash,email,purpose,expires_at,created_at) VALUES(?,?,'REGISTER',?,?)").run(tokenHash, "legacy-link@example.test", expires, created);
+  const migrated = createPublicRegistration(db, { origin: "https://example.test", now: () => created, sendMail: async () => {} });
+  assert.equal(db.prepare("SELECT duration_days FROM public_email_tokens WHERE token_hash=?").get(tokenHash).duration_days, 30);
+  assert.equal(db.prepare("SELECT expires_at FROM public_email_tokens WHERE token_hash=?").get(tokenHash).expires_at, expires);
+  const result = await migrated.completeRegistration({ token: rawToken, businessName: "Legacy", password: pw });
+  assert.equal(result.trialDays, 30);
+  assert.equal(db.prepare("SELECT duration_days FROM license_trials").get().duration_days, 30);
 });
 
 test("public registration and password reset enforce the 8-character boundary and 128-character maximum", async (t) => {

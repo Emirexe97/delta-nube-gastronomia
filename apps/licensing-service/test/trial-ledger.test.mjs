@@ -40,6 +40,25 @@ test("pending trial is explicit, pending filter includes it, and suspensions ret
   assert.equal(ledger.listMerchants({ status: "SUSPENDED" }).total, 1);
   close();
 });
+test("manual paid-through on an unstarted trial reports paid status and hides the pending trial detail", () => {
+  const { db, ledger, add, setNow, close } = fixture();
+  add("prepaid_01", "1970-01-01T00:00:00.000Z", { started: null, ends: null });
+  ledger.recordManualPayment("prepaid_01", {
+    expectedRevision: 1,
+    paidThrough: "2026-02-01T00:00:00.000Z",
+    amountCents: 5000,
+    reason: "Pago antes del primer ingreso",
+    idempotencyKey: "prepaid-before-login-001",
+  }, "owner");
+  const item = ledger.listMerchants({ status: "ACTIVE" });
+  assert.equal(item.total, 1);
+  assert.equal(item.items[0].id, "prepaid_01");
+  assert.equal(item.items[0].trial, null);
+  assert.equal(ledger.listMerchants({ status: "PENDING_ACTIVATION" }).total, 0);
+  setNow("2026-02-02T00:00:00.000Z");
+  assert.equal(ledger.listMerchants({ status: "GRACE" }).total, 1);
+  close();
+});
 test("trial expiration has no grace; later paid-through renewal restores legacy grace", () => {
   const { db, ledger, add, setNow, close } = fixture();
   const end = Date.parse("2026-01-31T00:00:00.000Z");

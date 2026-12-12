@@ -570,6 +570,50 @@ td:first-child {
   border-top: 1px solid var(--line);
   padding-top: 30px;
 }
+.transfer-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+.transfer-settings-copy { min-width: 0; }
+.transfer-settings h3 {
+  margin: 0 0 5px;
+  color: var(--ink);
+  font-size: 15px;
+}
+.transfer-settings .eyebrow { margin: 0 0 5px; }
+.transfer-settings .muted {
+  margin: 0;
+  max-width: 760px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.transfer-settings-actions { display: flex; flex-shrink: 0; gap: 8px; }
+@media (min-width: 550px) {
+  .transfer-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .transfer-fields .field-group { margin: 0; min-width: 0; align-content: start; }
+  .transfer-fields .field-group:first-child, .transfer-fields .field-group:has(textarea),
+  .transfer-fields .check-row { grid-column: 1 / -1; }
+  .transfer-fields .field-input { min-width: 0; }
+  .transfer-fields .field-textarea { min-height: 58px; }
+  .transfer-fields .field-help { color: #596c69; }
+}
+@media (min-width: 550px) and (max-height: 850px) {
+  .dialog-card:has(.transfer-fields) { padding: 20px 24px; }
+  .dialog-card:has(.transfer-fields) h2 { margin-top: 4px; font-size: 24px; }
+  .dialog-card:has(.transfer-fields) > .muted { margin: 6px 0 12px; }
+  .dialog-card:has(.transfer-fields) .dialog-actions { margin-top: 12px; padding-top: 10px; }
+  .transfer-fields { row-gap: 10px; }
+  .transfer-fields .field-group { gap: 4px; }
+  .transfer-fields .field-input, .transfer-fields .field-textarea { padding-block: 8px; }
+}
 .legacy-licenses {
   margin: 18px 0;
 }
@@ -704,6 +748,12 @@ td:first-child {
 .merchant-history {
   margin-top: 20px;
 }
+.device-transfer-pill { display: inline-flex; width: fit-content; margin-top: 5px; padding: 3px 8px; border-radius: 99px; color: #805d20; background: #f5ecd8; font-size: 11px; font-weight: 700; }
+.device-transfer-section { padding: 16px; border: 1px solid #eadfca; border-radius: 9px; background: #fffdf7; }
+.device-transfer-section > .muted { max-width: 850px; margin: 0 0 12px; font-size: 13px; line-height: 1.55; }
+.device-transfer-card { display: grid; justify-items: start; gap: 7px; padding: 13px 0; border-top: 1px solid var(--line); }
+.device-transfer-card code { overflow-wrap: anywhere; color: #527268; font-size: 12px; }
+.device-transfer-row { background: #fffdf7; }
 .merchant-history h4,
 .sandbox-card h4 {
   margin: 0 0 12px;
@@ -726,6 +776,22 @@ td:first-child {
   color: var(--muted);
   font-size: 13px;
 }
+.email-history { min-width: 0; }
+.email-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.email-history-heading h4 { margin: 0; }
+.email-history-entry { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.email-history-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; min-width: 0; }
+.email-history-copy strong { color: var(--ink); font-size: 13px; }
+.email-history-copy .secondary-line {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.email-pause { margin: 0 0 10px; padding: 10px 12px; border-left: 3px solid var(--gold); background: #fbf5e9; color: #70531e; font-size: 12px; }
+.email-status-sent { background: #e6f2eb; color: #397658; white-space: normal; }
+.email-status-failed { background: #f7eae7; color: #a34c42; }
+.email-status-sending, .email-status-ready { background: #f7f0e1; color: #70531e; }
 .sandbox-notice {
   margin-top: 18px;
   padding: 13px 16px;
@@ -788,6 +854,7 @@ td:first-child {
   .merchant-detail-heading {
     flex-direction: column;
   }
+  .email-history-entry { align-items: flex-start; flex-direction: column; }
 }
 .audit-row {
   display: grid;
@@ -1108,6 +1175,8 @@ dialog::backdrop {
   .section-heading h2 {
     font-size: 21px;
   }
+  .transfer-settings { align-items: flex-start; flex-direction: column; }
+  .transfer-settings-actions { flex-wrap: wrap; }
   .dialog-card {
     padding: 28px 21px;
   }

@@ -33,8 +33,39 @@ test("Gemini provider sends secret server-side and accepts only exact catalog qu
   assert.deepEqual(request.contents, [
     { role: "user", parts: [{ text: "ventas de hoy" }] },
   ]);
-  assert.equal(request.generationConfig.responseSchema.enum.length, 11);
+  assert.equal(request.generationConfig.responseSchema.enum.length, 17);
   assert.equal(seen[1].redirect, "error");
+});
+
+test("owner catalog classification is constrained by metric, standard period, and exception type", async () => {
+  const ownerIds = [
+    "owner-channel-margin",
+    "owner-pace",
+    "owner-dining",
+    "owner-exceptions",
+    "owner-exceptions-week",
+    "owner-exceptions-month",
+  ];
+  let request;
+  const provider = createPosAiProvider({
+    apiKey: "server-key",
+    fetchImpl: fakeFetch("owner-exceptions-week", (_url, init) => {
+      request = JSON.parse(init.body);
+    }),
+  });
+  assert.deepEqual(await provider.resolve("totales de descuentos, devoluciones y cancelaciones últimos 7 días"), {
+    questionId: "owner-exceptions-week",
+  });
+  const system = request.systemInstruction.parts[0].text;
+  for (const id of ownerIds) assert.ok(request.generationConfig.responseSchema.enum.includes(id));
+  assert.match(system, /período explícito incompatible/);
+  assert.match(system, /no se especifica período/);
+  assert.match(system, /guía\/procedimiento/);
+  assert.match(system, /No envíes ni solicites datos del POS/);
+  assert.deepEqual(request.contents, [{
+    role: "user",
+    parts: [{ text: "totales de descuentos, devoluciones y cancelaciones últimos 7 días" }],
+  }]);
 });
 
 test("unsupported question is a localizable no-match, not a generated answer", async () => {

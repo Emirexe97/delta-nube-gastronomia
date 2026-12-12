@@ -12,7 +12,11 @@ type LicenseRow = {
   installation_id: string | null;
   created_at: string;
 };
-type Options = { now?: () => string; idFactory?: () => string };
+type Options = {
+  now?: () => string;
+  idFactory?: () => string;
+  onManualPayment?: (licenseId: string, paymentKey: string) => void;
+};
 export class MerchantLedgerError extends Error {
   constructor(
     public readonly code: string,
@@ -99,14 +103,14 @@ export function createMerchantLedger(db: DatabaseSync, options: Options = {}) {
     const paid = Date.parse(row.paid_through),
       t = Date.parse(at);
     const trial = db.prepare("SELECT started_at,ends_at FROM license_trials WHERE license_id=?").get(row.id) as {started_at:number|null;ends_at:number|null}|undefined;
-    if (trial && trial.started_at === null) return "PENDING_ACTIVATION";
+    if (trial && trial.started_at === null && paid === 0) return "PENDING_ACTIVATION";
     if (trial && trial.started_at !== null && trial.ends_at !== null && paid === trial.ends_at)
       return t < trial.ends_at ? "ACTIVE" : "EXPIRED";
     return t < paid ? "ACTIVE" : t < paid + GRACE_MS ? "GRACE" : "EXPIRED";
   }
   function trialShape(id:string) {
     const trial=db.prepare("SELECT t.started_at,t.ends_at,l.paid_through FROM license_trials t JOIN licenses l ON l.id=t.license_id WHERE t.license_id=?").get(id) as {started_at:number|null;ends_at:number|null;paid_through:string}|undefined;
-    if (!trial || (trial.started_at !== null && (trial.ends_at === null || Date.parse(trial.paid_through) !== trial.ends_at))) return null;
+    if (!trial || (trial.started_at === null && Date.parse(trial.paid_through) !== 0) || (trial.started_at !== null && (trial.ends_at === null || Date.parse(trial.paid_through) !== trial.ends_at))) return null;
     return {startedAt:trial.started_at===null?null:new Date(trial.started_at).toISOString(),endsAt:trial.ends_at===null?null:new Date(trial.ends_at).toISOString()};
   }
   function paymentSummary(id: string) {
@@ -205,7 +209,7 @@ export function createMerchantLedger(db: DatabaseSync, options: Options = {}) {
     const q = opts.query?.trim();
     const atIso = now();
     const graceBoundary = new Date(Date.parse(atIso) - GRACE_MS).toISOString();
-    const effectiveSql = `CASE WHEN l.status='SUSPENDED' THEN 'SUSPENDED' WHEN lt.license_id IS NOT NULL AND lt.started_at IS NULL THEN 'PENDING_ACTIVATION' WHEN lt.started_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',lt.ends_at/1000.0,'unixepoch')=l.paid_through AND ? < l.paid_through THEN 'ACTIVE' WHEN lt.started_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',lt.ends_at/1000.0,'unixepoch')=l.paid_through THEN 'EXPIRED' WHEN ? < l.paid_through THEN 'ACTIVE' WHEN ? < l.paid_through THEN 'GRACE' ELSE 'EXPIRED' END`;
+    const effectiveSql = `CASE WHEN l.status='SUSPENDED' THEN 'SUSPENDED' WHEN ? < l.paid_through THEN 'ACTIVE' WHEN lt.license_id IS NOT NULL AND lt.started_at IS NULL AND l.paid_through='1970-01-01T00:00:00.000Z' THEN 'PENDING_ACTIVATION' WHEN lt.started_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',lt.ends_at/1000.0,'unixepoch')=l.paid_through THEN 'EXPIRED' WHEN ? < l.paid_through THEN 'GRACE' ELSE 'EXPIRED' END`;
     const clauses: string[] = [],
       args: unknown[] = [];
     if (q) {
@@ -217,7 +221,7 @@ export function createMerchantLedger(db: DatabaseSync, options: Options = {}) {
     }
     if (opts.status) {
       clauses.push(`${effectiveSql} = ?`);
-      args.push(atIso, atIso, graceBoundary, opts.status);
+      args.push(atIso, graceBoundary, opts.status);
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const sqlArgs = args as (string | number | null)[];
@@ -388,6 +392,7 @@ export function createMerchantLedger(db: DatabaseSync, options: Options = {}) {
         createdAt,
         actor.trim(),
       );
+      if (kind === "PAYMENT") options.onManualPayment?.(id, input.idempotencyKey);
       return { merchant: shape(getRow(id)!), idempotent: false };
     });
   }

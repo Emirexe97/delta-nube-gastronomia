@@ -1,4 +1,4 @@
-# Registro sin tarjeta y prueba de 30 días
+# Registro sin tarjeta y prueba de 20 días
 
 **Implementación local, deshabilitada por defecto en el servidor. No publicada.** El registro público, la recuperación por correo y la prueba usan la autoridad existente, sin reemplazar cuentas/licencias anteriores ni activar cobros reales.
 
@@ -7,18 +7,37 @@
 1. En `/registro/`, deja su correo. Recibe un enlace de un solo uso, válido por 30 minutos.
 2. Desde ese enlace elige nombre de negocio y contraseña. **Todavía no empieza la prueba.** No se solicita tarjeta.
 3. `/descargas/` muestra sólo instaladores HTTPS que el operador haya configurado; sin enlaces configurados informa que no están disponibles. No genera ni publica archivos.
-4. Instala el cliente actualizado e ingresa en **Configuración → Licencia → Ingresar con mi cuenta**. La primera activación exitosa en el servidor inicia exactamente **30 × 24 horas**. Necesita Internet para esa activación.
+4. Instala y abre el cliente actualizado. Iniciá sesión con el correo y la contraseña del negocio; después, configurá el PIN del administrador. Las altas nuevas reciben exactamente **20 × 24 horas** desde ese primer ingreso exitoso. Las cuentas/altas pendientes, enlaces de registro emitidos antes de esta política y permisos ya emitidos conservan la promesa previa de 30 días. Necesita Internet para iniciar sesión.
 5. Desde **Configuración → Página web** solicita un subdominio disponible y carga su WhatsApp. Se incluye en la prueba, con la misma fecha de vencimiento. No se compra un dominio propio.
 6. Puede operar offline con su permiso firmado durante la prueba. Reingresar, recuperar contraseña o reinstalar conservando la identidad no reinicia los días. Cambiar de PC requiere asistencia, como las cuentas anteriores.
-7. Al vencer se bloquean nuevas operaciones del POS según la lista de recuperación existente; no se borra la base local. La carta muestra «Sitio pausado» y no acepta nuevos pedidos. Una renovación manual real conserva la licencia, los datos y la dirección; al verificar desde el POS se actualiza la vigencia del sitio.
+7. **Mi cuenta** muestra el plazo, la tarifa mensual en ARS si está publicada y la opción de verificar y copiar los datos de transferencia. La renovación requiere confirmar el pago manualmente desde el panel; el cliente puede usar **Actualizar estado** sin salir de su cuenta. Hay avisos dentro del POS a 7, 3 y 1 día del vencimiento. Opcionalmente, la autoridad envía [correos de aviso y confirmación](../apps/licensing-service/docs/COMERCIOS_Y_COBROS_DE_PRUEBA.md#correos-de-suscripción) al correo de la cuenta.
+8. Al vencer se bloquean las ventas nuevas. Con una caja ya abierta se pueden resolver los pedidos previos y cerrar el turno con los controles habituales. No se borra la base local. La carta muestra «Sitio pausado» y no acepta nuevos pedidos. Una renovación manual real conserva la licencia, los datos y la dirección; al verificar desde el POS se actualiza la vigencia del sitio.
 
-**No hay tres días adicionales para el trial.** La gracia de licencias pagas/anteriores se mantiene. No se ha implementado checkout de producción, débito automático, correos programados de vencimiento ni una política automática de eliminación/reutilización de subdominios. La contratación continúa mediante administración hasta completar ese trabajo; Mercado Pago sandbox no acredita licencias reales.
+**No hay tres días adicionales para el trial.** La gracia de licencias pagas/anteriores se mantiene. No se ha implementado checkout de producción, débito automático ni una política automática de eliminación/reutilización de subdominios. La contratación continúa mediante administración hasta completar ese trabajo; Mercado Pago sandbox no acredita licencias reales.
+
+La migración SQLite agrega `duration_days` con valor predeterminado 30 para trials existentes, cuentas pendientes y enlaces de registro emitidos pero aún no completados; las nuevas solicitudes de registro reciben 20. El validador de permisos acepta ambos plazos durante la convivencia de permisos previamente emitidos con los nuevos. Al completar el alta, el portal muestra el plazo conservado por el enlace verificado.
+
+Si se carga una vigencia paga antes del primer ingreso al POS, se conserva y se entrega como permiso pago: no se la reemplaza por el trial ni se reinicia ese trial después. El panel muestra el estado pago/gracia/vencido correspondiente y el permiso pago no requiere el cliente compatible con trials de 20 días.
 
 ## Habilitación: requisitos antes de producción
 
 ### Del instalador al primer cobro
 
-En el primer inicio, configurá el PIN personal y activá la cuenta desde **Configuración → Licencia**. El tutorial automático se ofrece después de la activación y usa datos de práctica. En **Preparar mi local**, el Resumen muestra el siguiente paso con los datos reales: confirmar modalidades, crear o importar productos con precio, abrir caja, tomar un pedido y cobrarlo. El nombre del negocio y la prueba de impresora se pueden revisar sin bloquear la venta. Una venta registrada en la base retira la guía incluso después de cerrar el turno o reiniciar.
+En el primer inicio, iniciá sesión con la cuenta del negocio y configurá el PIN del administrador. El **Tutorial** se ofrece después de la activación. Usá los ejemplos para practicar sin crear ventas ni imprimir; podés omitirlo o retomarlo desde **Configuración → Tutorial**. Su progreso es independiente de la preparación del comercio.
+
+#### Resumen → Preparar mi local
+
+La guía se ofrece con licencia activa y permiso de configuración mientras la base no tenga cobros de venta. No es obligatorio recorrerla para operar. Muestra los pasos según los datos reales del POS:
+
+1. **Local.** Revisá el nombre visible y las modalidades en Configuración → General. Si se muestra el nombre de la cuenta como sugerencia, usá el botón para copiarlo y **Guardar configuración** para aplicarlo. Con al menos una modalidad activa, **Usar valores actuales** permite conservar el nombre de fábrica sin escribir preferencias comerciales.
+2. **Carta.** En Productos, creá un producto o usá la importación CSV si tenés permiso. Hace falta una categoría activa, un producto activo y un precio positivo en una modalidad habilitada.
+3. **Caja.** Abrí el turno e ingresá el efectivo inicial, no las ventas previstas.
+4. **Pedido.** Elegí una mesa o un pedido de retiro o envío según las modalidades y los precios disponibles. Si hay un borrador, la guía permite retomarlo; no hace falta crear otro.
+5. **Cobro.** Con caja abierta, el pedido confirmado con saldo tiene prioridad y se abre en su editor. Los medios de cobro activos se muestran a modo informativo. Al registrar el primer pago la guía se retira, incluso tras un cambio de turno o reinicio.
+
+**Seguir más tarde** contrae la guía; **Continuar configuración** vuelve a desplegarla. Solo se recuerdan localmente estas preferencias de presentación y la elección de mantener los valores actuales para ese usuario y equipo. La guía no guarda una segunda copia de los productos, la caja o los pedidos. Los enlaces abren las pantallas del POS; **Volver a la guía** respeta el aviso de cambios sin guardar.
+
+**Otros ajustes del local** reúne accesos opcionales a impresión, mesas y sectores, usuarios, Modo Mozo y página web según permisos y modalidades. Siguen disponibles desde sus secciones habituales después de la primera venta. La guía no imprime, publica ni crea usuarios por sí misma.
 
 La página de descargas explica cómo elegir Windows x64, Mac Apple Silicon o Mac Intel y cómo pedir instalación asistida si falta el archivo. En la regresión `tests/e2e/self-service-journey.spec.ts` el navegador descarga un archivo inofensivo de prueba; el POS usa Electron y SQLite en un perfil vacío, con activación local, cobro por interfaz y comprobación tras reiniciar offline. Esto no instala un binario comercial, no envía correo externo y no publica servicios.
 
@@ -26,7 +45,7 @@ La página de descargas explica cómo elegir Windows x64, Mac Apple Silicon o Ma
 
 No activar el registro sólo porque compilaron los servicios. Primero validar en staging separado:
 
-- [ ] Cliente nuevo compatible (`trialProtocol: 1`) y servicios de licencias/Pedidos de esta entrega. Clientes anteriores reciben «actualizar aplicación» sin consumir el trial. Un servicio Pedidos anterior podría ignorar la vigencia del ticket: no mezclar versiones.
+- [ ] Cliente nuevo compatible (`trialProtocol: 1` y `supportsTrial20: true` para permisos de 20 días) y servicios de licencias/Pedidos de esta entrega. Los clientes que no interpretan el plazo prometido reciben «actualizar aplicación» antes de vincular el equipo o consumir el trial. El cliente anterior compatible con 30 días sigue sirviendo para esa oferta histórica. Un servicio Pedidos anterior podría ignorar la vigencia del ticket: no mezclar versiones.
 - [ ] Instalar y probar los artefactos finales Windows y Mac, firma/notarización y descarga anónima HTTPS. No usar links privados de CI ni URLs temporales. Mantener updater Mac apagado; no afirmar Windows updater operativo por estos cambios.
 - [ ] SMTP real, remitente autorizado, SPF/DKIM/DMARC y entrega tanto de registro como recuperación en buzones externos. No se eligió ni contrató proveedor. Validar filtros y entrega: aceptación SMTP no garantiza llegada al inbox.
 - [ ] Permitir salida TLS SMTP desde la autoridad (la red Docker interna previa puede impedirla); cambiar topología sólo con autorización y sin exponer la base o administración.
@@ -41,6 +60,7 @@ No activar el registro sólo porque compilaron los servicios. Primero validar en
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PUBLIC_REGISTRATION_ENABLED=true` | Opt-in explícito. Ausente: formularios informan indisponibilidad; API de escritura responde 503. No afecta las activaciones de cuentas existentes. |
 | `PUBLIC_REGISTRATION_ORIGIN`       | Origen HTTPS exacto donde se sirven formularios y API, sin path ni slash final. HTTP sólo loopback para ensayos. No se permiten POST cross-origin. |
+| `SUBSCRIPTION_EMAILS_ENABLED=true` | Opcional, apagado por defecto. Recordatorios, vencimiento y confirmación de pagos manuales. Reutiliza el SMTP de abajo, sin requerir registro público. |
 | `REGISTRATION_SMTP_HOST`           | Host SMTP del operador.                                                                                                                            |
 | `REGISTRATION_SMTP_PORT`           | 465 (TLS directo, predeterminado) o 587 (STARTTLS obligatorio). Certificado verificado; nunca TLS inseguro.                                        |
 | `REGISTRATION_SMTP_USER`           | Usuario SMTP.                                                                                                                                      |

@@ -25,6 +25,8 @@
     merchantListRequest: 0,
     merchantDetailRequest: 0,
     dialogIdempotency: null,
+    transferSettings: { revision: null, settings: null },
+    transferSettingsRequest: 0,
   };
   const loginView = $("#loginView");
   const dashboardView = $("#dashboardView");
@@ -104,10 +106,24 @@
           "Para dar una cortesía, elegí una fecha posterior a la vigencia actual.",
         invalid_amount:
           "Ingresá un importe positivo en pesos con hasta dos decimales.",
+        invalid_transfer_settings:
+          "Revisá el importe y los datos: titular y banco son obligatorios; el alias o CBU/CVU debe tener un formato válido.",
+        invalid_reason: "Ingresá un motivo para registrar este cambio.",
+        subscription_emails_disabled: "Los correos de suscripción están pausados para este comercio.",
+        email_retry_not_failed: "Solo se puede reintentar un correo que haya fallado.",
+        email_retry_ineligible: "Este correo no está habilitado para reintentar.",
+        email_retry_limit: "Se alcanzó el límite de reintentos para este correo.",
+        email_event_not_found: "No encontramos ese correo en el historial.",
+        device_transfer_stale: "La solicitud venció o ya no está disponible. Actualizá el panel.",
+        device_transfer_not_found: "No encontramos esa solicitud de cambio de equipo.",
       };
       const error = new Error(
-        Object.hasOwn(friendly, message)
+        message === "revision_conflict" && path === "/transfer-settings"
+          ? "La configuración global cambió en otra sesión. Cerrá el formulario y volvé a revisar los datos antes de guardar."
+          : Object.hasOwn(friendly, message)
           ? friendly[message]
+          : typeof message === "string" && path.includes("/emails/")
+            ? "No se pudo reintentar el envío. Actualizá el historial e intentá nuevamente."
           : typeof message === "string"
             ? message
             : response.status === 409
@@ -121,9 +137,14 @@
   }
   function showLogin(message = "") {
     clearInterval(state.timer);
+    state.transferSettingsRequest++;
     state.csrfToken = "";
     state.username = "";
     state.data = null;
+    state.transferSettings = { revision: null, settings: null };
+    $("#transferSettingsEdit").disabled = true;
+    $("#transferSettingsSummary").textContent = "Ingresá para consultar la configuración global.";
+    $("#transferSettingsUnpublish").hidden = true;
     state.merchants = {
       items: [],
       total: 0,
@@ -168,6 +189,7 @@
       state.data = data || { requests: [], licenses: [], audit: [] };
       renderOverview();
       await loadMerchants(true);
+      await loadTransferSettings();
       $("#updatedAt").textContent =
         `Actualizado ${new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit" }).format(new Date())}`;
       if (!silent) setMessage("");
@@ -179,6 +201,120 @@
       if (error.status === 401) return;
       if (!silent) setMessage(error.message, true);
     }
+  }
+  function transferSummary(settings) {
+    const summary = $("#transferSettingsSummary");
+    const unpublish = $("#transferSettingsUnpublish");
+    if (!settings) {
+      summary.textContent = "Sin información publicada para Mi cuenta.";
+      unpublish.hidden = true;
+      return;
+    }
+    const amount = formatArs(settings.amountCents);
+    summary.textContent = `${amount} por mes · ${settings.holder} · ${settings.bank}${settings.alias ? ` · Alias: ${settings.alias}` : ""}${settings.accountNumber ? ` · CBU/CVU: ${settings.accountNumber}` : ""}`;
+    unpublish.hidden = false;
+  }
+  async function loadTransferSettings() {
+    if (!state.csrfToken) return;
+    const requestId = ++state.transferSettingsRequest;
+    $("#transferSettingsEdit").disabled = true;
+    state.transferSettings = { revision: null, settings: null };
+    try {
+      const config = await request("/transfer-settings");
+      if (requestId !== state.transferSettingsRequest || !state.csrfToken) return;
+      state.transferSettings = config;
+      $("#transferSettingsEdit").disabled = false;
+      transferSummary(config.settings);
+    } catch (_) {
+      // Esta configuración global es independiente del flujo de comercios.
+      if (requestId === state.transferSettingsRequest && state.csrfToken) {
+        state.transferSettings = { revision: null, settings: null };
+        $("#transferSettingsSummary").textContent = "No se pudo consultar la configuración global. Actualizá para volver a intentar.";
+        $("#transferSettingsUnpublish").hidden = true;
+      }
+    }
+  }
+  function openTransferSettingsEditor() {
+    if (state.transferSettings.revision === null) {
+      setMessage("Esperá a que se consulte la configuración global antes de editar.", true);
+      return;
+    }
+    const expectedRevision = state.transferSettings.revision;
+    const current = state.transferSettings.settings;
+    configureDialog({
+      eyebrow: "CONFIGURACIÓN GLOBAL · MI CUENTA",
+      title: current ? "Editar precio y transferencia" : "Publicar precio y transferencia",
+      description: current
+        ? "Reemplazará los datos globales que ven los comercios en Mi cuenta. No registra un pago ni modifica el acceso de ningún comercio."
+        : "Estos datos se mostrarán globalmente en Mi cuenta. No registra un pago ni modifica el acceso de ningún comercio.",
+      submitLabel: current ? "Guardar cambios" : "Publicar datos",
+      action: null,
+    });
+    dialogFields.classList.add("transfer-fields");
+    $("#dialogDescription").textContent += " Ingresá el alias, el CBU/CVU o ambos.";
+    const amount = addField("Precio mensual (ARS)", "amountArs", "number", "Sin separador de miles. Ejemplo: 12500,50.");
+    amount.required = true;
+    amount.min = "0.01";
+    amount.step = "0.01";
+    if (current) amount.value = (current.amountCents / 100).toFixed(2);
+    const holder = addField("Titular", "holder", "text");
+    const bank = addField("Banco o billetera", "bank", "text");
+    for (const field of [holder, bank]) {
+      field.required = true;
+      field.minLength = 2;
+      field.maxLength = 120;
+    }
+    holder.value = current?.holder ?? "";
+    bank.value = current?.bank ?? "";
+    const alias = addField("Alias", "alias", "text", "De 6 a 20 letras, números, puntos o guiones.");
+    alias.value = current?.alias ?? "";
+    const account = addField("CBU/CVU", "accountNumber", "text", "22 dígitos, incluidos los ceros iniciales.");
+    account.inputMode = "numeric";
+    account.value = current?.accountNumber ?? "";
+    addReasonField();
+
+    // Confirm the exact destination to publish; changing an input invalidates this confirmation.
+    const confirmation = el("label", "check-row");
+    const checked = document.createElement("input");
+    checked.type = "checkbox";
+    checked.required = true;
+    confirmation.append(checked, el("span", "", "Verifiqué el precio y la cuenta de destino para todos los comercios."));
+    dialogFields.append(confirmation);
+    for (const field of [amount, holder, bank, alias, account]) {
+      field.addEventListener("input", () => { checked.checked = false; });
+    }
+    state.dialogAction = (form) => {
+      if (!alias.value.trim() && !account.value.trim())
+        throw new Error("Ingresá el alias o el CBU/CVU de la cuenta.");
+      return {
+        path: "/transfer-settings",
+        payload: {
+          expectedRevision,
+          reason: readReason(form),
+          settings: {
+            amountArs: amount.value,
+            holder: holder.value.trim(),
+            bank: bank.value.trim(),
+            alias: alias.value.trim() || null,
+            accountNumber: account.value.trim() || null,
+          },
+        },
+      };
+    };
+    amount.focus();
+  }
+  function openTransferSettingsUnpublish() {
+    if (!state.transferSettings.settings) return;
+    const expectedRevision = state.transferSettings.revision;
+    configureDialog({
+      eyebrow: "CONFIGURACIÓN GLOBAL · MI CUENTA",
+      title: "Despublicar datos de transferencia",
+      description: "Los comercios dejarán de ver el precio y los datos globales en Mi cuenta. No se modifica ningún pago ni acceso.",
+      submitLabel: "Despublicar datos",
+      action: null,
+    });
+    addReasonField();
+    state.dialogAction = (form) => ({ path: "/transfer-settings", payload: { expectedRevision, reason: readReason(form), settings: null } });
   }
   function idempotencyKey() {
     return typeof crypto.randomUUID === "function"
@@ -262,6 +398,8 @@
         identity.append(
           el("span", "secondary-line", `Equipo ${merchant.installationId}`),
         );
+      const transferCount = (state.data?.deviceTransfers || []).filter((item) => item.licenseId === merchant.id).length;
+      if (transferCount) identity.append(el("span", "device-transfer-pill", `${transferCount} cambio${transferCount === 1 ? "" : "s"} de PC pendiente${transferCount === 1 ? "" : "s"}`));
       tableCell(row, identity);
       const access = el("div", "merchant-access");
       access.append(
@@ -438,6 +576,8 @@
       ),
     );
     pane.append(buttons);
+    const transfers = (data.deviceTransfers || []).filter((item) => !item.licenseId || item.licenseId === merchant.id);
+    pane.append(renderMerchantDeviceTransfers(transfers, merchant));
     const history = el("div", "merchant-history");
     history.append(el("h4", "", "Historial"));
     const actionLabels = {
@@ -449,8 +589,12 @@
       LICENSE_RENEWED: "Vigencia renovada",
       ACCOUNT_CREDENTIALS_SET: "Credenciales de cuenta actualizadas",
       ACCOUNT_DEVICE_ACTIVATED: "Equipo activado",
+      SUBSCRIPTION_EMAIL_RETRY_QUEUED: "Reintento de correo de suscripción encolado",
       REQUEST_APPROVED: "Equipo aprobado",
       REQUEST_REJECTED: "Solicitud rechazada",
+      DEVICE_TRANSFER_REQUESTED: "Cambio de PC solicitado",
+      DEVICE_TRANSFER_APPROVED: "Cambio de PC aprobado",
+      DEVICE_TRANSFER_REJECTED: "Cambio de PC rechazado",
     };
     for (const entry of data.history || []) {
       const line = el("article", "history-entry");
@@ -476,8 +620,133 @@
     if (!(data.history || []).length)
       history.append(el("p", "empty-inline", "Todavía no hay actividad."));
     pane.append(history);
+    pane.append(renderSubscriptionEmails(data.emails, merchant.id));
     if (data.sandboxEnabled)
       renderSandbox(merchant, data.sandbox || merchant.sandbox, pane);
+  }
+  function renderMerchantDeviceTransfers(transfers, merchant) {
+    const section = el("section", "merchant-history device-transfer-section");
+    section.append(el("h4", "", "Cambios de PC pendientes"));
+    section.append(el("p", "muted", "El cambio no modifica la vigencia ni registra un cobro. El equipo anterior puede seguir funcionando sin conexión hasta reconectarse o hasta que venza el acceso guardado. La copia de seguridad y el traslado de datos son un proceso aparte."));
+    if (!transfers.length) section.append(el("p", "empty-inline", "No hay solicitudes de cambio de PC pendientes."));
+    for (const transfer of transfers) {
+      const card = el("article", "device-transfer-card");
+      card.append(el("strong", "", `Destino: ${transfer.installationId || "—"}`));
+      card.append(el("code", "fingerprint", transfer.keyFingerprint || "Huella no disponible"));
+      card.append(el("span", "secondary-line", `Equipo anterior: ${transfer.previousInstallationId || merchant.installationId || "—"}`));
+      card.append(el("span", "secondary-line", `Solicitado ${formatDate(transfer.createdAt)} · vence ${formatDate(transfer.expiresAt)}`));
+      card.append(makeButton("Revisar cambio", "button-small button-primary", () => openDeviceTransferDialog(transfer, merchant)));
+      section.append(card);
+    }
+    return section;
+  }
+  function openDeviceTransferDialog(transfer, merchant = {}) {
+    const destination = transfer.installationId || "—";
+    const previous = transfer.previousInstallationId || merchant.installationId || "—";
+    configureDialog({
+      eyebrow: "CAMBIO DE PC",
+      title: "Revisar solicitud de cambio",
+      description: "No cambia el vencimiento ni se registra un cobro. Antes de aprobar, pedí que cierren la caja y guarden una copia. La PC anterior podrá operar sin conexión hasta que vuelva a verificar el acceso o este venza.",
+      submitLabel: "Aprobar cambio de PC",
+      action: null,
+    });
+    const box = el("div", "review-box");
+    box.append(el("strong", "", transfer.businessName || merchant.businessName || "Cambio de equipo"));
+    box.append(el("strong", "", `Nueva PC: ${transfer.deviceSupportCode}`));
+    box.append(el("span", "secondary-line", destination));
+    box.append(el("strong", "", `PC anterior: ${transfer.previousSupportCode}`));
+    box.append(el("span", "secondary-line", previous));
+    box.append(el("code", "fingerprint", transfer.keyFingerprint ? "Huella: " + transfer.keyFingerprint : "Huella no disponible"));
+    box.append(el("span", "secondary-line", `Vence ${formatDate(transfer.expiresAt)}`));
+    dialogFields.append(box);
+    const checkWrap = el("div", "field-group");
+    const checkLabel = el("label", "check-row");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.name = "deviceTransferChecked";
+    check.required = true;
+    checkLabel.append(check, el("span", "", "Verifiqué con el cliente qué equipo se desvincula y cuál se habilita."));
+    checkWrap.append(checkLabel);
+    dialogFields.append(checkWrap);
+    const reason = addReasonField();
+    reason.maxLength = 300;
+    reason.minLength = 3;
+    reason.setAttribute("aria-describedby", "help-reason");
+    $("#help-reason").textContent = "Obligatorio, de 3 a 300 caracteres. Queda registrado en el panel.";
+    const makeAction = (decision) => async (form) => {
+      if (decision === "approve" && !form.elements.deviceTransferChecked.checked) throw new Error("Confirmá el destino y el equipo anterior antes de aprobar la solicitud.");
+      const why = readReason(form);
+      if (why.length < 3 || why.length > 300) throw new Error("El motivo debe tener entre 3 y 300 caracteres.");
+      return { path: `/merchants/${encodeURIComponent(transfer.licenseId || merchant.id)}/device-transfers/${encodeURIComponent(transfer.id)}/${decision}`, payload: { reason: why } };
+    };
+    const reject = makeButton("Rechazar", "button-small button-outline button-danger", () => {
+      state.dialogAction = makeAction("reject");
+      check.required = false;
+      checkWrap.hidden = true;
+      reject.hidden = true;
+      $("#dialogDescription").textContent = "No se habilitará el equipo de destino. La PC actual seguirá vinculada y el cliente podrá volver a solicitar el cambio.";
+      $("#dialogSubmit").textContent = "Confirmar rechazo";
+      $("#dialogTitle").textContent = "Rechazar cambio de PC";
+      $("#dialogError").hidden = true;
+      $("#dialogSubmit").focus();
+    });
+    reject.classList.add("reject-choice");
+    $("#dialogCancel").before(reject);
+    state.dialogAction = makeAction("approve");
+    $("#actionDialog").addEventListener("close", removeRejectButton, { once: true });
+  }
+  function renderSubscriptionEmails(emails, merchantId) {
+    const section = el("section", "merchant-history email-history");
+    const heading = el("div", "email-history-heading");
+    const title = el("h4", "", "Correos de suscripción");
+    title.id = "subscriptionEmailsTitle";
+    const refresh = makeButton("Actualizar correos", "button-small button-outline", async () => {
+      await loadMerchantDetail(merchantId);
+      if (state.selectedMerchantId === merchantId && document.activeElement === document.body)
+        $("#merchantDetail [data-testid='subscription-emails-refresh']")?.focus({ preventScroll: true });
+    });
+    refresh.dataset.testid = "subscription-emails-refresh";
+    heading.append(title, refresh);
+    section.append(heading);
+    section.setAttribute("aria-labelledby", title.id);
+    section.dataset.testid = "subscription-email-history";
+    if (emails?.enabled === false) section.append(el("p", "email-pause", "Los envíos están desactivados en este servidor. El historial se conserva."));
+    const items = Array.isArray(emails?.items) ? emails.items : [];
+    if (!items.length) {
+      section.append(el("p", "empty-inline", "Todavía no hay correos de suscripción registrados."));
+      return section;
+    }
+    const kinds = { D7: "Aviso · 7 días antes", D3: "Aviso · 3 días antes", D1: "Aviso · 1 día antes", EXPIRED: "Vencimiento", PAYMENT: "Confirmación de pago" };
+    const statuses = { READY: "Pendiente", SENDING: "Enviando", SENT: "Aceptado por el servidor de correo", SKIPPED: "Omitido", FAILED: "Fallido" };
+    for (const item of items) {
+      const row = el("article", "email-history-entry");
+      const content = el("div", "email-history-copy");
+      content.append(el("strong", "", kinds[item.kind] || "Correo de suscripción"));
+      const badge = el("span", `status email-status-${String(item.status || "").toLowerCase()}`, statuses[item.status] || "Estado no disponible");
+      if (item.status === "SENT") badge.setAttribute("aria-label", "Aceptado por el servidor de correo; no confirma entrega al destinatario");
+      content.append(badge);
+      content.append(el("span", "secondary-line", `Registrado ${formatDateTime(item.createdAt)} · Última actividad ${formatDateTime(item.updatedAt)} · Intentos: ${Number(item.attempts) || 0}`));
+      if (emails.enabled && item.status === "FAILED" && !item.canRetry)
+        content.append(el("span", "secondary-line", "Ya no se puede reintentar este correo."));
+      row.append(content);
+      if (item.canRetry) {
+        const retry = makeButton("Reintentar envío", "button-small button-outline", () => openEmailRetryDialog(merchantId, item.id));
+        retry.dataset.testid = "subscription-email-retry";
+        row.append(retry);
+      }
+      section.append(row);
+    }
+    if (emails?.truncated) section.append(el("p", "secondary-line", "Se muestran los 50 correos más recientes."));
+    return section;
+  }
+  function formatDateTime(value) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "short" }).format(date) : "Sin fecha";
+  }
+  function openEmailRetryDialog(merchantId, eventId) {
+    configureDialog({ eyebrow: "CORREOS DE SUSCRIPCIÓN", title: "Reintentar envío", description: "Se volverá a encolar únicamente este correo. No duplica ni modifica el pago ni la vigencia.", submitLabel: "Reintentar envío", action: null });
+    addReasonField().focus();
+    state.dialogAction = (form) => ({ path: `/merchants/${encodeURIComponent(merchantId)}/emails/${encodeURIComponent(eventId)}/retry`, payload: { reason: readReason(form) } });
   }
   function renderSandbox(merchant, sandbox, pane) {
     const section = el("section", "sandbox-card");
@@ -611,6 +880,7 @@
     const requests = Array.isArray(state.data.requests)
       ? state.data.requests
       : [];
+    const deviceTransfers = Array.isArray(state.data.deviceTransfers) ? state.data.deviceTransfers : [];
     const ordered = [...requests].sort(
       (a, b) =>
         (a.status === "PENDING" ? 0 : 1) - (b.status === "PENDING" ? 0 : 1) ||
@@ -643,7 +913,7 @@
       tableCell(row, statusBadge(item.status));
       tableCell(row, el("span", "", formatDate(item.createdAt)));
       const actions = el("td");
-      if (item.status === "PENDING" || item.status === "REJECTED") {
+      if (item.status === "PENDING" || (item.status === "REJECTED" && !item.licenseId)) {
         const group = el("div", "row-actions");
         group.append(
           makeButton(
@@ -660,9 +930,27 @@
       row.append(actions);
       body.append(row);
     }
-    $("#requestsEmpty").hidden = ordered.length > 0;
+    for (const transfer of deviceTransfers) {
+      const row = el("tr", "device-transfer-row");
+      const business = el("span", "", transfer.businessName || "Negocio sin nombre");
+      business.append(el("span", "secondary-line", `Cambio de PC · Licencia ${transfer.licenseId || "—"}`));
+      tableCell(row, business);
+      const identity = el("div");
+      identity.append(el("span", "secondary-line", `Destino · ${transfer.installationId || "—"}`));
+      identity.append(el("code", "fingerprint", transfer.keyFingerprint || "Huella no disponible"));
+      tableCell(row, identity);
+      tableCell(row, el("span", "status status-pending", "Cambio pendiente"));
+      tableCell(row, el("span", "secondary-line", `Solicitado ${formatDate(transfer.createdAt)} · vence ${formatDate(transfer.expiresAt)}`));
+      const actions = el("td");
+      const group = el("div", "row-actions");
+      group.append(makeButton("Revisar cambio", "button-small button-primary", () => openDeviceTransferDialog(transfer)));
+      actions.append(group);
+      row.append(actions);
+      body.append(row);
+    }
+    $("#requestsEmpty").hidden = ordered.length + deviceTransfers.length > 0;
     $("#pendingCount").textContent = String(
-      requests.filter((item) => item.status === "PENDING").length,
+      requests.filter((item) => item.status === "PENDING").length + deviceTransfers.length,
     );
     $("#approvedCount").textContent = String(
       requests.filter((item) => item.status === "APPROVED").length,
@@ -732,12 +1020,18 @@
   }
   const auditLabels = {
     REQUEST_APPROVED: "Solicitud aprobada",
+    DEVICE_TRANSFER_REQUESTED: "Cambio de PC solicitado",
+    DEVICE_TRANSFER_APPROVED: "Cambio de PC aprobado",
+    DEVICE_TRANSFER_REJECTED: "Cambio de PC rechazado",
     REQUEST_REJECTED: "Solicitud rechazada",
     LICENSE_SUSPENDED: "Licencia suspendida",
     LICENSE_REACTIVATED: "Licencia reactivada",
     LICENSE_RENEWED: "Vigencia renovada",
     ACCOUNT_CREDENTIALS_SET: "Credenciales de cuenta actualizadas",
     ACCOUNT_DEVICE_ACTIVATED: "Equipo activado con cuenta",
+    TRANSFER_SETTINGS_PUBLISHED: "Precio y transferencia publicados",
+    TRANSFER_SETTINGS_UNPUBLISHED: "Precio y transferencia despublicados",
+    SUBSCRIPTION_EMAIL_RETRY_QUEUED: "Reintento de correo de suscripción encolado",
   };
   function renderAudit() {
     const list = $("#auditList");
@@ -833,6 +1127,7 @@
     $("#dialogError").hidden = true;
     $("#dialogSubmit").disabled = false;
     $("#dialogCancel").disabled = false;
+    dialogFields.classList.remove("transfer-fields");
     dialogFields.replaceChildren();
     actionDialog.showModal();
   }
@@ -1238,7 +1533,15 @@
     amount.required = true;
     amount.min = "0.01";
     amount.step = "0.01";
+    if (state.transferSettings.settings)
+      amount.value = (state.transferSettings.settings.amountCents / 100).toFixed(2);
     const getPaidThrough = addPaidThroughField(merchant.paidThrough);
+    // With a suggested price, require the operator to choose the covered period explicitly.
+    if (state.transferSettings.settings && !isIndefinite(merchant.paidThrough)) {
+      const date = $("#field-paidThroughDate");
+      date.value = "";
+      $("#help-paidThroughDate").textContent = "Elegí el último día cubierto por este pago. No se suman días automáticamente.";
+    }
     addReasonField();
     state.dialogAction = (form) => {
       const payload = {
@@ -1444,7 +1747,17 @@
       });
       actionDialog.close();
       setMessage(
-        result.path.includes("/sandbox")
+        result.path.includes("/device-transfers/")
+          ? result.path.endsWith("/approve")
+            ? "Cambio aprobado. El cliente ya puede iniciar sesión en la nueva PC y restaurar su copia."
+            : "Cambio rechazado. Se mantiene el equipo anterior."
+          : result.path.includes("/emails/")
+          ? "Reintento encolado. No se modificó el pago ni la vigencia."
+          : result.path === "/transfer-settings"
+          ? result.payload.settings
+            ? "Precio y transferencia publicados. El cliente verá los datos al actualizar Mi cuenta."
+            : "Datos de transferencia despublicados. No se modificaron pagos ni accesos."
+          : result.path.includes("/sandbox")
           ? "Ensayo actualizado. No cambió el acceso ni se registró un pago real."
           : "Cambios guardados. La PC verá los cambios de acceso en su próxima verificación.",
       );
@@ -1471,6 +1784,8 @@
   });
 
   $("#merchantCreateButton").addEventListener("click", openMerchantCreate);
+  $("#transferSettingsEdit").addEventListener("click", openTransferSettingsEditor);
+  $("#transferSettingsUnpublish").addEventListener("click", openTransferSettingsUnpublish);
   $("#merchantSearch").addEventListener("input", (event) => {
     state.merchantQuery = event.currentTarget.value.trim();
     state.merchants.offset = 0;

@@ -171,7 +171,7 @@ if (form) {
     try {
       if (token) {
         const password = form.elements.password;
-        await send(
+        const result = await send(
           isReset ? "password-reset/complete" : "registration/complete",
           {
             token,
@@ -188,8 +188,8 @@ if (form) {
           ? "Contraseña actualizada"
           : "¡Tu cuenta está lista!";
         intro.textContent = isReset
-          ? "Ya podés iniciar sesión en el programa de escritorio."
-          : "Descargá el programa e iniciá sesión para empezar tu prueba. Los 30 días corridos comienzan con tu primer ingreso exitoso.";
+          ? "La próxima vez que inicies sesión en el programa, usá tu contraseña nueva. El PIN del personal no cambia."
+          : `Abrí el programa e iniciá sesión con el correo y la contraseña del negocio. Después, configurá el PIN del administrador. Los ${result.trialDays === 30 ? 30 : 20} días corridos comienzan con ese primer ingreso exitoso.`;
         form.hidden = true;
         setStep("Listo");
         showNext(isReset ? "recovery" : "registration");

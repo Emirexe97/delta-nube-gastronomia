@@ -1,4 +1,4 @@
-import { sign, verify, createPrivateKey, createPublicKey } from "node:crypto";
+import { sign, verify, createPrivateKey, createPublicKey, createHash } from "node:crypto";
 export { POS_AI_INTENTS } from "./pos-ai-intents.js";
 export {
   devicePublicKeyFingerprint,
@@ -12,6 +12,34 @@ export {
 export const DAY_MS = 86_400_000;
 export const GRACE_MS = 3 * DAY_MS;
 export const VERIFICATION_INTERVAL_MS = 7 * DAY_MS;
+/** Human cross-check only. Never use this shorthand to authorize a transfer. */
+export function deviceSupportCode(installationId: string): string {
+  const hash = createHash("sha256").update("pos-device:" + installationId).digest("hex").toUpperCase();
+  return hash.slice(0, 4) + "-" + hash.slice(4, 8);
+}
+/** Public collection instructions, never proof of payment. Amounts are ARS cents/month. */
+export interface TransferSettings {
+  amountCents: number;
+  holder: string;
+  bank: string;
+  alias: string | null;
+  accountNumber: string | null;
+}
+
+export function isTransferSettings(value: unknown): value is TransferSettings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const x = value as Record<string, unknown>;
+  const label = (v: unknown) => typeof v === "string" && v.length >= 2 && v.length <= 120 &&
+    v === v.trim() && !/[\p{Cc}\p{Cf}<>]/u.test(v);
+  return Object.keys(x).length === 5 &&
+    typeof x.amountCents === "number" && Number.isSafeInteger(x.amountCents) &&
+    x.amountCents > 0 && x.amountCents <= 999_999_999_999 &&
+    label(x.holder) && label(x.bank) &&
+    (x.alias === null || (typeof x.alias === "string" && /[a-zA-Z0-9]/.test(x.alias) && /^[a-zA-Z0-9.-]{6,20}$/.test(x.alias))) &&
+    (x.accountNumber === null || (typeof x.accountNumber === "string" && /[1-9]/.test(x.accountNumber) && /^\d{22}$/.test(x.accountNumber))) &&
+    !!(x.alias || x.accountNumber);
+}
+
 export interface LicenseLease {
   schema: 1;
   product: "delta-nube-gastronomia";
@@ -22,8 +50,10 @@ export interface LicenseLease {
   paidThrough: string;
   graceUntil: string;
   trial?: { startedAt: string; endsAt: string };
+  transferSettings?: TransferSettings;
   revision: number;
   status: "ACTIVE" | "SUSPENDED";
+  transferred?: true;
 }
 export function parseLease(value: unknown): LicenseLease {
   if (!value || typeof value !== "object")
@@ -43,18 +73,24 @@ export function parseLease(value: unknown): LicenseLease {
     typeof x.businessName !== "string" ||
     !x.businessName.trim() ||
     x.businessName.length > 160 ||
+    (x.transferSettings !== undefined && !isTransferSettings(x.transferSettings)) ||
     !iso(x.issuedAt) ||
     !iso(x.paidThrough) ||
     !iso(x.graceUntil) ||
     !Number.isSafeInteger(x.revision) ||
     (x.revision as number) < 1 ||
+    (x.transferred !== undefined && (x.transferred !== true || x.status !== "SUSPENDED")) ||
     !["ACTIVE", "SUSPENDED"].includes(String(x.status))
   )
     throw new Error("Permiso de uso inválido.");
   const lease = x as unknown as LicenseLease;
   if (x.trial !== undefined) {
     const trial = x.trial as Record<string, unknown>;
-    if (!trial || typeof trial !== "object" || typeof trial.startedAt !== "string" || typeof trial.endsAt !== "string" || !iso(trial.startedAt) || !iso(trial.endsAt) || Date.parse(trial.endsAt) - Date.parse(trial.startedAt) !== 30 * DAY_MS || lease.paidThrough !== trial.endsAt || lease.graceUntil !== trial.endsAt)
+    const duration = trial && typeof trial === "object" && typeof trial.startedAt === "string" && typeof trial.endsAt === "string"
+      ? Date.parse(trial.endsAt) - Date.parse(trial.startedAt)
+      : NaN;
+    // Accept historical 30-day leases and new 20-day leases during rollout.
+    if (!trial || typeof trial !== "object" || typeof trial.startedAt !== "string" || typeof trial.endsAt !== "string" || !iso(trial.startedAt) || !iso(trial.endsAt) || ![20 * DAY_MS, 30 * DAY_MS].includes(duration) || lease.paidThrough !== trial.endsAt || lease.graceUntil !== trial.endsAt)
       throw new Error("Prueba gratuita inválida.");
   } else if (Date.parse(lease.graceUntil) !== Date.parse(lease.paidThrough) + GRACE_MS) {
     throw new Error("Período de gracia inválido.");
@@ -117,9 +153,14 @@ export function licenseAllowsMethod(
   return new Set([
     "bootstrap",
     "getOrder",
+    "getOrderPrintState",
+    "getDeliveryHistory",
+    "getDeliveryProjection",
+    "getProductImage",
     "listCashSessionHistory",
     "listCashSessionHistoryPage",
     "getCashSessionReport",
+    "getCashReportPaper",
     "getShiftAudit",
     "getShiftOrderAudit",
     "getDeliveryShipments",
@@ -135,10 +176,14 @@ export function licenseAllowsMethod(
     "listRecurringFinanceExpenses",
     "getUserPermissions",
     "getDetailedReport",
+    "getOwnerExceptions",
+    "getOwnerPace",
+    "getDiningPerformance",
     "getAuditLog",
     "getDashboard",
     "exportSalesCsv",
     "createBackup",
+    "getAutomaticBackups",
     "restoreBackup",
     "listPrinters",
     "printCashSessionReport",

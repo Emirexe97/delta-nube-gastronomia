@@ -43,6 +43,48 @@ export const POS_AI_INTENTS = [
     permission: "reports.view",
   },
   {
+    id: "owner-channel-margin",
+    category: "ventas",
+    question:
+      "¿Qué canal deja más margen bruto este mes: salón, retiro o envío?",
+    permission: "finance.view",
+  },
+  {
+    id: "owner-pace",
+    category: "operacion",
+    question:
+      "¿Cómo viene el ritmo de pedidos de este turno comparado con otros días a esta hora?",
+    permission: "reports.view",
+  },
+  {
+    id: "owner-dining",
+    category: "operacion",
+    question:
+      "¿Cuántos comensales hubo hoy, cuánto consumieron por persona y cuánto tiempo ocuparon la mesa?",
+    permission: "reports.view",
+  },
+  {
+    id: "owner-exceptions",
+    category: "ventas",
+    question:
+      "¿Cuánto hubo en descuentos, devoluciones y pedidos cancelados hoy?",
+    permission: "reports.view",
+  },
+  {
+    id: "owner-exceptions-week",
+    category: "ventas",
+    question:
+      "¿Cuánto hubo en descuentos, devoluciones y pedidos cancelados en los últimos 7 días?",
+    permission: "reports.view",
+  },
+  {
+    id: "owner-exceptions-month",
+    category: "ventas",
+    question:
+      "¿Cuánto hubo en descuentos, devoluciones y pedidos cancelados este mes?",
+    permission: "reports.view",
+  },
+  {
     id: "ops-pending",
     category: "operacion",
     question: "¿Cuántos pedidos siguen abiertos en esta caja?",

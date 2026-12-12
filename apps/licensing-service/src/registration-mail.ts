@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 
 export type RegistrationMail = { to: string; subject: string; text: string };
 
+export type SubscriptionMail = RegistrationMail & { html: string; messageKey: string };
+
 /** SMTP is operator-configured, never selected or controlled by a public request. */
 export function createRegistrationMailer(
   env: NodeJS.ProcessEnv,
@@ -43,12 +45,25 @@ export function createRegistrationMailer(
     logger: false,
     debug: false,
   });
-  return async (message: RegistrationMail): Promise<void> => {
+  let logo: Buffer | undefined;
+  return async (message: RegistrationMail | SubscriptionMail): Promise<void> => {
+    const subscription = "html" in message;
+    if (subscription && !/^[a-f0-9]{64}$/.test(message.messageKey))
+      throw new Error("invalid_subscription_message_key");
     const result = await transport.sendMail({
       from: { name: "Delta Nube Gastronomía", address: from },
       to: message.to,
       subject: message.subject,
       text: message.text,
+      ...(subscription ? {
+        html: message.html,
+        messageId: `<subscription-${message.messageKey}@${from.split("@")[1]}>`,
+        attachments: [{
+          filename: "simbolo.png", cid: "gastronomia-logo", contentType: "image/png",
+          contentDisposition: "inline" as const,
+          content: logo ??= readFileSync(new URL("./public/portal-assets/simbolo.png", import.meta.url)),
+        }],
+      } : {}),
     });
     if (!result.accepted?.length || result.rejected?.length)
       throw new Error("mail_unavailable");

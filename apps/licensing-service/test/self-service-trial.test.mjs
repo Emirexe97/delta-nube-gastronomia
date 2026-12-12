@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createLicenseServer } from "../dist/server.js";
+import { createPublicRegistration } from "../dist/public-registration.js";
 import {
   devicePublicKeyFingerprint,
   signDeviceProof,
@@ -108,6 +109,7 @@ async function fixture(t, enabled = true) {
       email,
       password,
       trialProtocol: 1,
+      supportsTrial20: true,
       ...extra,
     });
   return {
@@ -125,7 +127,7 @@ async function fixture(t, enabled = true) {
   };
 }
 
-test("public email-first registration starts exactly 30 days only on first authenticated desktop activation", async (t) => {
+test("public email-first registration starts exactly 20 days only on first authenticated desktop activation", async (t) => {
   const f = await fixture(t);
   const email = await f.register();
   const before = f.db.prepare("SELECT * FROM licenses").get();
@@ -149,6 +151,11 @@ test("public email-first registration starts exactly 30 days only on first authe
     f.db.prepare("SELECT started_at FROM license_trials").get().started_at,
     null,
   );
+  res = await f.activate(email, device, undefined, { supportsTrial20: undefined });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "trial_client_update_required");
+  assert.equal(f.db.prepare("SELECT started_at FROM license_trials").get().started_at, null);
+  assert.equal(f.db.prepare("SELECT installation_id FROM licenses").get().installation_id, null);
   const startedBefore = Date.now();
   res = await f.activate(email, device);
   assert.equal(res.status, 200);
@@ -161,7 +168,7 @@ test("public email-first registration starts exactly 30 days only on first authe
   assert.ok(Date.parse(lease.trial.startedAt) >= startedBefore);
   assert.equal(
     Date.parse(lease.trial.endsAt) - Date.parse(lease.trial.startedAt),
-    30 * DAY,
+    20 * DAY,
   );
   assert.equal(lease.graceUntil, lease.trial.endsAt);
   assert.equal(
@@ -240,14 +247,17 @@ test("expired trial does not reset on login or password reset; manual renewal ke
   assert.equal((await f.activate(email, device)).status, 200);
   const row = f.db.prepare("SELECT * FROM licenses").get();
   const ends = Date.now() - 1000,
-    starts = ends - 30 * DAY;
+    starts = ends - 20 * DAY;
   f.db
     .prepare("UPDATE license_trials SET started_at=?,ends_at=?")
     .run(starts, ends);
   f.db
     .prepare("UPDATE licenses SET paid_through=?")
     .run(new Date(ends).toISOString());
-  assert.equal((await f.activate(email, device)).status, 403);
+  const relogin = await f.activate(email, device);
+  assert.equal(relogin.status, 200);
+  assert.equal(leaseAccess(verifyLease((await relogin.json()).token, f.publicKey, row.installation_id), Date.now()), "EXPIRED");
+  assert.equal((await f.activate(email, generateKeyPairSync("ed25519"), "expired-second-install-001")).status, 409);
   // Lease refresh is available for the bound device even after expiration, signed as expired.
   let res = await f.request("/v2/devices/lease", await f.proof(device));
   assert.equal(res.status, 200);
@@ -297,6 +307,54 @@ test("expired trial does not reset on login or password reset; manual renewal ke
     verifyWebSiteTicket(body.webSiteTicket, f.secret).accessUntil,
     paidThrough,
   );
+});
+
+test("suspended account can recover a restricted lease only on its previously approved installation", async (t) => {
+  const f = await fixture(t), email = await f.register(), device = generateKeyPairSync("ed25519");
+  assert.equal((await f.activate(email, device)).status, 200);
+  const license = f.db.prepare("SELECT * FROM licenses").get();
+  f.db.prepare("UPDATE licenses SET status='SUSPENDED' WHERE id=?").run(license.id);
+  const response = await f.activate(email, device);
+  assert.equal(response.status, 200);
+  const lease = verifyLease((await response.json()).token, f.publicKey, license.installation_id);
+  assert.equal(lease.status, "SUSPENDED");
+  assert.equal(leaseAccess(lease, Date.now()), "SUSPENDED");
+  assert.equal((await f.activate(email, generateKeyPairSync("ed25519"), "suspended-second-install-001")).status, 409);
+});
+
+test("legacy pending trials keep their 30-day promise after additive SQLite migration", async (t) => {
+  const f = await fixture(t);
+  await f.register("legacy-pending@example.test");
+  const license = f.db.prepare("SELECT id FROM licenses").get();
+  // Simulate the pre-migration schema and an account already promised 30 days.
+  f.db.exec("DROP TABLE license_trials");
+  f.db.exec("CREATE TABLE license_trials (license_id TEXT PRIMARY KEY REFERENCES licenses(id), started_at INTEGER, ends_at INTEGER)");
+  f.db.prepare("INSERT INTO license_trials VALUES(?,NULL,NULL)").run(license.id);
+  createPublicRegistration(f.db, { origin, sendMail: async () => {} });
+  assert.equal(f.db.prepare("SELECT duration_days FROM license_trials WHERE license_id=?").get(license.id).duration_days, 30);
+  const device = generateKeyPairSync("ed25519");
+  const response = await f.activate("legacy-pending@example.test", device, "legacy-installation-001", { supportsTrial20: undefined });
+  assert.equal(response.status, 200);
+  const lease = verifyLease((await response.json()).token, f.publicKey, "legacy-installation-001");
+  assert.equal(Date.parse(lease.trial.endsAt) - Date.parse(lease.trial.startedAt), 30 * DAY);
+});
+
+test("a manual paid term before first login is never shortened into a trial or gated as one", async (t) => {
+  const f = await fixture(t), email = await f.register("paid-before-login@example.test");
+  const paidThrough = new Date(Date.now() + 45 * DAY).toISOString();
+  f.db.prepare("UPDATE licenses SET paid_through=?").run(paidThrough);
+  const device = generateKeyPairSync("ed25519");
+  const response = await f.activate(email, device, "paid-before-login-install-01", { supportsTrial20: undefined });
+  assert.equal(response.status, 200);
+  const lease = verifyLease((await response.json()).token, f.publicKey, "paid-before-login-install-01");
+  assert.equal(lease.trial, undefined);
+  assert.equal(lease.paidThrough, paidThrough);
+  assert.equal(f.db.prepare("SELECT started_at FROM license_trials").get().started_at, null);
+  f.db.prepare("UPDATE licenses SET paid_through=?").run(new Date(Date.now() - DAY).toISOString());
+  const afterPaidExpiry = await f.activate(email, device, "paid-before-login-install-01", { supportsTrial20: undefined });
+  assert.equal(afterPaidExpiry.status, 200);
+  assert.equal(leaseAccess(verifyLease((await afterPaidExpiry.json()).token, f.publicKey, "paid-before-login-install-01"), Date.now()), "GRACE");
+  assert.equal(f.db.prepare("SELECT started_at FROM license_trials").get().started_at, null, "an expired pre-login payment must not be converted into a free trial");
 });
 
 test("public pages are isolated, signup fails closed without mail configuration and origins/content types are checked", async (t) => {

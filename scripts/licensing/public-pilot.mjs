@@ -26,6 +26,16 @@ if (process.platform !== "win32" || process.argv[2] !== "--run-public-pilot") {
   console.error("Operator opt-in required on Windows: --run-public-pilot");
   process.exit(2);
 }
+// Inspect the local prebuilt preload before health checks, SSH or admin calls.
+// The historical workflow is valid only for the old code-activation client.
+const prebuiltPreload = await readFile(
+  join(process.cwd(), "apps/desktop-shell/dist/preload.js"),
+  "utf8",
+).catch(() => "");
+if (!prebuiltPreload || prebuiltPreload.includes("signOutLicenseAccount")) {
+  console.error("Incompatible packaged client: this pilot only supports the retired activation flow. Use the isolated local fixture instead.");
+  process.exit(2);
+}
 const root = process.cwd();
 const serverUrl = "https://gastronomia.deltanubeweb.com";
 const config = JSON.parse(

@@ -9,11 +9,18 @@ Implementado el permiso firmado y su control en Electron, con autoridad separada
 | Período abonado vigente                                               | Opera incluso sin internet. La verificación demorada no acorta el período.                              |
 | Siete días desde la última verificación                               | Aviso y reintento; no es un vencimiento.                                                                |
 | Vencimiento del pago                                                  | Tres días adicionales de gracia, todavía operativos.                                                    |
-| Final de gracia                                                       | Bloquea nuevas operaciones; permite consulta, informes, exportación, backup, restauración y renovación. |
+| Fin de prueba o de gracia                                             | Bloquea ventas nuevas; permite finalizar el turno previo, consultas, informes, exportación, copias, restauración y renovación. |
+| Suspensión recibida                                                   | Bloquea la operación, incluido el cierre excepcional. No cambia por registrar un pago.                  |
 | Código sin activar, firma inválida o configuración ausente en paquete | Modo consulta/recuperación, sin operaciones nuevas.                                                     |
 | Retroceso de reloj mayor a cinco minutos                              | Bloqueo operativo hasta corregir fecha/hora; verificar online no elimina ese ajuste pendiente.          |
 
-Las fechas de la API son instantes UTC ISO **exclusivos**. `paidThrough` inicia la gracia; `graceUntil = paidThrough + 3 × 24 horas` inicia el bloqueo. La UI muestra el último instante incluido en hora local. Ejemplo: si quedan veinte días abonados, siete días sin conexión no los cancelan.
+Las fechas de la API son instantes UTC ISO **exclusivos**. `paidThrough` inicia la gracia; `graceUntil = paidThrough + 3 × 24 horas` inicia el bloqueo. En una prueba, ambos límites coinciden con el fin de la prueba; no hay gracia. Mi cuenta muestra las fechas en hora local. Ejemplo: si quedan veinte días abonados, siete días sin conexión no los cancelan.
+
+### Final de turno con vencimiento natural (cambio local, 11/12/2026)
+
+En estado `EXPIRED` con sesión del negocio o instalación anterior, Electron comprueba en SQLite que la caja actual se abrió **antes** del límite firmado. Sólo admite finalizar pedidos creados antes de ese instante (incluidos pendientes arrastrados): confirmar o descartar borradores, cobrar, avanzar el estado, entregar o cancelar, imprimir el ticket y resolver repartos del turno. El cierre mantiene el arqueo, los permisos, el PIN cuando corresponda y los controles de pendientes. No admite pedidos, artículos o movimientos manuales nuevos, ni abrir otra caja. Al cerrar desaparece la excepción. No se extiende la licencia ni se habilitan la web o los mozos.
+
+Pruebas: `apps/desktop-shell/src/expired-shift.test.ts` y `tests/e2e/expired-open-shift.spec.ts`. El segundo usa un perfil temporal y una autoridad local: cruza el final de gracia, usa el panel privado por HTTP para suspender, reactivar y registrar pagos ficticios, y verifica el estado del POS sin reiniciar sesión.
 
 ## Arquitectura y seguridad
 
@@ -21,7 +28,7 @@ Las fechas de la API son instantes UTC ISO **exclusivos**. `paidThrough` inicia 
 - `apps/licensing-service`: HTTP Node y SQLite propia; alta y renovación manual autenticadas, fecha absoluta e idempotencia, códigos aleatorios guardados como hash. No conecta PSP ni DB del POS.
 - `apps/desktop-shell/src/licensing.ts`: valida con clave pública, conserva permiso offline, reloj efectivo monotónico y persistencia serializada/atómica fuera del backup del POS.
 - `main.ts`: comprueba permiso antes de ejecutar cada operación IPC. Un método nuevo no admitido expresamente queda bloqueado al vencer. No depende del banner del renderer.
-- Configuración → Licencia permite activar/verificar y consultar vigencia. La UI conserva navegación; algunos controles de escritura siguen visibles pero el backend rechaza su ejecución.
+- En el cliente nuevo se inicia sesión al abrir el POS. Configuración → Licencia permite consultar la vigencia o verificar un cambio de plan; el ingreso no se hace desde allí. La UI conserva navegación; algunos controles de escritura siguen visibles pero el backend rechaza su ejecución.
 - Paquetes Electron requieren configuración HTTPS válida; desarrollo/demo tienen estado DEVELOPMENT. No hay variable de entorno para omitir el control en paquetes.
 
 El cliente no incluye clave privada ni credencial administrativa. Las respuestas online tienen timeout, límite de tamaño y rechazo de redirecciones/revisiones antiguas. Esto dificulta manipulación, **no vuelve inviolable un equipo controlado por su dueño**. Una renovación/suspensión no conocida todavía por un cliente offline sólo puede conocerse al reconectar. No hay revocación instantánea offline.
@@ -136,7 +143,7 @@ Fuera del MVP inicial quedaron cobro automático, webhooks PSP, panel web admini
 
 ### Uso previsto
 
-1. El cliente ingresa el nombre del negocio en Configuración → Licencia y pulsa **Solicitar habilitación**. Se muestran el identificador del equipo y la huella de su identidad.
+1. En una instalación anterior con habilitación manual, el cliente ingresa el nombre del negocio en Configuración → Licencia y pulsa **Solicitar habilitación**. Se muestran el identificador del equipo y la huella de su identidad.
 2. El propietario ingresa a `/manage/`, compara la huella con el cliente por un canal confiable y revisa la solicitud. Puede asignar una licencia existente compatible o crear una con fecha o **Sin vencimiento**.
 3. Tras aprobar, el equipo obtiene un permiso firmado al verificar (automáticamente cada 60 segundos mientras está conectado, o con **Verificar habilitación**). Sólo entonces se habilitan las operaciones.
 4. El panel permite rechazar/revisar nuevamente, suspender, reactivar y extender la vigencia; exige motivo y registra auditoría. La suspensión se observa en la próxima verificación: no es bloqueo instantáneo de un equipo offline.
