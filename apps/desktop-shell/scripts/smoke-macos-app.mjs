@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { _electron as electron } from "@playwright/test";
 import { printRecentMacCrashes } from "./macos-crash-diagnostics.mjs";
 import { spawnSync } from "node:child_process";
@@ -29,7 +30,7 @@ try {
   const page = await app.firstWindow({ timeout: 30000 });
   await page
     .getByRole("heading", {
-      name: "Configurá el PIN del administrador",
+      name: "Iniciar sesión",
       exact: true,
     })
     .waitFor({ state: "visible", timeout: 30000 });
@@ -42,13 +43,24 @@ try {
     await realpath(await app.evaluate(({ app }) => app.getPath("userData"))),
     await realpath(profile),
   );
-  assert.equal(
-    await page.evaluate(() =>
-      window.gastronomy.isInitialAdminPinSetupRequired(),
-    ),
-    true,
-    "Fresh isolated profile should require initial administrator PIN setup",
+  // The business session gates operator IPC, including the initial PIN check.
+  await assert.rejects(
+    page.evaluate(() => window.gastronomy.isInitialAdminPinSetupRequired()),
+    /Iniciá sesión con la cuenta de tu negocio/,
   );
+  const db = new DatabaseSync(join(profile, "gastronomy.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    assert.equal(
+      db.prepare("SELECT must_change_pin FROM users WHERE id = 'user-admin' AND active = 1")
+        .get()?.must_change_pin,
+      1,
+      "Fresh isolated profile should require initial administrator PIN setup",
+    );
+  } finally {
+    db.close();
+  }
   const status = await page.evaluate(() =>
     window.gastronomy.getLicenseStatus(),
   );

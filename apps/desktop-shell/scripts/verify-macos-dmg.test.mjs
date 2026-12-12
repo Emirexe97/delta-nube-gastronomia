@@ -69,8 +69,10 @@ test("macOS workflow creates explicit ad-hoc signatures and verifies the DMG bef
 test("packaged runtime smoke reads unactivated licensing only in disposable userData", () => {
   assert.match(smoke, /--user-data-dir=/);
   assert.match(smoke, /await realpath\(profile\)/);
-  assert.match(smoke, /getByRole\("heading",\s*\{\s*name: "Configurá el PIN del administrador"/);
-  assert.match(smoke, /isInitialAdminPinSetupRequired\(\)/);
+  assert.match(smoke, /getByRole\("heading",\s*\{\s*name: "Iniciar sesión"/);
+  assert.match(smoke, /assert\.rejects\([\s\S]*?isInitialAdminPinSetupRequired\(\)[\s\S]*?Iniciá sesión con la cuenta de tu negocio/);
+  assert.match(smoke, /new DatabaseSync\(join\(profile, "gastronomy\.sqlite"\),\s*\{\s*readOnly: true/);
+  assert.match(smoke, /SELECT must_change_pin FROM users/);
   assert.match(smoke, /Fresh isolated profile should require initial administrator PIN setup/);
   assert.match(smoke, /getLicenseStatus/);
   assert.match(smoke, /UNACTIVATED/);
