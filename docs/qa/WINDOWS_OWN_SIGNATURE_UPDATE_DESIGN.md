@@ -1,5 +1,10 @@
 # Actualizaciones Windows con firma propia — diseño y preparación
 
+**Operación actual:** ver [preparación del canal estable](WINDOWS_STABLE_UPDATES.md).
+Los llaveros vacíos de este informe corresponden al build común. Sólo el build
+dedicado de Windows compila el pin estable; no se ha publicado desde este cambio.
+Un 404 no acredita que la instalación esté actualizada.
+
 Actualizado: 2026-11-17. **Firma propia: integrada y validada en un [ensayo Windows instalado 98.0.1 → 98.0.2](WINDOWS_INSTALLED_UPDATE_QA_20261117.md). Canal de clientes: deshabilitado.** Sólo se generaron versiones y claves de prueba; no se tocó producción ni la versión oficial. Authenticode queda pendiente. [Informe de HTTPS existente](UPDATE_HTTPS_DEPLOYMENT_20261116.md).
 
 ## Integración Windows x64 y prueba aislada

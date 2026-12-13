@@ -1,6 +1,6 @@
 # Checklist de activación del updater Windows
 
-**2026-11-16:** Authenticode queda pendiente por decisión del usuario. Este checklist y su script validan únicamente el canal Authenticode existente. La [alternativa de firma propia](WINDOWS_OWN_SIGNATURE_UPDATE_DESIGN.md) está en diseño; no se debe aprobar con este preflight ni quitar sus verificaciones para simular compatibilidad.
+Este checklist y su script validan únicamente el canal Authenticode. Para Windows sin ese certificado, seguir la [guía de firma propia Ed25519](WINDOWS_STABLE_UPDATES.md). No quitar verificaciones de este preflight ni usarlo para aprobar otro canal.
 
 El preflight local es una barrera previa, no habilita el canal. Ejecutar desde `apps/desktop-shell` en Windows x64, una vez configurados certificado y artefactos:
 

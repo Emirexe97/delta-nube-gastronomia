@@ -132,13 +132,11 @@ try {
   await cp(join(shell, "src"), join(stage, "src"), { recursive: true, errorOnExist: true, force: false });
   await patch("windows-signed-update.ts", (s) =>
     exactReplace(s, 'const APP_ID = "com.deltanube.gastronomy";', `const APP_ID = ${JSON.stringify(appId)};`));
+  await patch("windows-update-trust.ts", (s) =>
+    exactReplace(s, '"https://actualizaciones.deltanubeweb.com/gastronomia/windows/x64/"', JSON.stringify(feed)));
   await patch("update-runtime.ts", (s) => {
-    s = exactReplace(s, 'import type { KeyObject } from "node:crypto";', 'import { createPublicKey, type KeyObject } from "node:crypto";');
     s = exactReplace(s, 'import { WindowsSignedUpdateAdapter } from "./windows-signed-update-adapter.ts";',
       'import { WindowsSignedUpdateAdapter, requestWindowsUpdate } from "./windows-signed-update-adapter.ts";');
-    s = exactReplace(s, '"https://actualizaciones.deltanubeweb.com/gastronomia/windows/x64/"', JSON.stringify(feed));
-    s = exactReplace(s, 'const windowsUpdateKeys: ReadonlyMap<string, KeyObject> = new Map();',
-      `const windowsUpdateKeys: ReadonlyMap<string, KeyObject> = new Map([["qa",createPublicKey(${JSON.stringify(pem(updateKeys))})]]);`);
     return exactReplace(s, "launch: launchVerifiedWindowsInstaller,",
       `launch: launchVerifiedWindowsInstaller, request: (url, signal) => requestWindowsUpdate(url, signal, Buffer.from(${JSON.stringify(ca.toString("base64"))}, "base64")),`);
   });
@@ -184,8 +182,13 @@ let mainWindow: BrowserWindow | null = null;`);
   });
   const bundle = join(stage, "dist");
   const tsupConfig = join(stage, "qa-tsup.cjs");
+  const qaPin = {
+    keyId: "qa", spkiPem: pem(updateKeys),
+    sha256: createHash("sha256").update(updateKeys.publicKey.export({type:"spki",format:"der"})).digest("hex"),
+  };
   await writeFile(tsupConfig, `module.exports = {entry: ${JSON.stringify(Object.fromEntries(["main", "preload", "print-preview-preload"].map((f) => [f, join(stage, "src", f + ".ts").replaceAll("\\", "/")])))},
     outDir: ${JSON.stringify(bundle)}, format:["cjs"], platform:"node", target:"node20", sourcemap:false, clean:false,
+    define: { __DN_WINDOWS_STABLE_PIN__: ${JSON.stringify(JSON.stringify(qaPin))} },
     noExternal:[/^@gastronomy\\//,/^qrcode(?:\\/.*)?$/], external:["electron","better-sqlite3-multiple-ciphers"]};`);
   await command("bundle", ["exec", "tsup", "--config", tsupConfig], shell);
   const configDir = join(stage, "fixture-config");

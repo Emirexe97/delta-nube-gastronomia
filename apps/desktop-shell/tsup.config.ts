@@ -6,6 +6,7 @@ export default defineConfig({
   platform: "node",
   target: "node20",
   outDir: "dist",
+  define: { __DN_WINDOWS_STABLE_PIN__: "null" },
   sourcemap: true,
   clean: true,
   noExternal: [/^@gastronomy\//, /^qrcode(?:\/.*)?$/],

@@ -103,12 +103,20 @@ ejecuta flujos reales de escritorio en un perfil temporal aislado.
 
 ## Instalador Windows
 
+**Para que las próximas versiones puedan actualizarse desde el POS**, seguir la
+[guía de Windows x64 con firma Ed25519](docs/qa/WINDOWS_STABLE_UPDATES.md).
+Usar `dist:stable:win` con la clave **pública** estable y su huella. Ni un push ni
+`dist:win` habilitan ese canal. Desde 0.1.50 hace falta una primera instalación
+manual. Mac continúa con distribución manual.
+
+Para crear un instalador Windows **sin actualización automática**:
+
 ```powershell
 pnpm --filter @gastronomy/desktop-shell dist:win
 ```
 
 El artefacto se genera en
-`apps/desktop-shell/release/Delta Nube Gastronomía Setup 0.1.11.exe`. El comando
+`apps/desktop-shell/release/Delta Nube Gastronomía Setup <versión>.exe`. El comando
 recompila primero SQLite para la ABI exacta de Electron.
 
 ## Cargas pendientes entre secciones

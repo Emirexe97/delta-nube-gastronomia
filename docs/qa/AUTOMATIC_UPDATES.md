@@ -1,5 +1,10 @@
 # Actualizaciones automáticas del POS de escritorio
 
+**Canal Windows x64 vigente para preparar:** [firma propia Ed25519 y versión de transición](WINDOWS_STABLE_UPDATES.md).
+No requiere Authenticode ni `latest.yml`. La activación en clientes queda pendiente de claves,
+publicación HTTPS y prueba real entre versiones. Mac sigue manual. Los pasos del feed
+genérico de este documento se conservan como referencia separada, no se aplican a Ed25519.
+
 ## Preparación alternativa — 2026-11-16
 
 El usuario dejó pendiente Authenticode. El modo Ed25519 de Windows x64 ya está integrado y pasó una [actualización real NSIS con HTTPS local](WINDOWS_INSTALLED_UPDATE_QA_20261117.md), conservando datos y licencia de prueba. **El canal de clientes sigue deshabilitado.** La ruta Authenticode anterior conserva sus controles y los pasos descritos debajo le corresponden a ella. Ed25519 no sustituye un certificado de editor reconocido por Windows. Mac sigue manual.
@@ -12,17 +17,17 @@ El usuario dejó pendiente Authenticode. El modo Ed25519 de Windows x64 ya está
 
 ## Estado y límites
 
-El runtime de actualizaciones se mantiene deshabilitado por defecto mediante `apps/desktop-shell/updates-config.json` (`enabled: false`). Solo se debe habilitar en compilaciones empaquetadas de Windows x64 y macOS x64/arm64, una vez configurado un feed HTTPS persistente y una firma de editor estable. La verificación local no sustituye las pruebas de publicación/instalación en los sistemas operativos destino.
+El runtime de actualizaciones se mantiene deshabilitado por defecto mediante `apps/desktop-shell/updates-config.json` (`enabled: false`). El build específico de Windows estable crea su propia configuración aislada. La verificación local no sustituye las pruebas de publicación e instalación.
 
-Los clientes actuales deben instalar manualmente una primera versión firmada y compatible. La versión instalada hoy está firmada ad-hoc y no debe considerarse candidata confiable para autoactualización macOS. No se promete ni se activa una actualización en segundo plano hasta contar con Developer ID Application, Team ID, notarización y publicación persistente de artefactos. Para Windows se necesita firma Authenticode; `app-update.yml` debe contener `publisherName` y coincidir exactamente con `windowsPublisherNames`.
+Los clientes actuales deben instalar manualmente una primera versión compatible. Sólo la vía alternativa de Windows con Authenticode requiere `publisherName` en `app-update.yml` y coincidencia con `windowsPublisherNames`.
 
 La búsqueda comienza 30 segundos después del arranque y se repite cada seis horas; también puede solicitarse desde Configuración → Actualizaciones. Una versión estable posterior se descarga automáticamente en segundo plano. Un aviso no modal informa cuando está lista. La instalación exige confirmación explícita; no se instala al cerrar la aplicación (`autoInstallOnAppQuit=false`). La admisión atómica exige caja cerrada, permiso `settings.manage`, ninguna operación/impresión/restauración en vuelo, y bloquea nuevos ingresos hasta la salida. También cuenta consultas/persistencia de licencia y su polling. Si falla el inicio de instalación, se libera la admisión y se conserva la operación del POS.
 
 No se debe borrar ni migrar manualmente la base local, la licencia o las copias de seguridad como parte de una actualización. Se conserva el directorio de datos de usuario de Electron.
 
-No se agrega backup automático ni rollback automático de migraciones. No se cambian `appId`, `productName`, ruta SQLite ni identidad de licencia. No se considera probada la conservación por un instalador real hasta ejecutar el ensayo N→N+1 firmado en cada plataforma.
+En Windows se prepara y valida una copia de la base antes de lanzar el instalador; no hay rollback automático de migraciones. No se cambian `appId`, `productName`, ruta SQLite ni identidad de licencia. Comprobar su conservación en el ensayo N→N+1.
 
-## Preparación del feed genérico HTTPS
+## Referencia histórica: feed genérico HTTPS (no usar con Ed25519)
 
 Publicar por separado los artefactos firmados y metadatos de cada plataforma/arquitectura bajo una URL estable accesible por HTTPS, sin credenciales embebidas, query string ni redirección a un host no controlado. Servir los archivos sin modificar y con `Content-Length` correcto; no reutilizar enlaces temporales de workflows.
 

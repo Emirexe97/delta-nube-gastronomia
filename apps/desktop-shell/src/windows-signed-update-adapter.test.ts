@@ -145,12 +145,15 @@ async function fixture(t: TestContext) {
     manifest: signed(),
     badBody: false,
     redirect: false,
+    missing: false,
   };
   server = createServer({ cert: ca, key: tlsKey }, async (req, res) => {
     const url = req.url ?? "";
     requests.push(url);
     if (url === basePath + "release.json") {
-      if (knobs.redirect) {
+      if (knobs.missing) {
+        res.writeHead(404).end();
+      } else if (knobs.redirect) {
         res.writeHead(302, { Location: "/untrusted-manifest" }).end();
       } else res.end(knobs.manifest);
     } else if (url === basePath + assetPath) {
@@ -339,6 +342,22 @@ test(
       basePath + "release.json",
       basePath + assetPath,
     ]);
+    updater.dispose();
+  },
+);
+
+test(
+  "loopback TLS: a missing feed is not proof that this installation is current",
+  tlsTest,
+  async (t) => {
+    const f = await fixture(t);
+    const updater = await f.runtime({ currentVersion: "0.1.38" });
+    f.knobs.missing = true;
+    assert.equal((await updater.check()).state, "ERROR");
+    f.knobs.missing = false;
+    assert.equal((await updater.check()).state, "CURRENT");
+    assert.deepEqual(f.requests, Array(2).fill(basePath + "release.json"));
+    assert.equal(f.launches.length, 0);
     updater.dispose();
   },
 );

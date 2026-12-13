@@ -131,10 +131,7 @@ export class WindowsSignedUpdateAdapter
     const lastAccepted = await this.storage.loadCheckpoint();
     const response = await this.request("release.json", MANIFEST_TIMEOUT_MS);
     try {
-      if (response.statusCode === 404) {
-        this.emit("update-not-available");
-        return;
-      }
+      // Only an authenticated CURRENT manifest can assert that we're up to date.
       requireByteResponse(response, MANIFEST_LIMIT);
       const chunks: Buffer[] = [];
       let size = 0;

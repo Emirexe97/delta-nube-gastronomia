@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test",
     "dist:win": "pnpm --filter @gastronomy/web build && pnpm build && pnpm rebuild:native && electron-builder --win nsis",
+    "dist:stable:win": "node scripts/windows-stable-build.mjs",
     "dist:mac": "pnpm --filter @gastronomy/web build && pnpm build && electron-builder --mac",
     "dist:update:win": "pnpm --filter @gastronomy/web build && pnpm build && pnpm rebuild:native && electron-builder --config electron-builder.updates.cjs --win nsis --x64 --publish never",
     "dist:update:mac:arm64": "pnpm --filter @gastronomy/web build && pnpm build && electron-builder --config electron-builder.updates.cjs --mac dmg zip --arm64 --publish never",

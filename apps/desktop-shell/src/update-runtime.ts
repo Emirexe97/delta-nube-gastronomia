@@ -3,7 +3,6 @@ import { load as parseYaml } from "js-yaml";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
-import type { KeyObject } from "node:crypto";
 import type { AppUpdateStatusDto } from "@gastronomy/contracts";
 // @ts-expect-error Node 24 direct TS test runner resolves explicit source extensions.
 import { DesktopUpdater, validateUpdaterConfig } from "./app-updater.ts";
@@ -14,6 +13,8 @@ import { WindowsSignedUpdateAdapter } from "./windows-signed-update-adapter.ts";
 import { launchVerifiedWindowsInstaller } from "./windows-verified-launch.ts";
 // @ts-expect-error Node runs TypeScript test sources directly.
 import { readWindowsPilotKeys } from "./windows-pilot-trust.ts";
+// @ts-expect-error Node runs TypeScript test sources directly.
+import { readWindowsStableKeys, WINDOWS_SIGNED_FEED } from "./windows-update-trust.ts";
 import type { WindowsUpdateChannel } from "./windows-signed-update.ts";
 
 const execFile = promisify(execFileCallback);
@@ -50,13 +51,8 @@ export interface RuntimeDependencies {
   ): UpdateAdapter;
 }
 
-const WINDOWS_SIGNED_FEED =
-  "https://actualizaciones.deltanubeweb.com/gastronomia/windows/x64/";
 const WINDOWS_PILOT_FEED =
   "https://actualizaciones.deltanubeweb.com/gastronomia/piloto/windows/x64/";
-// No production or test key in this build. A separately reviewed release must
-// embed authorized public keys; neither config nor the feed can add trust.
-const windowsUpdateKeys: ReadonlyMap<string, KeyObject> = new Map();
 
 function defaultCreateWindowsSignedAdapter(
   options: DesktopUpdaterRuntimeOptions,
@@ -75,7 +71,7 @@ function defaultCreateWindowsSignedAdapter(
     installedVersion: options.currentVersion,
     channel,
     trustedKeys:
-      channel === "pilot" ? readWindowsPilotKeys() : windowsUpdateKeys,
+      channel === "pilot" ? readWindowsPilotKeys() : readWindowsStableKeys(),
     userDataPath: options.userDataPath,
     launch: launchVerifiedWindowsInstaller,
     onLaunched: options.onWindowsInstallerLaunched,

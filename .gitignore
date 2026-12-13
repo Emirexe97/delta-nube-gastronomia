@@ -25,6 +25,7 @@ docs/qa/evidence/**
 *.tsbuildinfo
 licensing-data/
 licensing-secrets/
+stable-private.pem
 .licensing-local/
 *.dnbak
 .env.*
