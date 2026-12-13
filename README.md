@@ -5,6 +5,8 @@ integrarse más adelante como módulo de Delta Nube POS.
 
 **Modo Mozo:** carga desde teléfonos con QR presencial y PIN, Wi-Fi o datos y un comandero. Ver [configuración y prueba en el local](docs/MODO_MOZO.md).
 
+**Pedidos simultáneos y Modo Cajero:** borradores de retiro y envío en pestañas, traspaso entre puestos y carga por QR sin cobros. Ver [guía de uso y habilitación](docs/MODO_CAJERO.md).
+
 ## Estado actual
 
 Candidato funcional local:

@@ -61,6 +61,8 @@ import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
 import { calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, resolveHalfAndHalfGroup } from "@gastronomy/domain";
 import { useLicenseStatus } from "../hooks/use-license-status";
+import { DraftIntakeTabs } from "../pages/draft-intake-tabs";
+import type { IntakeChannel, IntakeFormSnapshot, IntakeOrder } from "../pages/draft-intake";
 import { buildProductSearchIndex, searchProductIndex } from "./order-editor-search";
 import { DiningGuestsEditor } from "./dining-guests";
 import {
@@ -83,6 +85,19 @@ export function OrderEditor({
   onClose,
   onEditDraft,
   canEditDiningGuests = false,
+  draftTabs = [],
+  draftNow = Date.now(),
+  onSelectDraft,
+  onCreateDraft,
+  onWaitToggleDraft,
+  onReleaseDraft,
+  canCreateDraft = false,
+  draftSnapshot,
+  onDraftSnapshot,
+  onDraftDetailsSaved,
+  onIntakeChannelChange,
+  intakeReadOnly = false,
+  intakeError = "",
 }: {
   data: BootstrapDto;
   orderId: string | null;
@@ -90,6 +105,19 @@ export function OrderEditor({
   onClose(): void;
   onEditDraft?(orderId: string): void;
   canEditDiningGuests?: boolean;
+  draftTabs?: IntakeOrder[];
+  draftNow?: number;
+  onSelectDraft?(id: string): void;
+  onCreateDraft?(type: "TAKEAWAY" | "DELIVERY"): void;
+  onWaitToggleDraft?(order: IntakeOrder): void;
+  onReleaseDraft?(order: IntakeOrder): void;
+  canCreateDraft?: boolean;
+  draftSnapshot?: IntakeFormSnapshot | null;
+  onDraftSnapshot?(snapshot: IntakeFormSnapshot): void;
+  onDraftDetailsSaved?(id: string): void;
+  onIntakeChannelChange?(channel: IntakeChannel): void;
+  intakeReadOnly?: boolean;
+  intakeError?: string;
 }) {
   const workspaceActive = useWorkspaceActive();
   const license = useLicenseStatus();
@@ -160,10 +188,10 @@ export function OrderEditor({
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [completeOnPay, setCompleteOnPay] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(draftSnapshot));
   const [detailsState, setDetailsState] = useState({ dirty: false, pending: false });
   useEffect(() => {
-    setDetailsOpen(false);
+    setDetailsOpen(Boolean(draftSnapshot));
     setDetailsState({ dirty: false, pending: false });
   }, [orderId]);
   const returnToProducts = () => {
@@ -595,7 +623,7 @@ export function OrderEditor({
   const kitchenAdditions = order ? getKitchenAdditions(order) : [];
   // In a draft F7 confirms the order before it prints, so the same prerequisites apply.
   const canPrintComanda = Boolean(
-    order && order.items.length > 0 && !orderPrintBusy && !pendingKitchen &&
+    order && !intakeReadOnly && order.items.length > 0 && !orderPrintBusy && !pendingKitchen &&
     (order.lifecycleStatus !== "DRAFT" || (!confirm.isPending && guardOrderAction(order, "CONFIRM").allowed)),
   );
   const requestPrint = (kind: "KITCHEN_ORDER" | "CUSTOMER_BILL") => {
@@ -714,7 +742,7 @@ export function OrderEditor({
   ) : null;
   const closed = ["DELIVERED", "CANCELLED"].includes(order.operationalStatus);
   // Expiration freezes the ticket contents, not the last payment and delivery.
-  const locked = closed || !canEdit;
+  const locked = closed || !canEdit || intakeReadOnly;
   const isDraft = order.lifecycleStatus === "DRAFT";
   const showDiningGuests = canEditDiningGuests && order.type === "DINE_IN" && !locked;
 
@@ -785,6 +813,26 @@ export function OrderEditor({
             "Carga rápida"
       }
     >
+      {draftTabs.length > 0 && onSelectDraft && onCreateDraft ? (
+        <DraftIntakeTabs
+          disabled={editorBusy || detailsState.pending || !canCreateDraft}
+          compact
+          orders={draftTabs}
+          selectedId={order.id}
+          now={draftNow}
+          canCreate={canCreateDraft}
+          onSelect={onSelectDraft}
+          onNew={onCreateDraft}
+          onWaitToggle={onWaitToggleDraft}
+          onRelease={onReleaseDraft}
+        />
+      ) : null}
+      {intakeError && <p className="intake-duplicate-warning" role="alert">{intakeError}</p>}
+      {intakeReadOnly ? (
+        <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+          Este pedido está siendo cargado desde el móvil. Para editarlo, usá “Tomar carga” en la bandeja de pedidos.
+        </p>
+      ) : null}
       {data.cashSession?.id !== order.cashSessionCreatedId && !closed ? (
         <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           Este pedido pertenece a un turno anterior. Podés revisarlo y finalizarlo conservando su historial.
@@ -801,8 +849,17 @@ export function OrderEditor({
               editingOrder={order}
               initialCustomer={null}
               onFormStateChange={setDetailsState}
-              onClose={returnToProducts}
-              onSaved={returnToProducts}
+              initialSnapshot={draftSnapshot}
+              onDraftSnapshot={onDraftSnapshot}
+              onIntakeChannelChange={onIntakeChannelChange}
+              onClose={() => {
+                onDraftDetailsSaved?.(order.id);
+                returnToProducts();
+              }}
+              onSaved={(saved) => {
+                onDraftDetailsSaved?.(saved.id);
+                returnToProducts();
+              }}
             />
           </div>
         ) : null}
@@ -1495,7 +1552,7 @@ export function OrderEditor({
             <div className="order-action-grid grid grid-cols-2 gap-2">
               {isDraft && (
                 <Button
-                  disabled={!canConfirm.allowed || confirm.isPending || orderPrintBusy}
+                  disabled={locked || !canConfirm.allowed || confirm.isPending || orderPrintBusy}
                   title={canConfirm.reason ?? undefined}
                   onClick={() => confirm.mutate({ orderId: order.id })}
                 >
@@ -1528,7 +1585,7 @@ export function OrderEditor({
                   <Button
                     className="col-span-2"
                     variant="danger"
-                    disabled={discard.isPending}
+                    disabled={locked || discard.isPending}
                     onClick={() => {
                       setDiscardError(null);
                       if (order.items.length) {

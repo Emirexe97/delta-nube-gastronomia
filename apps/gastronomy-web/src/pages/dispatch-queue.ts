@@ -15,7 +15,7 @@ const priority = {
 /** Rebuild the searchable, ordered index only when the store supplies new orders. */
 export function dispatchIndex(orders: OrderDto[]) {
   return orders
-    .filter((order) => order.type !== "DINE_IN")
+    .filter((order) => order.type !== "DINE_IN" && order.lifecycleStatus !== "DRAFT")
     .map((order) => ({
       order,
       terminal:

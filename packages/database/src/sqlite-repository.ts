@@ -2,6 +2,9 @@ import { driverRemuneration, isDirectKitchenPrinterConfigured } from "@gastronom
 import { reconcileLegacyPrices } from "./legacy-product-prices";
 import type { AuditLogInput, CashHistoryInput, CustomerProfileInput, OwnerPaceInput, OwnerExceptionsInput } from "@gastronomy/contracts";
 import { tableOrderBy, tableSortKey } from "./table-order";
+import { checkIntake, guardOrderIntake, readIntake, updateDesktopIntake, validateIntake, writeIntake } from "./order-intake";
+import { executeCashierCommand, searchCashierCustomers } from "./cashier-commands";
+import type { OrderIntake, UpdateOrderIntakeInput } from "@gastronomy/contracts";
 import { readOwnerPace } from "./owner-pace";
 import { readOwnerExceptions } from "./owner-exceptions";
 import { applyFinanceScheduleChange, readFinanceBookEvents, readFinanceBookSources, saveFinanceBookEvent } from "./finance-book-storage";
@@ -179,6 +182,12 @@ import { summarizeDiningPerformance } from "@gastronomy/contracts";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 type Row = Record<string, unknown>;
+
+// Challenges, pairing and active sessions must enforce the same two cashier permissions.
+const cashierRoleSql = `r.code IN ('CASHIER','MANAGER','ADMIN') AND u.archived=0 AND u.must_change_pin=0
+  AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=r.id GROUP BY rp.role_id
+    HAVING MAX(rp.permission_code='*') OR
+      (MAX(rp.permission_code='orders.create') AND MAX(rp.permission_code='orders.edit')))`;
 
 const halfAndHalfGroupJoin = `LEFT JOIN json_each(c.half_and_half_groups_json) AS hg
   ON json_extract(hg.value, '$.id') = COALESCE(p.half_and_half_group_override, c.default_half_and_half_group_id)`;
@@ -384,6 +393,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   private nextLoginAt = 0;
   private lastSigner?: { id: string; roster: string };
   private mobileActorId?: string;
+  private activeCashierHash: string | null = null;
 
   private get actorUserId() { return this.operator?.id ?? this.adminUserId; }
 
@@ -623,20 +633,23 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   /** Create a short-lived, single-use QR pairing challenge on the POS. */
-  createWaiterChallenge(waiterUserId: string) {
-    assertPermission(this.currentUser().permissions, "settings.manage");
-    const settings = this.getSettings();
-    if (!settings.modules.diningRoom) throw new Error("El módulo Salón está desactivado.");
+  createWaiterChallenge(waiterUserId: string, mode: "WAITER" | "CASHIER" = "WAITER") {
+    if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
+    const actor = this.currentUser();
+    assertPermission(actor.permissions, "settings.manage");
+    if (mode === "WAITER") {
+      if (!this.getSettings().modules.diningRoom) throw new Error("El módulo Salón está desactivado.");
+    } else if (!["CASHIER", "MANAGER", "ADMIN"].includes(actor.roleCode)) throw new Error("No tenés autorización para vincular el Modo Cajero.");
     const cashSession = this.requireOpenCashSessionRow();
     const waiter = requireRow(this.db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
-      WHERE u.id=? AND u.active=1 AND u.must_change_pin=0 AND r.code='WAITER'`).get(waiterUserId) as Row | undefined,
-      "Elegí un mozo activo con PIN propio antes de generar el QR.");
+      WHERE u.id=? AND u.active=1 AND u.must_change_pin=0 AND ${mode === "WAITER" ? "r.code='WAITER'" : cashierRoleSql}`).get(waiterUserId) as Row | undefined,
+      mode === "WAITER" ? "Elegí un mozo activo con PIN propio antes de generar el QR." : "Elegí un usuario activo autorizado para pedidos y con PIN propio.");
     const challengeId = randomBytes(32).toString("base64url");
     const createdAt = nowIso();
     const expiresAt = new Date(Date.now() + 2 * 60_000).toISOString();
     this.db.prepare("DELETE FROM waiter_challenges WHERE expires_at <= ?").run(createdAt);
-    this.db.prepare("INSERT INTO waiter_challenges(id,waiter_user_id,cash_session_id,expires_at,created_at) VALUES(?,?,?,?,?)")
-      .run(createHash("sha256").update(challengeId).digest("hex"), waiter.id, cashSession.id, expiresAt, createdAt);
+    this.db.prepare("INSERT INTO waiter_challenges(id,waiter_user_id,cash_session_id,expires_at,created_at,mode) VALUES(?,?,?,?,?,?)")
+      .run(createHash("sha256").update(challengeId).digest("hex"), waiter.id, cashSession.id, expiresAt, createdAt, mode);
     return { challengeId, expiresAt, qrPayload: JSON.stringify({ type: "waiter-pair", challengeId }) };
   }
 
@@ -650,8 +663,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         throw new Error("El QR venció o fue bloqueado. Generá uno nuevo en la caja.");
       const openShift = this.requireOpenCashSessionRow();
       if (String(openShift.id) !== String(challenge.cash_session_id)) throw new Error("El QR pertenece a otro turno.");
+      const mode = String(challenge.mode ?? "WAITER");
       const waiter = this.db.prepare(`SELECT u.id,u.full_name,u.pin_hash FROM users u JOIN roles r ON r.id=u.role_id
-        WHERE u.id=? AND u.active=1 AND u.must_change_pin=0 AND r.code='WAITER'`).get(challenge.waiter_user_id) as Row | undefined;
+        WHERE u.id=? AND u.active=1 AND u.must_change_pin=0 AND ${mode === "WAITER" ? "r.code='WAITER'" : cashierRoleSql}`).get(challenge.waiter_user_id) as Row | undefined;
       if (!waiter || !bcrypt.compareSync(input.pin, String(waiter.pin_hash))) {
         throw new Error("PIN de mozo incorrecto.");
       }
@@ -661,8 +675,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       this.db.prepare("DELETE FROM waiter_challenges WHERE id=?").run(challengeHash);
       // Keep the legacy NOT NULL column for FK-compatible migrations. An old
       // binary fails closed rather than granting an unbounded timed session.
-      this.db.prepare("INSERT INTO waiter_sessions(token_hash,user_id,cash_session_id,expires_at,created_at,expires_on_cash_close) VALUES(?,?,?,?,?,1)")
-        .run(createHash("sha256").update(token).digest("hex"), waiter.id, cashSession.id, createdAt, createdAt);
+      this.db.prepare("INSERT INTO waiter_sessions(token_hash,user_id,cash_session_id,expires_at,created_at,expires_on_cash_close,mode) VALUES(?,?,?,?,?,1,?)")
+        .run(createHash("sha256").update(token).digest("hex"), waiter.id, cashSession.id, createdAt, createdAt, mode);
       return { sessionToken: token, expiresAt: null, validUntil: "CASH_CLOSE" as const, cashSessionId: String(cashSession.id), waiter: { id: String(waiter.id), name: String(waiter.full_name) } };
     });
     try { return run(); } catch (error) {
@@ -678,12 +692,28 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     const hash = createHash("sha256").update(token).digest("hex");
     const row = this.db.prepare(`SELECT s.*,u.full_name,u.active,r.code AS role_code FROM waiter_sessions s
       JOIN users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id WHERE s.token_hash=?`).get(hash) as Row | undefined;
-    if (!row || row.revoked_at || (!flag(row.expires_on_cash_close) && String(row.expires_at) <= nowIso()) || !Number(row.active) || row.role_code !== "WAITER")
+    if (!row || row.mode !== "WAITER" || row.revoked_at || (!flag(row.expires_on_cash_close) && String(row.expires_at) <= nowIso()) || !Number(row.active) || row.role_code !== "WAITER")
       throw waiterSessionError("La sesión de mozo venció o fue revocada.");
     const openShift = this.getOpenCashSessionRow();
     if (!openShift) throw waiterSessionError("Abrí una caja antes de operar.");
     if (String(openShift.id) !== String(row.cash_session_id)) throw waiterSessionError("La sesión de mozo pertenece a otro turno.");
     return { ...row, tokenHash: hash } as Row & { tokenHash: string };
+  }
+
+  /** Validate a cashier-mode token independently from waiter sessions. */
+  requireCashierSession(token: string): { userId: string; name: string; cashSessionId: string; sessionId: string } {
+    if (!token || token.length > 256) throw waiterSessionError("Sesión de caja inválida.");
+    const hash = createHash("sha256").update(token).digest("hex");
+    const row = this.db.prepare(`SELECT s.*,u.full_name,u.active,r.code AS role_code FROM waiter_sessions s
+      JOIN users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id WHERE s.token_hash=?`).get(hash) as Row | undefined;
+    if (!row || row.mode !== "CASHIER" || row.revoked_at || (!flag(row.expires_on_cash_close) && String(row.expires_at) <= nowIso()) || !Number(row.active) || !["CASHIER","MANAGER","ADMIN"].includes(String(row.role_code)))
+      throw waiterSessionError("La sesión de caja venció o fue revocada.");
+    const openShift = this.getOpenCashSessionRow();
+    if (!openShift || String(openShift.id) !== String(row.cash_session_id)) throw waiterSessionError("La sesión de caja pertenece a otro turno.");
+    const allowed = this.db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
+      WHERE u.id=? AND ${cashierRoleSql}`).get(row.user_id);
+    if (!allowed) throw waiterSessionError("El usuario no tiene permiso para operar pedidos.");
+    return { userId: String(row.user_id), name: String(row.full_name), cashSessionId: String(row.cash_session_id), sessionId: hash };
   }
 
   getWaiterSessionState(token: string, paged = false) {
@@ -741,11 +771,12 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       .run(nowIso(), hash);
   }
 
-  listWaiterDevices() {
+  listWaiterDevices(mode: "WAITER" | "CASHIER" = "WAITER") {
     assertPermission(this.currentUser().permissions, "settings.manage");
+    if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
     return (this.db.prepare(`SELECT s.token_hash AS id,u.full_name AS name,s.expires_at AS expiresAt,s.expires_on_cash_close FROM waiter_sessions s
       JOIN users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id JOIN cash_sessions cs ON cs.id=s.cash_session_id
-      WHERE s.revoked_at IS NULL AND (s.expires_on_cash_close=1 OR s.expires_at>?) AND u.active=1 AND r.code='WAITER' AND cs.status='OPEN' ORDER BY s.created_at DESC`).all(nowIso()) as Row[])
+      WHERE s.revoked_at IS NULL AND (s.expires_on_cash_close=1 OR s.expires_at>?) AND u.active=1 AND s.mode=? AND ${mode === "WAITER" ? "r.code='WAITER'" : cashierRoleSql} AND cs.status='OPEN' ORDER BY s.created_at DESC`).all(nowIso(), mode) as Row[])
       .map((row) => ({ id: String(row.id), name: String(row.name), expiresAt: flag(row.expires_on_cash_close) ? null : String(row.expiresAt) }));
   }
 
@@ -1028,6 +1059,149 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     finally { this.mobileActorId = previousActor; }
   }
 
+  updateOrderIntake(input: UpdateOrderIntakeInput) {
+    const actor = this.currentUser();
+    if (!actor.permissions.includes("*")) assertPermission(actor.permissions, "orders.edit");
+    return this.db.transaction(() => {
+      const updated = updateDesktopIntake(this, input, String(this.requireOpenCashSessionRow().id), actor.fullName);
+      if (input.action !== "EDIT") this.audit({
+        entityType: "ORDER", entityId: input.orderId, action: "INTAKE_" + input.action, after: updated.intake,
+      });
+      return updated;
+    })();
+  }
+
+  getCashierState(token: string, offset = 0, onlyOrderId?: string) {
+    const session = this.requireCashierSession(token);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Página de pedidos inválida.");
+    const rows = this.db.prepare(this.orderRowsSql(`o.cash_session_created_id=? AND o.type!='DINE_IN'
+      AND o.operational_status NOT IN ('DELIVERED','CANCELLED')${onlyOrderId ? " AND o.id=?" : ""}`) +
+      " ORDER BY (o.lifecycle_status='DRAFT') DESC, o.created_at DESC, o.number DESC LIMIT 81 OFFSET ?")
+      .all(session.cashSessionId, ...(onlyOrderId ? [onlyOrderId] : []), offset) as Row[];
+    const page = rows.slice(0, 80);
+    const details = new Map(this.loadOrderDtos(page.filter(row => row.intake_session === session.sessionId && row.lifecycle_status === "DRAFT"))
+      .map(order => [order.id, order]));
+    const orders = [];
+    let bytes = 0;
+    for (const row of page) {
+      const id = String(row.id);
+      const own = details.get(id);
+      const intake = readIntake(row) ?? {
+        channel: "COUNTER", state: "EDITING", owner: "DESKTOP", ownerName: "Caja",
+        revision: 0, updatedAt: String(row.updated_at),
+      };
+      const summary = {
+        id, number: Number(row.shift_number ?? row.number), type: String(row.type),
+        operationalStatus: String(row.operational_status), lifecycleStatus: String(row.lifecycle_status),
+        customerNameSnapshot: row.customer_name_snapshot as string | null,
+        customerPhoneSnapshot: row.customer_phone_snapshot as string | null,
+        customerId: own?.customerId ?? null, deliveryAddressSnapshot: own?.deliveryAddressSnapshot ?? null,
+        deliveryFeeMinor: own?.deliveryFeeMinor ?? 0, promisedAt: row.promised_at as string | null,
+        scheduled: flag(row.scheduled), notes: own?.notes ?? null,
+        totalMinor: Number(row.total_minor), createdAt: String(row.created_at),
+        intake: { ...intake, mine: !!own },
+        items: (own?.items ?? []).map(item => ({
+          id: item.id, quantity: item.quantity, lineTotalMinor: item.lineTotalMinor, notes: item.notes,
+          productNameSnapshot: [item.productNameSnapshot,
+            ...(item.comboComponents ?? []).map(c => [c.nameSnapshot, ...c.modifiers.map(m => m.nameSnapshot)].join(" + ")),
+            ...item.modifiers.map(m => m.nameSnapshot)].join(" + "),
+        })),
+      };
+      bytes += Buffer.byteLength(JSON.stringify(summary));
+      if (orders.length && bytes > 420 * 1024) break;
+      orders.push(summary);
+    }
+    return {
+      expiresAt: null, validUntil: "CASH_CLOSE" as const, cashSessionId: session.cashSessionId,
+      cashier: { id: session.userId, name: session.name }, orders,
+      nextOffset: rows.length > orders.length ? offset + orders.length : null,
+    };
+  }
+
+  getCashierMenu(token: string, offset: number) {
+    this.requireCashierSession(token);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Página de productos inválida.");
+    const rows = this.db.prepare(`SELECT p.id,p.name,p.code,c.name AS category_name,p.category_id,p.combo_definition_json,
+        hg.value AS half_and_half_group,
+        MAX(CASE WHEN pl.code='TAKEAWAY' THEN pp.amount_minor END) AS takeaway,
+        MAX(CASE WHEN pl.code='DELIVERY' THEN pp.amount_minor END) AS delivery
+      FROM products p JOIN categories c ON c.id=p.category_id ${halfAndHalfGroupJoin}
+      JOIN product_prices pp ON pp.product_id=p.id JOIN price_lists pl ON pl.id=pp.price_list_id
+      WHERE p.active=1 AND c.active=1 AND pl.active=1 AND pl.code IN ('TAKEAWAY','DELIVERY')
+      GROUP BY p.id ORDER BY c.sort_order,p.sort_order,p.name,p.id LIMIT 151 OFFSET ?`).all(offset) as Row[];
+    const halfEnabled = this.getSettings().halfAndHalfEnabled !== false;
+    const modifiers = offset ? [] : this.listModifiers().filter(m => m.active)
+      .map(({id, name, priceMinor}) => ({id, name, priceMinor}));
+    const products = [];
+    let bytes = Buffer.byteLength(JSON.stringify(modifiers));
+    for (const row of rows.slice(0,150)) {
+      const group = halfEnabled && halfAndHalfGroup(row);
+      const product = {
+        id: String(row.id), name: String(row.name), categoryName: String(row.category_name), code: row.code as string | null,
+        priceMinor: row.takeaway as number | null, deliveryPriceMinor: row.delivery as number | null,
+        halfGroup: group ? String(row.category_id) + ":" + group.id : null,
+        comboDefinition: row.combo_definition_json ? JSON.parse(String(row.combo_definition_json)) : null,
+      };
+      bytes += Buffer.byteLength(JSON.stringify(product));
+      if (products.length && bytes > 420 * 1024) break;
+      products.push(product);
+    }
+    return { products, modifiers, nextOffset: rows.length > products.length ? offset + products.length : null };
+  }
+
+  getCashierCustomers(token: string, phone: string) {
+    this.requireCashierSession(token);
+    if (typeof phone !== "string" || phone.length > 64) throw new Error("Teléfono de pedido inválido.");
+    return searchCashierCustomers(this, phone);
+  }
+
+  submitCashierCommand(token: string, input: Record<string, unknown>) {
+    const session = this.requireCashierSession(token);
+    if (typeof input.requestId !== "string" || !/^[\w-]{16,128}$/.test(input.requestId))
+      throw new Error("Identificador de pedido inválido.");
+    const requestKey = "cashier:" + createHash("sha256").update(session.sessionId + ":" + input.requestId).digest("hex");
+    let created = false;
+    const previousActor = this.mobileActorId;
+    const previousSession = this.activeCashierHash;
+    this.activeCashierHash = session.sessionId;
+    this.mobileActorId = session.userId;
+    try {
+      const receipt = this.idempotentTransaction(requestKey, "cashier-mobile", "cashier.command", session.cashSessionId, input, () => {
+        validateIntake(input);
+        const isNew = input.action === "CREATE" || input.action === "REPEAT";
+        const transfer = input.action === "RELEASE" || input.action === "CLAIM";
+        let before: OrderDto | undefined;
+        if (!isNew) {
+          if (typeof input.orderId !== "string" || !input.orderId || input.orderId.length > 128)
+            throw new Error("Identificador de pedido inválido.");
+          before = this.getOrder(input.orderId);
+          checkIntake(this.db, before, session.cashSessionId, input.revision, input.action, session);
+        }
+        const metadataOnly = transfer || input.action === "EDIT";
+        if (metadataOnly && Object.keys(input).some(key => !["action","orderId","requestId","revision","channel","state"].includes(key)))
+          throw new Error("Acción de pedido inválida.");
+        const { order, printJobId } = metadataOnly ? { order: before, printJobId: undefined } : executeCashierCommand(this, input);
+        const orderId = order?.id ?? before!.id;
+        if (order) {
+          const release = input.action === "RELEASE";
+          writeIntake(this.db, orderId, {
+            owner: release ? "FREE" : "MOBILE", ownerName: release ? "" : session.name,
+            channel: (input.channel as OrderIntake["channel"] | undefined) ?? before?.intake?.channel ?? "MOBILE",
+            state: (input.state as OrderIntake["state"] | undefined) ?? before?.intake?.state ?? "EDITING",
+            revision: (before?.intake?.revision ?? 0) + 1, updatedAt: nowIso(),
+          }, release ? null : session.sessionId);
+        }
+        if (transfer) this.audit({entityType: "ORDER", entityId: orderId, action: "INTAKE_" + input.action});
+        created = true;
+        return { orderId, ...(printJobId ? {printJobId} : {}) };
+      });
+      return { ...receipt, created };
+    } finally {
+      this.activeCashierHash = previousSession;
+      this.mobileActorId = previousActor;
+    }
+  }
+
   constructor(path: string, options: SqliteRepositoryOptions = {}) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
@@ -1070,6 +1244,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         },
       );
       this.migrate();
+      guardOrderIntake(this.db, () => this.activeCashierHash);
       this.backfillCustomerSearchColumns();
       // Preserve only new cash-bound credentials for the same still-open shift.
       // Legacy timed sessions never gain new lifetime through an upgrade.
@@ -3539,8 +3714,12 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
 
   private orderRowsSql(where: string): string {
     return `SELECT o.*, t.number AS table_number, waiter.full_name AS waiter_name, driver.full_name AS driver_name,
-                   pm.name AS change_method_name
+                   pm.name AS change_method_name,
+                   intake.owner AS intake_owner, intake.owner_name AS intake_name, intake.session_hash AS intake_session,
+                   intake.channel AS intake_channel, intake.state AS intake_state,
+                   intake.revision AS intake_revision, intake.updated_at AS intake_updated
             FROM orders o
+            LEFT JOIN order_intakes intake ON intake.order_id=o.id
             LEFT JOIN restaurant_tables t ON t.id = o.table_id
             LEFT JOIN users waiter ON waiter.id = o.waiter_user_id
             LEFT JOIN users driver ON driver.id = o.driver_user_id
@@ -3748,6 +3927,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         id: String(row.id),
         number: Number(row.shift_number ?? row.number),
         type: String(row.type) as OrderDto["type"],
+        ...(row.intake_owner ? { intake: readIntake(row) } : {}),
         operationalStatus: String(
           row.operational_status,
         ) as OrderDto["operationalStatus"],
@@ -4435,6 +4615,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               timestamp,
               timestamp,
             );
+          if (input.type !== "DINE_IN") {
+            const name = this.db.prepare("SELECT full_name FROM users WHERE id=?").get(this.mobileActorId ?? this.actorUserId) as Row;
+            writeIntake(this.db, id, {
+              owner: "DESKTOP", ownerName: String(name.full_name), channel: "COUNTER",
+              state: "EDITING", revision: 0, updatedAt: timestamp,
+            }, null);
+          }
           if (input.type === "DINE_IN" && input.tableId) {
             attachDiningOrder(this.db, id, input.tableId, String(session.business_date), timestamp);
             if (input.diningGuests != null) {
@@ -4456,7 +4643,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     );
   }
 
-  updateDraftOrder(input: UpdateDraftOrderInput): OrderDto {
+  updateDraftOrder(input: UpdateDraftOrderInput, preserveAddressFee = false): OrderDto {
     return this.idempotentTransaction(
       input.idempotencyKey,
       input.terminalId,
@@ -4566,17 +4753,22 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
                 throw new Error("El importe de devolución no es válido.");
             }
           }
-          const effectiveCustomerId =
+          // On an unpaid draft, "Cambiar cliente" followed by manual details
+          // explicitly sends null. Omission must still preserve the account.
+          const unlinkDraftCustomer =
+            before.lifecycleStatus === "DRAFT" && !before.paidMinor && !before.depositMinor &&
+            before.customerId != null && input.customerId === null;
+          const effectiveCustomerId = unlinkDraftCustomer ? null :
             before.paidMinor > 0
               ? (before.customerId ?? input.customerId)
               : (input.customerId ?? before.customerId);
           const effectiveInput = {
             ...input,
             customerId: effectiveCustomerId,
-            customerName: input.customerName ?? before.customerNameSnapshot,
-            customerPhone: input.customerPhone ?? before.customerPhoneSnapshot,
+            customerName: input.customerName ?? (unlinkDraftCustomer ? null : before.customerNameSnapshot),
+            customerPhone: input.customerPhone ?? (unlinkDraftCustomer ? null : before.customerPhoneSnapshot),
             deliveryAddress:
-              input.deliveryAddress ?? before.deliveryAddressSnapshot,
+              input.deliveryAddress ?? (unlinkDraftCustomer ? null : before.deliveryAddressSnapshot),
             deliveryFeeMinor: newDeliveryFee,
             promisedAt:
               input.promisedAt === undefined
@@ -4589,7 +4781,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             customerPhone,
             deliveryAddress,
             deliveryAddressNotes,
-          } = this.resolveOrderCustomer(effectiveInput, !changingType);
+          } = this.resolveOrderCustomer(effectiveInput, !changingType && !preserveAddressFee);
           if (
             before.lifecycleStatus !== "DRAFT" &&
             input.type !== "DINE_IN" &&
@@ -5074,7 +5266,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     });
   }
 
-  addOrderItem(input: AddOrderItemInput): OrderDto {
+  addOrderItem(input: AddOrderItemInput, separateLine = false): OrderDto {
     const append = () => {
       const order = this.editableOrder(input.orderId);
       const product = requireRow(
@@ -5115,7 +5307,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const normalizedNotes = input.notes?.trim() || null;
 
       // Check for existing identical item in the order to aggregate quantity
-      const existingItem = this.db
+      const existingItem = separateLine ? undefined : this.db
         .prepare(
           `SELECT id, quantity, notes FROM order_items
            WHERE order_id = ?

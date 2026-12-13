@@ -110,19 +110,18 @@ export function createWaiterRelay(options: Options) {
     },
     async invite(
       challengeId: string,
+      mode: "WAITER" | "CASHIER" = "WAITER",
     ): Promise<{ url: string; expiresAt: string }> {
       const config = options.config();
       if (!config)
         throw new Error("Configurá el conector seguro de esta instalación.");
-      const value = await request(config, "/v1/waiter/invitations", {
-        challengeId,
-      });
+      const value = await request(config, "/v1/waiter/invitations", { challengeId });
       if (
         value.challengeId !== challengeId ||
         !Number.isFinite(Date.parse(value.expiresAt))
       )
         throw new Error("El servicio devolvió una invitación inválida.");
-      const url = new URL("/waiter", config.publicOrigin ?? config.origin);
+      const url = new URL(mode === "CASHIER" ? "/cashier" : "/waiter", config.publicOrigin ?? config.origin);
       url.hash = new URLSearchParams({
         tenant: config.storeId,
         terminal: config.installation,

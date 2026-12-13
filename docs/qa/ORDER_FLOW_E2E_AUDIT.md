@@ -1,5 +1,30 @@
 # Pedidos flexibles y contabilidad consistente
 
+## Revisión de Pedidos simultáneos y Modo Cajero · 13/12/2026
+
+Alcance: [bandeja, traspaso, carga móvil y cierre de turno](../MODO_CAJERO.md). Entorno local, perfiles de prueba descartables, sin operar sobre comercios ni publicar el servicio.
+
+| Caso reproducido | Resultado que debe conservarse | Prueba |
+| --- | --- | --- |
+| Se corta la respuesta del alta, se recarga el navegador y se vuelve a cortar al guardar datos | Verificar reutiliza el mismo comando. Se conservan nombre, teléfono, dirección, tarifa, notas y lo escrito durante el corte; los cambios nuevos sólo se aplican si la asignación y la revisión siguen vigentes. | `cashier-mobile.spec.ts` |
+| Se pierde la respuesta de confirmación después de guardar en caja | El QR de Electron vincula el navegador móvil al servicio local. Dos intentos con la misma clave dejan un solo confirmado, el segundo borrador intacto y ningún cobro. | `cashier-circuit.spec.ts` |
+| Se retoma un pedido en espera o sólo se cambia de canal y se vuelve a la bandeja | La carga vuelve a estar activa. Un cambio de canal o modalidad por sí solo no genera un borrador automático que bloquee el cierre. | `cashier-mobile.spec.ts` |
+| Se cambia una ficha por datos manuales en caja o se indica otro destinatario para el envío | El primer caso no hereda la cuenta anterior. El segundo conserva el contacto de este pedido y la ficha original sin permitir reemplazos arbitrarios desde el teléfono. | `cashier-intake.test.ts`, `cashier-commands.test.ts` |
+| Hay un borrador móvil al cerrar caja | Se bloquea el cierre, se revoca el teléfono, otro operador toma y descarta el pedido sin cobros, impresiones ni cambios de stock. Ni la sesión ni el QR anterior sirven en el turno siguiente. | `cashier-intake.test.ts` |
+| Hora pico y error de impresión | Con 399 confirmados y un borrador, este último está en «En carga». Una vez confirmado, pasa a despacho y la reimpresión usa el mismo trabajo sin descontar stock dos veces. El motivo para no confirmar un pedido incompleto sigue visible. | `peak-orders.spec.ts`, `order-operational-guidance.spec.ts` |
+
+**Resultado local:** 891 pruebas aprobadas sin contar las repeticiones de diagnóstico: 664 de interfaz web, 67 de repositorio, 105 de servicio y escritorio y 55 de extremo a extremo. Compilación y verificación de tipos: 11/11 tareas en cada caso, sin caché. No es una corrida de todos los escenarios históricos del proyecto.
+
+- `pnpm typecheck --continue --force` y `pnpm build --force`.
+- `pnpm --filter @gastronomy/web exec vitest run --maxWorkers=3 --minWorkers=1`.
+- `node --test apps/orders-service/test/*.test.mjs apps/desktop-shell/src/waiter-*.test.ts apps/desktop-shell/src/operator-permissions.test.ts`.
+- En `packages/database`, Electron como Node con `--import tsx --test --test-concurrency=2` sobre las suites de cajero, mozo, repetición, impresión de cocina, numeración, caja, entregas, reapertura y búsqueda de clientes. Se mantuvo el módulo nativo de Electron.
+- `pnpm exec playwright test --workers=1` con salidas temporales independientes: `cashier-circuit`, `cashier-mobile`, `peak-orders`, `order-print-background`, `waiter-session-lifecycle`, `dispatch-redesign`, `operational-speed-stage2`, `order-shortcut-guards`, `customer-entry-clarity`, `customer-modality-recovery`, `cash-close-validation`, `order-operational-guidance` y `order-flexibility`.
+
+El navegador móvil se simuló en Chromium. El ensayo de impresión reemplaza la llamada al controlador, no la confirmación, cola ni persistencia. Queda pendiente validar el acceso HTTPS desde un teléfono físico y la salida en la impresora del local.
+
+## Historial de la revisión anterior
+
 Fecha: 2026-10-02. Estado: **correcciones implementadas y reauditoría aprobada**.
 
 Actualización 2026-10-03: por requerimiento del usuario, la carga rápida de salón debe abrir el modal de productos al confirmar mesa y mozo. Este criterio reemplaza la decisión de carga inline registrada originalmente en OF-14; las demás reglas de esta auditoría se mantienen.

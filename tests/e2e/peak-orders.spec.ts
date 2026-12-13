@@ -68,11 +68,14 @@ test("400 pedidos: el foco sigue al pedido y la comanda fallida se reintenta sin
     const region = page.getByRole("region", { name: "Lista de pedidos" }),
       table = region.getByRole("table");
     const rows = table.locator("tr[data-order-id]");
-    await expect(table).toHaveAttribute("aria-rowcount", "401"); // includes the column headers
+    // 399 confirmed orders + header. The remaining draft is in its own tray.
+    const lastDraft = page.getByRole("tab", { name: /Pico 399/ });
+    await expect(lastDraft).toBeVisible();
+    await expect(table).toHaveAttribute("aria-rowcount", "400");
     expect(await rows.count()).toBeLessThan(60);
     await rows.first().focus();
     await page.keyboard.press("End");
-    await expect(table.locator("tr[aria-rowindex='401']")).toBeFocused();
+    await expect(table.locator("tr[aria-rowindex='400']")).toBeFocused();
     await page.keyboard.press("Home");
     await expect(table.locator("tr[aria-rowindex='2']")).toBeFocused();
     for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
@@ -139,14 +142,15 @@ test("400 pedidos: el foco sigue al pedido y la comanda fallida se reintenta sin
     const search = page.getByPlaceholder(
       "Pedido, cliente, teléfono o dirección",
     );
-    await search.fill("Pico 399");
+    await search.fill("Pico 398");
     await expect(rows).toHaveCount(1);
     await expect(search).toBeFocused();
     await search.fill("");
-    await expect(table).toHaveAttribute("aria-rowcount", "401");
+    await expect(table).toHaveAttribute("aria-rowcount", "400");
     expect(await rows.count()).toBeLessThan(60);
     await search.fill("Pico 399");
-    await rows.first().click();
+    await expect(rows).toHaveCount(0);
+    await lastDraft.click();
     const editor = page.getByRole("dialog", { name: /Pedido #/ });
     const print = editor.getByRole("button", { name: /Confirmar e imprimir/ });
     await expect(print).toBeVisible();
@@ -224,6 +228,9 @@ test("400 pedidos: el foco sigue al pedido y la comanda fallida se reintenta sin
     ).toBe(2000);
     // The operator can leave and reopen the order without losing the failed job.
     await page.keyboard.press("Escape");
+    await expect(lastDraft).toHaveCount(0);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-order-id", fixture.last);
     await expect(rows.first()).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(retry).toBeVisible();

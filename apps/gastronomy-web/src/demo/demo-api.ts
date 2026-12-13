@@ -2501,6 +2501,26 @@ export function createDemoApi(
       return output(order);
     },
 
+    async updateOrderIntake(input) {
+      const order = orderById(input.orderId);
+      if (order.lifecycleStatus !== "DRAFT" || order.type === "DINE_IN" ||
+          order.cashSessionCreatedId !== state.data.cashSession?.id ||
+          input.revision !== (order.intake?.revision ?? 0))
+        throw new Error("El pedido cambió. Actualizá la bandeja.");
+      const owner = order.intake?.owner ?? "DESKTOP";
+      if (input.action === "CLAIM" ? owner !== "FREE" : input.action === "TAKEOVER" || owner !== "DESKTOP")
+        throw new Error("El pedido no está disponible.");
+      if (input.fields) await this.updateDraftOrder({ ...input.fields, orderId: order.id });
+      const release = input.action === "RELEASE";
+      order.intake = {
+        owner: release ? "FREE" : "DESKTOP", ownerName: release ? "" : state.data.currentUser.fullName,
+        channel: input.channel ?? order.intake?.channel ?? "COUNTER",
+        state: input.state ?? order.intake?.state ?? "EDITING",
+        revision: input.revision + 1, updatedAt: new Date().toISOString(),
+      };
+      save();
+      return output(order);
+    },
     async updateDraftOrder(input) {
       const before = clone(state);
       try {

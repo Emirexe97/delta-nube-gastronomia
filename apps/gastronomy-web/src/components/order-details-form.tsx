@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { OrderCustomerSelector } from "./order-customer-selector";
 import { formatMoney, humanError, parseMoneyInput, typeLabels } from "../lib";
 import { useLicenseStatus } from "../hooks/use-license-status";
+import type { IntakeChannel, IntakeFormSnapshot } from "../pages/draft-intake";
 function toLocalDateTimeInput(date: Date) {
   return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000)
     .toISOString()
@@ -25,6 +26,9 @@ export function NewOrderModal({
   onSaved,
   inline = false,
   onFormStateChange,
+  initialSnapshot,
+  onDraftSnapshot,
+  onIntakeChannelChange,
 }: {
   open: boolean;
   type: OrderType;
@@ -32,11 +36,15 @@ export function NewOrderModal({
   editingOrder: OrderDto | null;
   initialCustomer: CustomerDto | null;
   onClose(): void;
-  onSaved(order: OrderDto): void;
+  onSaved(order: OrderDto, channel?: IntakeChannel, pause?: boolean): void;
   inline?: boolean;
   onFormStateChange?(state: { dirty: boolean; pending: boolean }): void;
+  initialSnapshot?: IntakeFormSnapshot | null;
+  onDraftSnapshot?(snapshot: IntakeFormSnapshot): void;
+  onIntakeChannelChange?(channel: IntakeChannel): void;
 }) {
   const [selectedType, setSelectedType] = useState<OrderType>(type);
+  const [channel, setChannel] = useState<IntakeChannel>("COUNTER");
   const [reason, setReason] = useState("");
   const [authorizerPin, setAuthorizerPin] = useState("");
   const [reverseDeliverySettlement, setReverseDeliverySettlement] =
@@ -63,17 +71,22 @@ export function NewOrderModal({
   const initialForm = useRef<string | null>(null);
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [hydratedOrderId, setHydratedOrderId] = useState<string | null>(null);
   const initializedSession = useRef<string | null>(null);
   const submitLock = useRef(false);
+  const pauseAfterCreate = useRef(false);
   const pendingRef = useRef(false);
   const submittedOrderId = useRef<string | null>(null);
   const hasChangesRef = useRef(false);
+  const snapshotEdited = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const queryClient = useQueryClient();
   const license = useLicenseStatus();
   const createSnapshots = useRef(new WeakMap<object, BootstrapDto>());
   const currentOrderId = useRef(editingOrder?.id ?? null);
   currentOrderId.current = editingOrder?.id ?? null;
+  const initialSnapshotRef = useRef(initialSnapshot);
+  initialSnapshotRef.current = initialSnapshot;
   const drivers = data.users.filter(
     (user) => user.roleCode === "DELIVERY_DRIVER" && user.active,
   );
@@ -111,12 +124,13 @@ export function NewOrderModal({
       },
       onSuccess: (order) => {
         initialForm.current = null;
-        if (currentOrderId.current === submittedOrderId.current) onSaved(order);
+        if (currentOrderId.current === submittedOrderId.current) onSaved(order, channel, pauseAfterCreate.current);
       },
       onError: (value) => {
         if (currentOrderId.current === submittedOrderId.current) setError(humanError(value));
       },
       onSettled: () => {
+        pauseAfterCreate.current = false;
         submitLock.current = false;
         pendingRef.current = false;
       },
@@ -127,32 +141,31 @@ export function NewOrderModal({
     const sessionKey = editingOrder?.id ?? (open ? "new" : null);
     if (open && sessionKey && initializedSession.current !== sessionKey) {
       initializedSession.current = sessionKey;
-      setSelectedType(editingOrder?.type ?? type);
+      snapshotEdited.current = false;
+      setHydratedOrderId(editingOrder?.id ?? null);
+      const snapshot = initialSnapshotRef.current;
+      setSelectedType(snapshot?.selectedType ?? editingOrder?.type ?? type);
+      setChannel(snapshot?.channel ?? editingOrder?.intake?.channel ?? "COUNTER");
       const preferredAddress = initialCustomer?.addresses[0];
-      setCustomerId(editingOrder?.customerId ?? initialCustomer?.id ?? null);
+      setCustomerId(snapshot ? snapshot.customerId : editingOrder?.customerId ?? initialCustomer?.id ?? null);
       setCustomerAddressId(
-        editingOrder ? null : (preferredAddress?.id ?? null),
+        snapshot?.customerAddressId ?? (editingOrder ? null : (preferredAddress?.id ?? null)),
       );
-      setName(
-        editingOrder?.customerNameSnapshot ?? initialCustomer?.name ?? "",
-      );
-      setPhone(
-        editingOrder?.customerPhoneSnapshot ?? initialCustomer?.phone ?? "",
-      );
-      setAddress(
+      setName(snapshot?.name ?? editingOrder?.customerNameSnapshot ?? initialCustomer?.name ?? "");
+      setPhone(snapshot?.phone ?? editingOrder?.customerPhoneSnapshot ?? initialCustomer?.phone ?? "");
+      setAddress(snapshot?.address ?? (
         editingOrder?.deliveryAddressSnapshot ??
           preferredAddress?.address ??
-          "",
-      );
-      setDriverUserId(editingOrder?.driverUserId ?? "");
-      setNotes(editingOrder?.notes ?? "");
+          ""));
+      setDriverUserId(snapshot?.driverUserId ?? editingOrder?.driverUserId ?? "");
+      setNotes(snapshot?.notes ?? editingOrder?.notes ?? "");
       setError(null);
       setReason("");
       setAuthorizerPin("");
       setReverseDeliverySettlement(false);
       setDriverCashRemitted(false);
       setRefundAmounts({});
-      const initialDelay = editingOrder?.promisedAt
+      const initialDelay = snapshot?.delay ?? (editingOrder?.promisedAt
         ? Math.max(
             1,
             Math.round(
@@ -160,24 +173,22 @@ export function NewOrderModal({
                 60_000,
             ),
           )
-        : (data.settings.quickDelayMinutes[2] ?? 40);
+        : String(data.settings.quickDelayMinutes[2] ?? 40));
       setDelay(String(initialDelay));
-      setScheduleMode(editingOrder?.scheduled ? "SCHEDULED" : "QUICK");
-      setTimingChanged(false);
-      setScheduledAt(
+      setScheduleMode(snapshot?.scheduleMode ?? (editingOrder?.scheduled ? "SCHEDULED" : "QUICK"));
+      setTimingChanged(snapshot?.timingChanged ?? false);
+      setScheduledAt(snapshot?.scheduledAt ?? (
         toLocalDateTimeInput(
           editingOrder?.promisedAt
             ? new Date(editingOrder.promisedAt)
             : new Date(Date.now() + 60 * 60_000),
-        ),
-      );
-      setFee(
+        )));
+      setFee(snapshot?.fee ?? (
         String(
           (editingOrder?.deliveryFeeMinor ??
             preferredAddress?.deliveryFeeMinor ??
             0) / 100,
-        ).replace(".", ","),
-      );
+        ).replace(".", ",")));
       initialForm.current = null;
     } else if (!open) {
       initializedSession.current = null;
@@ -351,6 +362,7 @@ export function NewOrderModal({
     (selectedType !== "DELIVERY" || address.trim()),
   );
   const currentForm = JSON.stringify({
+    channel,
     selectedType,
     customerId,
     customerAddressId,
@@ -378,6 +390,13 @@ export function NewOrderModal({
   useEffect(() => {
     onFormStateChange?.({ dirty: hasChanges, pending: mutation.isPending || pendingRef.current });
   }, [hasChanges, mutation.isPending, onFormStateChange]);
+  useEffect(() => {
+    if (!open || !editingOrder || !onDraftSnapshot || hydratedOrderId !== editingOrder.id) return;
+    // After typing and undoing, replace the previous snapshot with the restored fields.
+    if (!hasChanges && !snapshotEdited.current) return;
+    snapshotEdited.current = hasChanges;
+    onDraftSnapshot({ channel, selectedType: selectedType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY", customerId, customerAddressId, name, phone, address, driverUserId, delay, scheduleMode, timingChanged, scheduledAt, fee, notes });
+  }, [open, editingOrder?.id, hydratedOrderId, hasChanges, onDraftSnapshot, channel, selectedType, customerId, customerAddressId, name, phone, address, driverUserId, delay, scheduleMode, timingChanged, scheduledAt, fee, notes]);
   useEffect(() => {
     if (!inline || !open) return;
     const frame = window.requestAnimationFrame(() => {
@@ -424,6 +443,21 @@ export function NewOrderModal({
           <p className="mt-1 text-xs text-slate-600">
             Cambiar la modalidad conserva los datos ingresados y la fecha/hora.
           </p>
+        </Field>
+        <Field label="Canal de ingreso">
+          <Select
+            value={channel}
+            onChange={(event) => {
+              const next = event.target.value as IntakeChannel;
+              setChannel(next);
+              if (editingOrder) onIntakeChannelChange?.(next);
+            }}
+          >
+            <option value="COUNTER">Mostrador</option>
+            <option value="PHONE">Teléfono</option>
+            <option value="WHATSAPP">WhatsApp</option>
+            <option value="MOBILE">Móvil</option>
+          </Select>
         </Field>
         {!editingOrder ? (
           <div className="text-xs text-slate-600">
@@ -736,6 +770,28 @@ export function NewOrderModal({
   );
 
   function renderActions() {
+    const cannotStart = mutation.isPending || !data.cashSession ||
+      license.data?.canOperate !== true || !scheduledValid || !feeValid;
+    const startPartial = (pause: boolean) => {
+      if (submitLock.current || cannotStart) return;
+      pauseAfterCreate.current = pause;
+      runMutation({
+        type: selectedType,
+        customerId,
+        customerAddressId: selectedType === "DELIVERY" ? customerAddressId : null,
+        customerName: name.trim() || null,
+        customerPhone: phone.trim() || null,
+        deliveryAddress: selectedType === "DELIVERY" ? address.trim() || null : null,
+        deliveryFeeMinor: selectedType === "DELIVERY" ? newFeeMinor : 0,
+        driverUserId: selectedType === "DELIVERY" ? driverUserId || null : null,
+        promisedAt:
+          scheduleMode === "SCHEDULED"
+            ? scheduledDate.toISOString()
+            : quickDate.toISOString(),
+        scheduled: scheduleMode === "SCHEDULED",
+        notes: notes || null,
+      });
+    };
     return (
       <>
         <Button
@@ -768,39 +824,14 @@ export function NewOrderModal({
         >
           {mutation.isPending ? "Guardando…" : inline ? "Guardar datos" : editingOrder ? "Guardar y volver al pedido" : "Crear pedido"}
         </Button>
-        {!editingOrder ? (
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={
-              mutation.isPending ||
-              !data.cashSession ||
-              license.data?.canOperate !== true ||
-              !scheduledValid ||
-              !feeValid
-            }
-            onClick={() =>
-              runMutation({
-                type: selectedType,
-                customerId,
-                customerAddressId: selectedType === "DELIVERY" ? customerAddressId : null,
-                customerName: name.trim() || null,
-                customerPhone: phone.trim() || null,
-                deliveryAddress: selectedType === "DELIVERY" ? address.trim() || null : null,
-                deliveryFeeMinor: selectedType === "DELIVERY" ? newFeeMinor : 0,
-                driverUserId: selectedType === "DELIVERY" ? driverUserId || null : null,
-                promisedAt:
-                  scheduleMode === "SCHEDULED"
-                    ? scheduledDate.toISOString()
-                    : quickDate.toISOString(),
-                scheduled: scheduleMode === "SCHEDULED",
-                notes: notes || null,
-              })
-            }
-          >
+        {!editingOrder && <>
+          <Button type="button" variant="secondary" disabled={cannotStart} onClick={() => startPartial(false)}>
             <ShoppingBag size={16} /> Cargar productos primero
           </Button>
-        ) : null}
+          <Button type="button" variant="secondary" disabled={cannotStart || !hasChanges} onClick={() => startPartial(true)}>
+            Dejar en espera
+          </Button>
+        </>}
       </>
     );
   }

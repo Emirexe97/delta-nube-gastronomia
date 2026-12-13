@@ -25,6 +25,7 @@ import type {
   CustomerDto,
   OrderDto,
   OrderType,
+  UpdateOrderIntakeInput,
 } from "@gastronomy/contracts";
 import {
   Clock,
@@ -35,13 +36,17 @@ import {
   Plus,
   ShoppingBag,
 } from "@phosphor-icons/react";
-import { Button, HelpTip, useWorkspaceActive } from "@gastronomy/ui";
+import { Button, HelpTip, useWorkspaceActive, confirmPosAction } from "@gastronomy/ui";
 import { NewOrderModal } from "../components/order-details-form";
 export { NewOrderModal } from "../components/order-details-form";
 import { OrderEditor } from "../components/order-editor";
+import { CashierDeskPanel } from "../components/cashier-desk-panel";
 import { WebOrdersInbox } from "./web-orders-inbox";
-import { formatMoney, formatTime, paymentStatusLabels, promisedTiming, typeLabels } from "../lib";
+import { humanError, parseMoneyInput, formatMoney, formatTime, paymentStatusLabels, promisedTiming, typeLabels } from "../lib";
 import { useLicenseStatus } from "../hooks/use-license-status";
+import { useApiMutation } from "../api";
+import { DraftIntakeTabs } from "./draft-intake-tabs";
+import { isIntakeDraft, sortIntakeDrafts, type IntakeOrder, type IntakeFormSnapshot } from "./draft-intake";
 
 export function OrdersPage({ data }: { data: BootstrapDto }) {
   const license = useLicenseStatus();
@@ -89,6 +94,14 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   const [editingDraftOrderId, setEditingDraftOrderId] = useState<string | null>(
     null,
   );
+  // The form may contain unfinished text (e.g. a partial fee or a time).
+  // Keep that transient state by draft, never by the currently visible tab.
+  const draftSnapshots = useRef(new Map<string, IntakeFormSnapshot>());
+  const [intakeError, setIntakeError] = useState("");
+  const intakeMutation = useApiMutation(
+    (input: UpdateOrderIntakeInput) => window.gastronomy.updateOrderIntake(input),
+    { onError: (error) => setIntakeError(humanError(error)) },
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!active) return;
@@ -126,11 +139,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder, canStartSales]);
   const index = useMemo(() => dispatchIndex(data.orders), [data.orders]);
   const posBoardVisible = active && ordersTab === "POS";
-  const shouldUpdateBoardClock =
-    posBoardVisible &&
-    !newType &&
-    !selectedOrder &&
-    !editingDraftOrderId;
+  const shouldUpdateBoardClock = posBoardVisible;
   useEffect(() => {
     if (!shouldUpdateBoardClock) return;
     setNow(Date.now());
@@ -145,6 +154,91 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   const editingDraftOrder = data.orders.find(
     (o) => o.id === editingDraftOrderId,
   );
+  const intakeDrafts = useMemo(
+    () => sortIntakeDrafts(data.orders) as IntakeOrder[],
+    [data.orders],
+  );
+  const currentDraft = intakeDrafts.find(o => o.id === selectedOrder);
+  const canCreate = Boolean(data.cashSession && canStartSales && !intakeMutation.isPending);
+  const activeSnapshots = draftSnapshots.current;
+  useEffect(() => {
+    for (const id of activeSnapshots.keys()) {
+      const draft = intakeDrafts.find(o => o.id === id);
+      if (!draft || (draft.intake && draft.intake.owner !== "DESKTOP")) activeSnapshots.delete(id);
+    }
+  }, [intakeDrafts, activeSnapshots]);
+  const saveDraftSnapshot = useCallback((snapshot: IntakeFormSnapshot) => {
+    if (selectedOrder) draftSnapshots.current.set(selectedOrder, snapshot);
+  }, [selectedOrder]);
+  const transition = async (order: IntakeOrder, action: UpdateOrderIntakeInput["action"], state?: "WAITING" | "EDITING") => {
+    const snapshot = (action === "EDIT" || action === "RELEASE") && activeSnapshots.get(order.id);
+    let fields: UpdateOrderIntakeInput["fields"];
+    if (snapshot) {
+      const delivery = snapshot.selectedType === "DELIVERY";
+      const fee = delivery ? parseMoneyInput(snapshot.fee) : 0;
+      const scheduled = snapshot.scheduleMode === "SCHEDULED";
+      const date = scheduled ? new Date(snapshot.scheduledAt) : new Date(Date.now() + Number(snapshot.delay) * 60000);
+      const validDate = Number.isFinite(date.getTime()) && date.getTime() > Date.now();
+      if (action === "RELEASE" && (fee == null || (snapshot.timingChanged && !validDate)))
+        throw new Error("Revisá costo y horario antes de traspasar el pedido.");
+      fields = {
+        type: snapshot.selectedType, customerId: snapshot.customerId,
+        customerName: snapshot.name, customerPhone: snapshot.phone, notes: snapshot.notes,
+        customerAddressId: delivery ? snapshot.customerAddressId : null,
+        deliveryAddress: delivery ? snapshot.address : null,
+        deliveryFeeMinor: fee ?? order.deliveryFeeMinor,
+        driverUserId: delivery ? snapshot.driverUserId || null : null,
+        scheduled: snapshot.timingChanged && validDate ? scheduled : order.scheduled,
+        promisedAt: snapshot.timingChanged && validDate ? date.toISOString() : order.promisedAt,
+      };
+    }
+    await intakeMutation.mutateAsync({
+      orderId: order.id, revision: order.intake?.revision ?? 0, action, state,
+      fields,
+      channel: snapshot ? snapshot.channel : undefined,
+    });
+  };
+  const switching = useRef(false);
+  const changeDraft = async (operation: () => Promise<void>) => {
+    if (switching.current || intakeMutation.isPending) return;
+    switching.current = true;
+    setIntakeError("");
+    try { await operation(); }
+    catch (error) { setIntakeError(humanError(error)); }
+    finally { switching.current = false; }
+  };
+  const pauseCurrent = async () => {
+    if (currentDraft && (currentDraft.intake?.owner ?? "DESKTOP") === "DESKTOP")
+      await transition(currentDraft, "EDIT", "WAITING");
+  };
+  const openIntakeDraft = (id: string) => changeDraft(async () => {
+    if (id === selectedOrder) return;
+    const order = intakeDrafts.find(draft => draft.id === id);
+    if (!order) return;
+    const owner = order.intake?.owner ?? "DESKTOP";
+    if (owner === "MOBILE" && !await confirmPosAction({
+      title: "Tomar carga en esta caja",
+      description: (order.intake?.ownerName || "Otra persona") + " está cargando este pedido desde el móvil. Si lo tomás, la edición en ese teléfono quedará bloqueada.",
+      confirmLabel: "Tomar carga", cancelLabel: "Volver", context: "Pedidos · En carga",
+    })) return;
+    await pauseCurrent();
+    if (owner !== "DESKTOP" || order.intake?.state === "WAITING")
+      await transition(order, owner === "FREE" ? "CLAIM" : owner === "MOBILE" ? "TAKEOVER" : "EDIT", "EDITING");
+    setSelectedOrder(id);
+    setNewType(null);
+  });
+  const toggleIntake = (order: IntakeOrder) => void changeDraft(() =>
+    transition(order, "EDIT", order.intake?.state === "WAITING" ? "EDITING" : "WAITING"));
+  const releaseIntake = (order: IntakeOrder) => void changeDraft(async () => {
+    if (!await confirmPosAction({
+      title: "Traspasar pedido #" + order.number,
+      description: "Quedará disponible para que otra persona lo tome desde caja o desde el celular.",
+      confirmLabel: "Dejar disponible", cancelLabel: "Volver", context: "Pedidos · En carga",
+    })) return;
+    await transition(order, "RELEASE");
+    activeSnapshots.delete(order.id);
+    setSelectedOrder(null);
+  });
   const restoreInHistory = Boolean(
     restoreOrderId && history.some((o) => o.id === restoreOrderId),
   );
@@ -157,6 +251,12 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     setFilter(value);
     setHistoryChoice(null);
   };
+  const startNewDraft = (type: OrderType) => void changeDraft(async () => {
+    if (!canCreate) return;
+    await pauseCurrent();
+    setSelectedOrder(null);
+    setNewType(type);
+  });
   const extra = [
     ["TAKEAWAY", "Para retirar"],
     ["DELIVERY", "Envío"],
@@ -180,6 +280,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
             </p>
           </div>
           <div className="dispatch-actions">
+            <CashierDeskPanel data={data} />
             <button
               type="button"
               aria-label="F3 Para retirar"
@@ -259,6 +360,17 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
             role="tabpanel"
             aria-labelledby="orders-tab-pos"
           >
+            {intakeError && !selectedOrder && <p role="alert" className="intake-duplicate-warning">{intakeError}</p>}
+            <DraftIntakeTabs
+              orders={intakeDrafts}
+              selectedId={selectedOrder}
+              now={now}
+              canCreate={Boolean(data.cashSession) && canStartSales}
+              onSelect={(id) => void openIntakeDraft(id)}
+              onNew={startNewDraft}
+              onWaitToggle={toggleIntake}
+              onRelease={releaseIntake}
+            />
             <div className="dispatch-grid">
               <section className="dispatch-board" aria-label="Cola de despacho">
                 <header className="dispatch-board-head">
@@ -429,18 +541,53 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
           setEditingDraftOrderId(null);
           setInitialCustomer(null);
         }}
-        onSaved={(order) => {
+        onSaved={(order, channel = "COUNTER", pause = false) => {
+          if (isIntakeDraft(order) && (pause || channel !== (order.intake?.channel ?? "COUNTER"))) {
+            const intake = (order as IntakeOrder).intake;
+            void intakeMutation.mutateAsync({
+              orderId: order.id,
+              revision: intake?.revision ?? 0,
+              action: "EDIT",
+              state: pause ? "WAITING" : "EDITING",
+              channel,
+            }).catch(error => setIntakeError(humanError(error)));
+          }
           setNewType(null);
           setEditingDraftOrderId(null);
           setInitialCustomer(null);
-          setSelectedOrder(order.id);
+          setSelectedOrder(pause ? null : order.id);
         }}
       />
       <OrderEditor
         data={data}
         orderId={selectedOrder}
+        key={selectedOrder ?? "closed"}
+        draftTabs={currentDraft ? intakeDrafts : []}
+        intakeError={intakeError}
+        draftNow={now}
+        onSelectDraft={(id) => void openIntakeDraft(id)}
+        onCreateDraft={startNewDraft}
+        onWaitToggleDraft={toggleIntake}
+        onReleaseDraft={releaseIntake}
+        canCreateDraft={canCreate}
+        intakeReadOnly={!!currentDraft?.intake && currentDraft.intake.owner !== "DESKTOP"}
+        draftSnapshot={selectedOrder ? activeSnapshots.get(selectedOrder) ?? null : null}
+        onDraftSnapshot={currentDraft ? saveDraftSnapshot : undefined}
+        onDraftDetailsSaved={(id) => activeSnapshots.delete(id)}
+        onIntakeChannelChange={(channel) => {
+          const draft = intakeDrafts.find((order) => order.id === selectedOrder);
+          if (!draft) return;
+          void intakeMutation.mutateAsync({
+            orderId: draft.id,
+            revision: draft.intake?.revision ?? 0,
+            action: "EDIT",
+            channel,
+          }).catch(error => setIntakeError(humanError(error)));
+        }}
         onClose={() => {
           const id = selectedOrder;
+          if (id) activeSnapshots.delete(id);
+          setIntakeError("");
           setSelectedOrder(null);
           if (id) {
             if (history.some((order) => order.id === id))

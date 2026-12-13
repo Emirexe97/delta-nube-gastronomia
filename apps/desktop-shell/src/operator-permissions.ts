@@ -38,7 +38,7 @@ const groups: [Permission, (keyof DesktopApi)[]][] = [
   ["orders.create", ["createOrder", "repeatOrder", "confirmWebOrder"]],
   ["orders.edit", ["addOrderItem", "addComboItem", "addHalfAndHalfItem", "updateOrderItemNotes",
     "updateOrderItemQuantity", "updateOrderItemPrice", "removeOrderItem", "addOrderItemModifier",
-    "removeOrderItemModifier", "updateDraftOrder", "confirmOrder", "discardDraftOrder", "updateOrderStatus",
+    "removeOrderItemModifier", "updateDraftOrder", "updateOrderIntake", "confirmOrder", "discardDraftOrder", "updateOrderStatus",
     "assignDeliveryDriver", "markOrderServed", "setDiningGuests", "applyOrderDiscount", "applyOrderDeposit",
     "completeOrder", "cancelOrder", "changeOrderTable", "saveWebOrderDraft", "rejectWebOrder"]],
   ["orders.reprint", ["printOrder", "retryPrint", "confirmPrintReceived"]],

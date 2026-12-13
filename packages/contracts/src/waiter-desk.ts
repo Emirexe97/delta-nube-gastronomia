@@ -37,9 +37,10 @@ export interface WaiterDeskApi {
   listDelayedWaiterBatches(): Promise<DelayedWaiterBatch[]>;
   confirmDelayedWaiterBatch(input: { requestId: string }): Promise<WaiterBatchReceipt>;
   rejectDelayedWaiterBatch(input: { requestId: string }): Promise<void>;
-  getWaiterDeskStatus(): Promise<WaiterDeskStatus>;
+  getWaiterDeskStatus(input?: { mode?: "WAITER" | "CASHIER" }): Promise<WaiterDeskStatus>;
   issueWaiterQr(input: {
     waiterId: string;
+    mode?: "WAITER" | "CASHIER";
   }): Promise<{ image: string; expiresAt: string }>;
   revokeWaiterDevice(input: { sessionId: string }): Promise<void>;
   onWaiterOrderChanged(callback: (notice?: string) => void): () => void;

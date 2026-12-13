@@ -136,7 +136,11 @@ const waiterRelay = createWaiterRelay({
     try {
       if (repository?.isInitialAdminPinSetupRequired()) throw new WaiterRequestError("pos_unavailable", "Configurá el PIN inicial del administrador antes de operar.");
       if (!licensing?.hasBusinessSession() || !(await licensing.getStatus()).canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
-      const result = handleWaiterRequest(services().localRepository, request, dispatchWaiterPrint);
+      const result = handleWaiterRequest(services().localRepository, request,
+        jobId => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo"));
+      if (request.method === "cashier.command" && result && typeof result === "object" && "created" in result && result.created)
+        notifyWaiterChange();
+      if (request.method === "waiter.revoke") notifyWaiterChange();
       if (request.method === "waiter.submitBatch" && result && typeof result === "object" && "status" in result) {
         if (result.status === "PENDING_REVIEW")
           mainWindow?.webContents.send("gastronomy:waiterOrderChanged", "Hay un pedido de mozo para revisar en Salón → Mozos. Todavía no se envió a cocina.");
@@ -387,12 +391,12 @@ const activePrints = new Set<string>();
 function notifyWaiterChange(notice?:string) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gastronomy:waiterOrderChanged", notice);
 }
-function dispatchWaiterPrint(jobId:string) {
+function dispatchWaiterPrint(jobId:string, source = "Modo Mozo") {
   // The saved SQLite receipt is authoritative. Printing runs separately; a timeout never resubmits a sale.
   const number=services().localRepository.getPrintOrder(jobId).number;
   const release=operationGate.enterOperation();
   void executePrintJob(jobId,"KITCHEN_ORDER").then(()=>notifyWaiterChange(),()=>{
-    notifyWaiterChange("Pedido #" + number + " guardado desde Modo Mozo. Revisá el comandero y, si no salió, reintentá desde el pedido.");
+    notifyWaiterChange("Pedido #" + number + " guardado desde " + source + ". Revisá el comandero y, si no salió, reintentá desde el pedido.");
   }).finally(release);
   notifyWaiterChange();
 }
@@ -499,6 +503,8 @@ function registerIpcHandlers() {
   };
   handleOperation("gastronomy:isInitialAdminPinSetupRequired", () =>
     services().localRepository.isInitialAdminPinSetupRequired());
+  handleData("gastronomy:updateOrderIntake", (_event, input) =>
+    services().localRepository.updateOrderIntake(input));
   handleOperation("gastronomy:getOperatorSession", () => services().localRepository.getOperatorSession());
   const changeOperator = async (change: () => void | Promise<void>) => {
     if (changingOperator || pendingDesktopOperations > 0 || activePrints.size > 0)
@@ -527,6 +533,7 @@ function registerIpcHandlers() {
     keyof DesktopApi,
     | keyof WaiterDeskApi
     | keyof WebCommerceApi
+    | "updateOrderIntake"
     | "printOrder"
     | "printCashSessionReport"
     | "getCashReportPaper"
@@ -977,25 +984,30 @@ function registerIpcHandlers() {
     services().localRepository.rejectDelayedWaiterBatch(checkBatchId(input));
     mainWindow?.webContents.send("gastronomy:waiterOrderChanged");
   });
-  handleData("gastronomy:getWaiterDeskStatus",()=>{
+  handleData("gastronomy:getWaiterDeskStatus",(_event,input?:{mode?:"WAITER"|"CASHIER"})=>{
     const repo=services().localRepository;
+    const mode=input?.mode ?? "WAITER";
+    if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
     const kitchen=repo.getSettings().printing.kitchen;
     const printerReady = isDirectKitchenPrinterConfigured(kitchen) && (kitchen.mode !== "ESC_POS" || process.platform === "darwin");
-    return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(),connectionError:waiterRelay.connectionError()};
+    return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(mode),connectionError:waiterRelay.connectionError()};
   });
-  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string})=>{
+  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER"})=>{
     const repo=services().localRepository;
     const settings=repo.getSettings();
-    if (!settings.modules.diningRoom) throw new Error("Activá el módulo Salón.");
     if (!input || typeof input.waiterId!=="string" || input.waiterId.length>128) throw new Error("Elegí un mozo activo.");
-    const challenge=repo.createWaiterChallenge(input.waiterId);
-    const invite=await waiterRelay.invite(challenge.challengeId);
+    const mode=input.mode ?? "WAITER";
+    if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
+    if (mode === "WAITER" && !settings.modules.diningRoom) throw new Error("Activá el módulo Salón.");
+    const challenge=repo.createWaiterChallenge(input.waiterId, mode);
+    const invite=await waiterRelay.invite(challenge.challengeId, mode);
     const expiresAt=new Date(Math.min(Date.parse(invite.expiresAt),Date.parse(challenge.expiresAt))).toISOString();
     return {image:await QRCode.toDataURL(invite.url,{errorCorrectionLevel:"M",margin:4,width:320}), expiresAt};
   });
   handleData("gastronomy:revokeWaiterDevice",(_event,input:{sessionId:string})=>{
     if (!input || typeof input.sessionId!=="string" || input.sessionId.length>128) throw new Error("Elegí una sesión.");
     services().localRepository.revokeWaiterDevice(input.sessionId);
+    notifyWaiterChange();
   });
   const catalogWrites = new Set<string>([
     "savePriceBook", "assignPriceBooks", "createProduct", "importProducts", "updateProduct", "deleteProduct", "bulkUpdateProducts",

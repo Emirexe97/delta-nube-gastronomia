@@ -1,0 +1,561 @@
+import { cashierClient } from "./cashier-client.js";
+import { sharedThemeCss } from "@gastronomy/ui/theme";
+
+/** Mobile cashier companion. Authentication follows the waiter QR/PIN and cookie protocol. */
+export const cashierHtml = String.raw`<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <title>Pedidos · Delta Nube</title>
+    <style>
+      ${sharedThemeCss}
+      :root {
+        font: 16px var(--dn-font-sans, system-ui, sans-serif);
+        color: var(--dn-color-text);
+        background: var(--dn-color-background);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+      button {
+        border: 0;
+        border-radius: var(--dn-radius-control);
+        padding: 12px 15px;
+        min-height: 44px;
+        background: var(--dn-color-primary);
+        color: white;
+        font-weight: 750;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: var(--dn-color-surface-2);
+        color: var(--dn-color-text-body);
+        border: 1px solid var(--dn-color-border);
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        padding: 12px 16px;
+        background: color-mix(in srgb, var(--dn-color-background) 94%, transparent);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--dn-color-border);
+      }
+      header .bar {
+        max-width: 720px;
+        margin: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      h1 {
+        font-size: 20px;
+        letter-spacing: -0.035em;
+        margin: 0;
+      }
+      .brand {
+        font-size: 11px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--dn-color-primary);
+        font-weight: 850;
+      }
+      main {
+        max-width: 720px;
+        margin: auto;
+        padding: 18px 14px 110px;
+      }
+      .card {
+        background: var(--dn-color-surface);
+        border: 1px solid var(--dn-color-border);
+        border-radius: var(--dn-radius-card);
+        padding: 16px;
+        margin-bottom: 14px;
+        box-shadow: 0 1px 2px #18212a0d;
+      }
+      h2 {
+        font-size: 17px;
+        margin: 0 0 12px;
+        letter-spacing: -0.02em;
+      }
+      .muted {
+        color: var(--dn-color-text-muted);
+        font-size: 14px;
+      }
+      .eyebrow {
+        font-size: 11px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--dn-color-primary);
+        font-weight: 800;
+        margin: 0 0 3px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .row > * {
+        min-width: 0;
+      }
+      .row.spread {
+        justify-content: space-between;
+      }
+      input,
+      select,
+      textarea {
+        width: 100%;
+        min-height: 46px;
+        border: 1px solid var(--dn-color-border);
+        border-radius: var(--dn-radius-control);
+        padding: 11px;
+        background: var(--dn-color-surface);
+        color: inherit;
+      }
+      textarea {
+        min-height: 76px;
+      }
+      label {
+        display: block;
+        font-size: 13px;
+        color: var(--dn-color-text-muted);
+        margin: 12px 0 5px;
+      }
+      .status {
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #e9f1eb;
+        color: #28543d;
+        margin: 10px 0;
+      }
+      .status.error {
+        background: #fde9e7;
+        color: #9d3028;
+      }
+      .status.warn {
+        background: #fff1d8;
+        color: #754f00;
+      }
+      .pin {
+        text-align: center;
+        font-size: 22px;
+        letter-spacing: 0.2em;
+      }
+      .orders {
+        display: grid;
+        gap: 9px;
+      }
+      .order {
+        border: 1px solid var(--dn-color-border);
+        border-radius: 14px;
+        padding: 13px;
+      }
+      .order h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .order p {
+        margin: 6px 0;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 800;
+        border-radius: 999px;
+        padding: 5px 9px;
+        background: var(--dn-color-primary-soft);
+        color: var(--dn-color-primary-hover);
+        white-space: nowrap;
+      }
+      .pill.wait {
+        background: #fff1d8;
+        color: #754f00;
+      }
+      .line {
+        border-top: 1px solid var(--dn-color-border);
+        padding: 11px 0;
+      }
+      .product {
+        padding: 11px 0;
+        border-top: 1px solid var(--dn-color-border);
+      }
+      .product:first-child {
+        border: 0;
+      }
+      .sticky {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: var(--dn-color-surface);
+        border-top: 1px solid var(--dn-color-border);
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+        z-index: 2;
+      }
+      .sticky button {
+        display: block;
+        width: min(680px, 100%);
+        margin: auto;
+      }
+      .tabs {
+        display: flex;
+        gap: 8px;
+        overflow: auto;
+        margin: 0 0 12px;
+      }
+      .tabs button {
+        white-space: nowrap;
+      }
+      .tabs .secondary.active {
+        border-color: var(--dn-color-primary);
+        color: var(--dn-color-primary);
+      }
+      dialog {
+        width: min(620px, calc(100% - 20px));
+        max-height: 88dvh;
+        overflow: auto;
+        border: 1px solid var(--dn-color-border);
+        border-radius: 18px;
+        padding: 18px;
+        color: inherit;
+        background: var(--dn-color-surface);
+      }
+      dialog::backdrop {
+        background: #10182080;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+      }
+      .actions button {
+        flex: 1 1 auto;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .hidden,
+      [hidden] {
+        display: none !important;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible {
+        outline: 3px solid var(--dn-color-primary);
+        outline-offset: 2px;
+      }
+      @media (max-width: 390px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .card {
+          padding: 13px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          scroll-behavior: auto !important;
+          transition: none !important;
+        }
+      }
+      input[type='checkbox'] {
+        width: 20px;
+        min-height: 20px;
+        vertical-align: middle;
+      }
+      fieldset {
+        border: 1px solid var(--dn-color-border);
+        margin: 10px 0;
+        border-radius: 12px;
+        min-width: 0;
+      }
+      summary {
+        padding: 12px 0;
+        font-weight: 700;
+        color: var(--dn-color-primary);
+      }
+      .row button {
+        flex-shrink: 0;
+      }
+      #products {
+        max-height: 37dvh;
+        overflow: auto;
+      }
+      #message {
+        scroll-margin-top: 90px;
+      }
+      .order,
+      .line {
+        overflow-wrap: anywhere;
+      }
+      #message:not([hidden]) {
+        position: sticky;
+        top: 72px;
+        z-index: 1;
+      }
+      .tabs button {
+        flex: 1;
+      }
+      input[type='datetime-local'] {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .grid > div {
+        min-width: 0;
+      }
+      #saveDraft {
+        width: 100%;
+        margin-top: 12px;
+      }
+      .product button {
+        font-size: 18px;
+        padding: 8px 14px;
+      }
+      .sticky {
+        box-shadow: 0 -4px 18px #0f172a08;
+      }
+      .jump {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        z-index: 2;
+        display: flex;
+        justify-content: center;
+        gap: 6px;
+        background: var(--dn-color-surface);
+        border-top: 1px solid var(--dn-color-border);
+        padding: 9px 10px calc(9px + env(safe-area-inset-bottom));
+      }
+      .jump button {
+        padding: 9px 11px;
+        font-size: 14px;
+      }
+      .jump button:last-child {
+        flex: 1;
+        max-width: 360px;
+      }
+      .jump button:first-child,
+      .jump button:nth-child(2) {
+        min-width: 72px;
+      }
+      #customerName,
+      #customerPhone,
+      #deliveryAddress,
+      #deliveryFee,
+      #promised,
+      #notes {
+        scroll-margin-block: 100px;
+      }
+      .order .actions button {
+        font-size: 14px;
+        padding: 9px;
+      }
+      .product button:active {
+        background: #93310c;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div>
+          <div class="brand">Delta Nube · Caja</div>
+          <h1>Pedidos</h1>
+        </div>
+        <span id="connection" class="muted">Sin vincular</span>
+        <button id="session" class="secondary" hidden>Sesión</button>
+      </div>
+    </header>
+    <main>
+      <section id="pairing" class="card">
+        <p class="eyebrow">Modo cajero · Acceso</p>
+        <h2>Ingresar desde el teléfono</h2>
+        <p class="muted" id="pairGuide" hidden>Ingresá el PIN que te dieron en caja.</p>
+        <form id="pairForm" hidden>
+          <label for="pin">PIN de acceso</label>
+          <div class="row">
+            <input
+              id="pin"
+              class="pin"
+              type="password"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              pattern="[0-9]{4,8}"
+              maxlength="8"
+              required
+            />
+            <button id="pairSubmit">Vincular</button>
+          </div>
+        </form>
+        <p id="pairMessage" class="status" role="status" aria-live="polite" hidden></p>
+        <button id="retry" class="secondary" hidden>Reintentar conexión</button>
+      </section>
+
+      <section id="app" hidden>
+        <div class="tabs">
+          <button id="tabInbox" class="secondary active">Bandeja</button>
+          <button id="tabNew" class="secondary">Nuevo pedido</button>
+        </div>
+        <div id="message" class="status" role="status" aria-live="polite" hidden></div>
+        <button id="recover" hidden>Verificar último cambio</button>
+        <section id="inbox" class="card">
+          <div class="row spread">
+            <div>
+              <p class="eyebrow">Turno activo</p>
+              <h2 id="cashierName">Bandeja compartida</h2>
+            </div>
+            <button id="refresh" class="secondary">Actualizar</button>
+          </div>
+          <div id="orders" class="orders"></div>
+          <p id="empty" class="muted" hidden>No hay pedidos para atender.</p>
+        </section>
+
+        <section id="composer" hidden>
+          <nav aria-label="Ir a" class="jump">
+            <button id="goCustomer" class="secondary">Cliente</button>
+            <button id="goMenu" class="secondary">Carta</button>
+            <button id="goTicket">Pedido</button>
+          </nav>
+          <div class="card">
+            <p class="eyebrow">Toma de pedido</p>
+            <h2 id="composeTitle">Nuevo pedido</h2>
+            <div class="grid">
+              <div>
+                <label for="type">Modalidad</label>
+                <select id="type">
+                  <option value="TAKEAWAY">Retiro</option>
+                  <option value="DELIVERY">Envío</option>
+                </select>
+              </div>
+              <div>
+                <label for="channel">Canal de ingreso</label>
+                <select id="channel">
+                  <option value="PHONE">Teléfono</option>
+                  <option value="WHATSAPP">WhatsApp</option>
+                  <option value="COUNTER">Mostrador</option>
+                  <option value="MOBILE">Móvil</option>
+                </select>
+              </div>
+            </div>
+            <label for="phone">Buscar cliente por teléfono</label>
+            <div class="row">
+              <input id="phone" inputmode="tel" autocomplete="tel" placeholder="Al menos 4 dígitos" />
+              <button id="findCustomer" class="secondary">Buscar</button>
+            </div>
+            <div id="customerResults"></div>
+            <p class="muted" id="linkedCustomer" hidden>
+              Cliente vinculado. Para cambiarlo, buscá otro teléfono y elegí «Usar cliente».
+            </p>
+            <div class="grid">
+              <div>
+                <label for="customerName">Nombre</label>
+                <input id="customerName" autocomplete="name" />
+              </div>
+              <div>
+                <label for="customerPhone">Teléfono</label>
+                <input id="customerPhone" inputmode="tel" />
+              </div>
+            </div>
+            <div id="addressWrap" hidden>
+              <label for="address">Dirección guardada</label>
+              <select id="address">
+                <option value="">Ingresar dirección</option>
+              </select>
+              <label for="deliveryAddress">Dirección de entrega</label>
+              <input id="deliveryAddress" autocomplete="street-address" placeholder="Calle, número, localidad" />
+              <label for="deliveryFee">Costo de envío</label>
+              <input id="deliveryFee" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
+            </div>
+            <div class="grid">
+              <div>
+                <label for="promised">Horario prometido</label>
+                <input id="promised" type="datetime-local" />
+              </div>
+              <div>
+                <label for="scheduled">Tipo de horario</label>
+                <select id="scheduled">
+                  <option value="false">Lo antes posible</option>
+                  <option value="true">Programado</option>
+                </select>
+              </div>
+            </div>
+            <label for="notes">Nota general</label>
+            <textarea id="notes" maxlength="1000" placeholder="Aclaraciones para el equipo"></textarea>
+            <button type="button" class="secondary" id="saveDraft">Guardar y volver a la bandeja</button>
+          </div>
+
+          <div class="card">
+            <p class="eyebrow">Carta</p>
+            <h2>Elegí los productos</h2>
+            <label for="search">Buscar producto</label>
+            <input id="search" type="search" placeholder="Nombre o categoría" />
+            <div id="products"></div>
+            <button id="more" class="secondary" hidden>Ver más productos</button>
+          </div>
+          <div class="card">
+            <div class="row spread">
+              <h2>Pedido</h2>
+              <strong id="total">$0</strong>
+            </div>
+            <div id="draft" class="muted">Todavía no agregaste productos.</div>
+          </div>
+          <div class="actions">
+            <button id="confirmOnly" type="button">Confirmar pedido</button>
+            <button id="confirmPrint" type="button" class="secondary">Confirmar e imprimir comanda</button>
+            <button id="discard" type="button" class="secondary" hidden>Descartar pedido</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <div class="sticky" id="newBar" hidden><button id="startOrder">＋ Crear pedido</button></div>
+    <dialog id="sessionDialog">
+      <p class="eyebrow">Modo cajero · Sesión</p>
+      <h2>Acceso del dispositivo</h2>
+      <p class="muted" id="expiry"></p>
+      <div class="actions">
+        <button id="reconnect" class="secondary">Actualizar conexión</button>
+        <button id="logout" class="secondary">Desvincular dispositivo</button>
+        <button id="closeDialog">Cerrar</button>
+      </div>
+    </dialog>
+    <dialog id="itemDialog">
+      <h2 id="itemTitle">Producto</h2>
+      <label for="quantity">Cantidad</label>
+      <input id="quantity" type="number" value="1" min="1" max="99" inputmode="numeric" />
+      <div id="halfWrap" hidden>
+        <label for="secondProduct">Pizza entera o mitad y mitad</label>
+        <select id="secondProduct"></select>
+      </div>
+      <div id="comboChoices"></div>
+      <div id="itemModifiers"></div>
+      <label for="itemNotes">Nota para cocina</label>
+      <textarea id="itemNotes" maxlength="300"></textarea>
+      <div class="actions">
+        <button id="addItem">Agregar</button>
+        <button id="cancelItem" class="secondary">Cancelar</button>
+      </div>
+    </dialog>
+    <script>${cashierClient}</script>
+  </body>
+</html>
+`;

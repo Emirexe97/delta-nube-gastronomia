@@ -94,6 +94,31 @@ export function handleWaiterRequest(
       return fail("unauthorized", "Volvé a vincularte en caja.");
     const token = request.sessionId;
     switch (request.method) {
+      case "cashier.getState":
+      case "cashier.getMenu": {
+        const offset = p.offset ?? 0;
+        if (!Number.isSafeInteger(offset) || Number(offset) < 0)
+          return fail("invalid_request", "Página inválida.");
+        return request.method === "cashier.getState"
+          ? repo.getCashierState(token, Number(offset))
+          : repo.getCashierMenu(token, Number(offset));
+      }
+      case "cashier.getCustomers":
+        if (typeof p.phone !== "string" || p.phone.length > 64)
+          return fail("invalid_request", "Teléfono inválido.");
+        return repo.getCashierCustomers(token, p.phone);
+      case "cashier.command": {
+        const result = repo.submitCashierCommand(token, p);
+        if (result.created && result.printJobId) dispatch(result.printJobId);
+        // Avoid another relay round trip for every item. Never convert a
+        // committed sale into a failure if this optional read is unavailable.
+        try {
+          const order = repo.getCashierState(token, 0, result.orderId).orders[0];
+          if (order && Buffer.byteLength(JSON.stringify(order)) <= 256 * 1024)
+            return { ...result, order };
+        } catch { /* A normal state refresh will reconcile the receipt. */ }
+        return result;
+      }
       case "waiter.getState":
         return repo.getWaiterSessionState(token, p.menuProtocol === 2);
       case "waiter.getMenuPage": {
@@ -175,14 +200,16 @@ export function handleWaiterRequest(
         "La sesión venció, fue revocada o cambió el turno. Volvé a escanear en caja.",
       );
     if (
-      /mesa|producto|stock|pedido|tanda|impresora|cantidad|comanda|línea|combo|pizza|mitad|elegible|el turno cambió/i.test(
+      /mesa|producto|stock|pedido|tanda|impresora|cantidad|comanda|línea|combo|pizza|mitad|elegible|el turno cambió|cliente|dirección|teléfono|envío|adicional/i.test(
         msg,
       ) &&
       !/SQLITE|constraint|SELECT |INSERT |UPDATE |DELETE |file:|[A-Z]:\\/i.test(
         msg,
       )
     )
-      return fail("rejected", msg.slice(0, 200));
+      return fail("rejected", msg.slice(0, 160));
+    if (request.method === "cashier.command")
+      return fail("rejected", "No se pudo guardar el pedido. Revisá los datos y volvé a intentar.");
     throw e;
   }
 }

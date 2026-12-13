@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { cashierHtml } from "./cashier-page.js";
 
 type Scope = {
   storeId: string;
@@ -47,6 +48,10 @@ const SESSION_COOKIE = "waiter_session";
 const SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const RPC_METHODS = new Set([
+  "cashier.getState",
+  "cashier.getMenu",
+  "cashier.getCustomers",
+  "cashier.command",
   "waiter.getState",
   "waiter.getMenuPage",
   "waiter.getTable",
@@ -340,17 +345,20 @@ export class WaiterRelay {
   ): Promise<boolean> {
     this.sweep();
     if (
-      (pathname === "/waiter" ||
+      (pathname === "/cashier" || pathname === "/cashier/" ||
+        pathname === "/waiter" ||
         pathname === "/waiter/" ||
         pathname.startsWith("/v1/waiter/")) &&
       (req.headers.host ?? "").toLowerCase() !==
         new URL(this.publicBaseUrl).host.toLowerCase()
     )
       fail(403, "forbidden");
-    if (pathname === "/waiter" || pathname === "/waiter/") {
+    const isCashier = pathname === "/cashier" || pathname === "/cashier/";
+    if (isCashier || pathname === "/waiter" || pathname === "/waiter/") {
       if (method !== "GET" && method !== "HEAD") fail(404, "not_found");
+      const page = isCashier ? cashierHtml : this.waiterHtml;
       const inlineScripts = [
-        ...this.waiterHtml.matchAll(
+        ...page.matchAll(
           /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi,
         ),
       ].map(
@@ -359,7 +367,7 @@ export class WaiterRelay {
             .update(m[1] ?? "")
             .digest("base64")}'`,
       );
-      const data = Buffer.from(this.waiterHtml);
+      const data = Buffer.from(page);
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "content-length": data.length,
@@ -525,7 +533,7 @@ export class WaiterRelay {
       if (b.error !== undefined) current.error = b.error as RelayError;
       else {
         current.result = b.result;
-        if (current.kind === "rpc" && current.method === "waiter.getState" && current.sessionHash) {
+        if (current.kind === "rpc" && (current.method === "waiter.getState" || current.method === "cashier.getState") && current.sessionHash) {
           const state = b.result as { expiresAt?: unknown; validUntil?: unknown; cashSessionId?: unknown };
           const session = this.sessions.get(current.sessionHash);
           const reportsCashClose = state?.expiresAt === null || state?.validUntil === "CASH_CLOSE";
@@ -650,11 +658,11 @@ export class WaiterRelay {
         if (!this.sessionResponse(req, res)) return true;
       }
       const status = this.requestStatus(r.id);
-      if (status.status !== "pending" && r.method.startsWith("waiter.get"))
+      if (status.status !== "pending" && (r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get")))
         r.readDelivered = true;
       const cookieHeaders: Record<string, string> = r.method === "waiter.revoke" && status.status === "completed"
         ? { "set-cookie": this.cookie("", true) }
-        : r.method === "waiter.getState" && status.status === "completed"
+        : (r.method === "waiter.getState" || r.method === "cashier.getState") && status.status === "completed"
           ? (!waiterCookie(req) || waiterCookie(req) === s.token ? { "set-cookie": this.cookie(s.token) } : {})
           : status.status === "failed" && status.error?.code === "unauthorized"
             ? { "set-cookie": this.cookie("", true) }

@@ -661,7 +661,29 @@ export interface PaymentDto {
 
 export type KitchenPrintScope = "FULL" | "ADDED";
 
+export interface OrderIntake {
+  channel: "COUNTER" | "PHONE" | "WHATSAPP" | "MOBILE";
+  state: "EDITING" | "WAITING";
+  owner: "DESKTOP" | "MOBILE" | "FREE";
+  ownerName: string;
+  revision: number;
+  updatedAt: IsoDateTime;
+}
+
+export interface UpdateOrderIntakeInput {
+  orderId: Id;
+  revision: number;
+  action: "EDIT" | "RELEASE" | "CLAIM" | "TAKEOVER";
+  channel?: OrderIntake["channel"];
+  state?: OrderIntake["state"];
+  fields?: Pick<CreateOrderInput, "customerId" | "customerAddressId" | "customerName" | "customerPhone" |
+    "deliveryAddress" | "notes" | "deliveryFeeMinor" | "driverUserId" | "scheduled" | "promisedAt"> & {
+      type: "TAKEAWAY" | "DELIVERY";
+    };
+}
+
 export interface OrderDto {
+  intake?: OrderIntake;
   /** Actual people in this dining party, never the capacity of its table. */
   diningGuests?: number | null;
   /** SQLite order revision. Absent in older snapshots and non-native clients. */
@@ -1726,6 +1748,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   createOrder(input: CreateOrderInput): Promise<OrderDto>;
   repeatOrder(input: RepeatOrderInput): Promise<OrderDto>;
   updateDraftOrder(input: UpdateDraftOrderInput): Promise<OrderDto>;
+  updateOrderIntake(input: UpdateOrderIntakeInput): Promise<OrderDto>;
   confirmOrder(input: ConfirmOrderInput): Promise<OrderDto>;
   discardDraftOrder(input: { orderId: Id }): Promise<{ discarded: boolean }>;
   addOrderItem(input: AddOrderItemInput): Promise<OrderDto>;

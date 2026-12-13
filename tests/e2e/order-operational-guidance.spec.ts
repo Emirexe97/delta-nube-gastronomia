@@ -10,9 +10,6 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { createRequire } from "node:module";
 
-const evidence = resolve(
-  "docs/qa/evidence/system-usability-known-bugs-fix-2026-10-09",
-);
 let app: ElectronApplication,
   page: Page,
   profile = "";
@@ -102,13 +99,26 @@ async function capture(name: string, data: unknown) {
       .toPNG()
       .toString("base64"),
   );
+  const evidence = test.info().outputPath();
   await writeFile(join(evidence, name + ".png"), Buffer.from(png, "base64"));
   await writeFile(join(evidence, name + ".json"), JSON.stringify(data, null, 2));
 }
 
-async function openOrder(name:string){await page.reload();await page.getByRole('link',{name:'Pedidos',exact:true}).click();await page.getByRole('row').filter({hasText:name}).click();const editor=page.getByRole('dialog',{name:/Pedido #/});await expect(editor).toBeVisible();return editor;}
+async function openOrder(name: string, draft = false) {
+  await page.reload();
+  await page.getByRole("link", { name: "Pedidos", exact: true }).click();
+  if (draft) {
+    await page.getByRole("tablist", { name: "Borradores de pedidos" })
+      .getByRole("tab", { name }).click();
+  } else {
+    await page.getByRole("row").filter({ hasText: name }).click();
+  }
+  const editor = page.getByRole("dialog", { name: /Pedido #/ });
+  await expect(editor).toBeVisible();
+  return editor;
+}
 test('a blocked draft confirmation has a visible reason without hover and never changes the order',async()=>{
- const order=await page.evaluate(async()=>{const api=window.gastronomy;await api.openCashSession({openingAmountMinor:1000000});return api.createOrder({type:'TAKEAWAY',customerName:'Motivo confirmación',customerPhone:'1155557301'});});const before=await ledger();const editor=await openOrder('Motivo confirmación');const confirm=editor.getByRole('button',{name:'Confirmar pedido',exact:true});await expect(confirm).toBeDisabled();const reason=await confirm.getAttribute('title');expect(reason).toBeTruthy();await expect(editor.getByText(reason!,{exact:true})).toBeVisible();await capture('visible-confirmation-reason',{order,before,reason});await page.keyboard.press('Escape');expect(await ledger()).toEqual(before);
+ const order=await page.evaluate(async()=>{const api=window.gastronomy;await api.openCashSession({openingAmountMinor:1000000});return api.createOrder({type:'TAKEAWAY',customerName:'Motivo confirmación',customerPhone:'1155557301'});});const before=await ledger();const editor=await openOrder('Motivo confirmación', true);const confirm=editor.getByRole('button',{name:'Confirmar pedido',exact:true});await expect(confirm).toBeDisabled();const reason=await confirm.getAttribute('title');expect(reason).toBeTruthy();await expect(editor.getByText(reason!,{exact:true})).toBeVisible();await capture('visible-confirmation-reason',{order,before,reason});await page.keyboard.press('Escape');expect(await ledger()).toEqual(before);
 });
 async function deliveryFixture(){return page.evaluate(async()=>{const api=window.gastronomy;const d=await api.bootstrap();await api.saveSettings({...d.settings,deliverySettlementEnabled:true,deliveryFeeBelongsToDriver:true,deliveryDriverPaymentMode:'ACCUMULATED'});const session=await api.openCashSession({openingAmountMinor:1000000});const driver=await api.createDriver({fullName:'Repartidor prueba cobro',authorizerPin:'748259'});const order=await api.createOrder({type:'DELIVERY',customerName:'Receptor del cobro',customerPhone:'1155557302',deliveryAddress:'Calle 730',deliveryFeeMinor:250000,driverUserId:driver.id});await api.addOrderItem({orderId:order.id,productId:d.products[0]!.id});const confirmed=await api.confirmOrder({orderId:order.id});await api.updateOrderStatus({orderId:order.id,status:'READY'});await api.updateOrderStatus({orderId:order.id,status:'OUT_FOR_DELIVERY'});return{order:confirmed,driver,session};});}
 test('cash at door identifies driver and cash-register effect before confirming actual delivery',async()=>{

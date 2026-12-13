@@ -1517,4 +1517,31 @@ CREATE TRIGGER web_catalog_revision_snooze_delete AFTER DELETE ON web_product_sn
 BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
 `
   },
+  {
+    version: 65,
+    name: "cashier_order_intake",
+    sql: `
+      ALTER TABLE waiter_challenges ADD COLUMN mode TEXT NOT NULL DEFAULT 'WAITER' CHECK(mode IN ('WAITER','CASHIER'));
+      ALTER TABLE waiter_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'WAITER' CHECK(mode IN ('WAITER','CASHIER'));
+      CREATE TABLE order_intakes (
+        order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL CHECK(channel IN ('PHONE','MOBILE','WHATSAPP','COUNTER')),
+        state TEXT NOT NULL CHECK(state IN ('EDITING','WAITING')),
+        owner TEXT NOT NULL CHECK(owner IN ('DESKTOP','MOBILE','FREE')),
+        owner_name TEXT NOT NULL,
+        session_hash TEXT,
+        revision INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        CHECK((owner='MOBILE') = (session_hash IS NOT NULL))
+      );
+      CREATE INDEX order_intakes_by_session ON order_intakes(session_hash) WHERE session_hash IS NOT NULL;
+      CREATE TRIGGER release_cashier_drafts AFTER UPDATE OF revoked_at ON waiter_sessions
+      WHEN NEW.mode='CASHIER' AND NEW.revoked_at IS NOT NULL AND OLD.revoked_at IS NULL
+      BEGIN
+        UPDATE order_intakes SET owner='FREE', owner_name='', session_hash=NULL,
+          revision=revision+1, updated_at=NEW.revoked_at
+        WHERE session_hash=NEW.token_hash AND order_id IN (SELECT id FROM orders WHERE lifecycle_status='DRAFT');
+      END;
+    `,
+  },
 ];
