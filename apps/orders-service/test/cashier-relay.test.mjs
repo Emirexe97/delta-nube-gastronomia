@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { WaiterRelay } from "../dist/waiter-relay.js";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -137,10 +138,40 @@ async function fixture(t) {
   return { call, pair, poll, rpc, terminal, finishRpc };
 }
 
+test("both edge configurations route cashier QR links to the staff service", async () => {
+  for (const file of ["Caddyfile.waiter", "Caddyfile.example"]) {
+    const config = await readFile(
+      new URL("../../../docker/web-sites/" + file, import.meta.url),
+      "utf8",
+    );
+    const staff = config.match(
+      /^pedidos\.deltanubeweb\.com\s*\{([\s\S]*?)^\}/m,
+    )?.[1];
+    assert.ok(staff, file);
+    const paths = staff.match(/@waiter\s+path\s+([^\r\n]+)/)?.[1].split(/\s+/);
+    for (const route of [
+      "/cashier",
+      "/cashier/",
+      "/waiter",
+      "/waiter/",
+      "/v1/waiter/*",
+      "/v1/waiter-connections",
+    ])
+      assert.ok(paths?.includes(route), file + " missing " + route);
+    assert.match(
+      staff,
+      /handle @waiter\s*\{\s*reverse_proxy gastronomy-waiter-api:8098\s*\}/,
+    );
+  }
+});
+
 test("cashier page is served with a restrictive CSP and only cashier RPC names", async (t) => {
   const f = await fixture(t);
   const page = await f.call("/cashier");
   assert.equal(page.status, 200);
+  const withSlash = await f.call("/cashier/");
+  assert.equal(withSlash.status, 200);
+  assert.equal(withSlash.body, page.body);
   assert.match(page.headers.get("content-type"), /text\/html/);
   const csp = page.headers.get("content-security-policy");
   assert.match(csp, /default-src 'self'/);

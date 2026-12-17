@@ -9,10 +9,18 @@
 
 ## Sumar a otra persona desde un teléfono
 
-1. Con la caja abierta, alguien con permiso de administrar configuración entra a **Pedidos → Modo Cajero móvil**, elige al empleado y toca **Generar QR**. Debe ser un usuario activo de caja, encargado o administración, con PIN propio y permisos de creación y edición de pedidos.
+Usá el POS de escritorio **0.1.51 o posterior** y el servicio de Pedidos con Cajero habilitado. La PC y el teléfono necesitan Internet. No hace falta instalar una aplicación en el celular, publicar la tienda, activar Salón ni tener impresora.
+
+1. Con la caja abierta, alguien con permiso de administrar configuración entra a **Pedidos → Modo Cajero móvil**, elige al empleado y toca **Generar QR**. El empleado debe ser un usuario activo de caja, encargado o administración, con PIN propio y permisos de creación y edición de pedidos.
 2. El empleado escanea el QR con la cámara e ingresa su PIN. El QR es de un solo uso y vence a los dos minutos. Generá uno por dispositivo. No compartas el QR con clientes.
 3. Tocá **Nuevo pedido**. Podés buscar el teléfono por cuatro o más dígitos, elegir una dirección o repetir un pedido anterior a precios actuales. Revisá el domicilio al repetir un envío. La barra inferior permite ir a **Cliente**, **Carta** y **Pedido**.
 4. Para salir sin confirmar, usá **Guardar y volver a la bandeja**. Para enviar el pedido a caja, elegí **Confirmar pedido** o **Confirmar e imprimir comanda**. La segunda opción solicita la impresión en caja. Ninguna cobra.
+
+### Si no podés vincular el teléfono
+
+- **No aparece Modo Cajero móvil:** revisá la versión de la PC y entrá con un usuario que pueda administrar la configuración. La demostración no permite vincular teléfonos.
+- **“El servicio seguro para teléfonos no está configurado”:** si usás una cuenta de negocio, con la PC conectada entrá a **Mi cuenta → Actualizar estado**. Volvé a Pedidos y abrí de nuevo el panel. Si sigue igual, consultá a soporte.
+- **El QR abre “Not found” o 404:** falta habilitar la página en el servidor de Pedidos. Cambiar el PIN o reinstalar la PC no lo resuelve. Si la página abre pero el QR venció, generá uno nuevo.
 
 ## Repartir el trabajo
 
@@ -23,6 +31,6 @@
 
 ## Habilitación y prueba en el local
 
-Las pestañas en el escritorio no necesitan el servicio móvil. Para los teléfonos se requiere tanto la aplicación actualizada como el servicio de Pedidos actualizado. Reutiliza el [conector del Modo Mozo](MODO_MOZO.md), con accesos separados. El proxy del host de empleados debe admitir `/cashier` y `/cashier/` además de las rutas existentes (referencia: `docker/web-sites/Caddyfile.waiter`). Verificá HTTPS desde el teléfono; no uses una dirección de loopback en el QR.
+Las pestañas en el escritorio no necesitan el servicio móvil. El teléfono reutiliza el [conector del Modo Mozo](MODO_MOZO.md), con accesos separados. Primero actualizá el servicio de personal y después habilitá `/cashier` y `/cashier/` en `pedidos.deltanubeweb.com`, nunca en el dominio de cada tienda. Conservá las demás rutas del servidor. Consultá la configuración de [personal](../docker/web-sites/Caddyfile.waiter) o la [combinada con tiendas](../docker/web-sites/Caddyfile.example). Verificá HTTPS desde el teléfono; no uses una dirección de loopback en el QR.
 
 Antes de usarlo en un turno real, probá en una caja de prueba: crear dos borradores, traspasar uno, completar y confirmar desde el teléfono, verificar que el otro siga en espera y que no haya cobros. Comprobá también la salida de una sola comanda en la impresora configurada y la revocación del dispositivo.

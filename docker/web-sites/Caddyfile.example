@@ -1,8 +1,8 @@
 # Containerized edge (shops-edge.override.yml). Merge into the existing Caddyfile:
-# keep ALL other explicit hosts and only ONE pedidos block. Preserve the deployed
-# staff matcher; include /cashier and /cashier/ only with a compatible relay.
+# keep ALL other explicit hosts and only ONE pedidos block. Deploy the staff
+# relay with cashier support before enabling the two cashier paths.
 pedidos.deltanubeweb.com {
-	@waiter path /waiter /waiter/ /v1/waiter/* /v1/waiter-connections
+	@waiter path /waiter /waiter/ /cashier /cashier/ /v1/waiter/* /v1/waiter-connections
 	handle @waiter {
 		reverse_proxy gastronomy-waiter-api:8098
 	}
