@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertIngredientValues, calculateIngredientRecipeCost } from "./ingredient-costs";
-import type { IngredientDto } from "@gastronomy/contracts";
+import { assertIngredientValues, calculateIngredientRecipeCost, createRecipeCostCalculator } from "./ingredient-costs";
+import type { IngredientDto, RecipeIngredientDto } from "@gastronomy/contracts";
 
 const flour: IngredientDto = { id:"flour",name:"Harina",presentation:"Bolsa 16 kg",baseUnit:"KG",presentationQuantityMicros:16_000_000,presentationCostMinor:1_600_000 };
 test("calcula costo proporcional y suma redondeos por ingrediente",()=>{
@@ -27,4 +27,29 @@ test("rechaza cantidades no positivas o no enteras y totales no seguros",()=>{
   assert.throws(()=>assertIngredientValues({...flour,presentationCostMinor:-1}));
   assert.throws(()=>assertIngredientValues({...flour,presentationCostMinor:NaN}));
   assert.throws(()=>assertIngredientValues({...flour,presentationCostMinor:1.5}));
+});
+
+test("reutiliza índice entre recetas sin conservar costos obsoletos", () => {
+  const calc = createRecipeCostCalculator([flour]);
+  const recipeA: RecipeIngredientDto[] = [{ ingredientId: "flour", quantityMicros: 300_000 }];
+  const recipeB: RecipeIngredientDto[] = [{ ingredientId: "flour", quantityMicros: 600_000 }];
+  assert.equal(calc(recipeA), 30_000);
+  assert.equal(calc(recipeB), 60_000);
+  assert.equal(calc(recipeA), 30_000);
+  const refreshed = createRecipeCostCalculator([{ ...flour, presentationCostMinor: 3_200_000 }]);
+  assert.equal(refreshed(recipeA), 60_000);
+  assert.equal(calc(recipeA), 30_000);
+});
+
+test("solo valida ingredientes utilizados", () => {
+  const invalid = { ...flour, id: "unused", presentationQuantityMicros: 0 };
+  assert.equal(
+    createRecipeCostCalculator([flour, invalid])([
+      { ingredientId: "flour", quantityMicros: 300_000 },
+    ]),
+    30_000,
+  );
+  assert.throws(() =>
+    createRecipeCostCalculator([flour, invalid])([{ ingredientId: "unused", quantityMicros: 1 }]),
+  );
 });

@@ -1,5 +1,7 @@
 # Alta automática de la web de pedidos
 
+**16/12/2026 — alcance del piloto.** Ya hay DNS y certificado públicos para `*.deltanubeweb.com`. El POS solicita el alta a Pedidos con una autorización de Licencias; no crea un registro DNS por comercio. Un nombre todavía no asignado devuelve 404. La prueba usa una autoridad separada, no habilita las cuentas de producción.
+
 Ver [operación de la carta: horarios, disponibilidad, combos, sugerencias y envío](PEDIDOS_WEB_OPERACION.md) para la configuración posterior al alta y las pruebas previas a la publicación.
 
 **Actualización local — 14/11/2026:** las licencias nacidas de la prueba pública transmiten una vigencia firmada para el subdominio; al vencer, la carta se pausa y no acepta nuevos pedidos. Una renovación verificada por el POS extiende esa vigencia. Los sitios anteriores sin fecha no cambian; suspensión administrativa y vencimiento no son lo mismo. Ver [Registro y prueba gratuita](REGISTRO_Y_PRUEBA_GRATUITA.md). Sin despliegue realizado.
@@ -34,12 +36,14 @@ Si hay un error, no hace falta volver a elegir el archivo para reintentar mientr
 
 ## Preparación de infraestructura (una vez por plataforma)
 
+Para separar la carta de la conexión de Mozo, combinar el Compose de pedidos con [shops-edge.override.yml](../docker/web-sites/shops-edge.override.yml) bajo el proyecto independiente `gastronomy_shops` y conectar el proxy a `gastronomy_shops_private`. No reemplazar el proyecto de Mozo ni reutilizar su volumen o secreto. El [ejemplo de Caddy](../docker/web-sites/Caddyfile.example) se integra con los hosts existentes, no sustituye el archivo completo. No duplicar el bloque de Pedidos.
+
 Esta guía no activa servicios. **Probar primero en una zona de pruebas y con una licencia piloto.**
 
 - **Dominio y TLS:** inventariar subdominios existentes, en particular `gastronomia` (licencias), y conservar sus registros y rutas exactos. Configurar el comodín `*.deltanubeweb.com` hacia el proxy de tiendas, con certificado que cubra el comodín y renovación probada. Si se usa Let's Encrypt, [DNS-01 admite certificados comodín](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge); la clave del proveedor DNS no debe ir en el POS.
 - **Pedidos:** compilar `pnpm --filter @gastronomy/orders-service... build`. El [Compose de pedidos](../docker/web-sites/compose.yml) usa los artefactos compilados, volumen SQLite persistente y puerto privado. Configurar `WEB_SITE_BASE_DOMAIN=deltanubeweb.com`, `WEB_SITE_SECRET_PATH` (archivo externo legible por el servicio) y `WEB_SITE_RESERVED_SLUGS` (otros nombres existentes o que no se deban vender, separados por comas). No hace falta inventar un comercio en un JSON; si ya existen comercios manuales, conservar su base y su `WEB_ORDERS_CONFIG_FILE`. No arrancar una base nueva encima de un piloto existente.
 - **Licencias:** compilar `pnpm --filter @gastronomy/licensing-service... build`. Incorporar el [override optativo](../docker/licensing/web-sites.override.yml) **además de** la configuración y el panel existentes. Montar el mismo secreto aleatorio de al menos 32 bytes en ambos servicios (`WEB_SITE_PROVISION_SECRET_FILE`). No usar la contraseña del dueño, el token administrativo ni la clave de firma de licencias. No copiar secretos a Git, al navegador, al instalador ni a esta guía.
-- **Proxy:** el [ejemplo Caddy](../docker/web-sites/Caddyfile.example) separa `pedidos.deltanubeweb.com` (API privada por credenciales) de las páginas de clientes. Preservar el Host original; no confiar en `X-Forwarded-Host`. Mantener privadas la base y la herramienta de diseño. Excluir del comodín todos los servicios existentes con rutas explícitas. Si Caddy corre en un contenedor, usar la red privada/alias del servicio en lugar del loopback del ejemplo. Validar la configuración completa antes de recargar el proxy.
+- **Proxy:** el [ejemplo Caddy](../docker/web-sites/Caddyfile.example) separa `pedidos.deltanubeweb.com` (API privada por credenciales) de las páginas de clientes. Preservar el Host original; no confiar en `X-Forwarded-Host`. Mantener privadas la base y la herramienta de diseño. Excluir del comodín todos los servicios existentes con rutas explícitas. El ejemplo usa los alias de los servicios en sus redes privadas; al recrear el proxy, conservar ambas conexiones y el volumen del certificado. Validar la configuración completa antes de recargar el proxy.
 - **POS:** referencia global de API `https://pedidos.deltanubeweb.com`; para un piloto se puede reemplazar con `GASTRONOMY_WEB_PROVISION_URL`. El cliente de pedidos público nunca recibe el token del POS. No mezclar un alta automática con las variables manuales `GASTRONOMY_WEB_ORDERS_*`: [procedimiento del piloto manual](WEB_COMMERCE_POS.md).
 
 ## Diseño exclusivo (operador)

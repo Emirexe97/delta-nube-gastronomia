@@ -3,6 +3,7 @@ import type { BootstrapDto, CustomerDto, OrderDto } from "@gastronomy/contracts"
 import { CreditCard, Receipt } from "@phosphor-icons/react";
 import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
+import { QrCheckout } from "./qr-checkout";
 import "./payment-workspace.css";
 import { useOrderDispatchMutation } from "../api";
 import { rankCustomerSuggestions } from "../customer-suggestions";
@@ -328,19 +329,20 @@ export function PaymentModal({
       onClose={onClose}
       closeDisabled={mutation.isPending}
       title={
-        completeOnPay
+        completeOnPay && !data.qrMode
           ? order.type === "DINE_IN"
             ? "Cobrar y cerrar mesa"
             : "Cobrar y entregar"
           : "Cobrar pedido"
       }
       description={
-        completeOnPay
+        completeOnPay && !data.qrMode
           ? "El cobro y el cierre se guardan como una única operación"
           : undefined
       }
     >
       <div className="pay-workspace">
+      <QrCheckout order={order} open={open} mode={data.qrMode} onClose={onClose} disabled={mutation.isPending}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -840,6 +842,7 @@ export function PaymentModal({
         </div>
         </fieldset>
       </form>
+      </QrCheckout>
       </div>
     </OperationDialog>
   );

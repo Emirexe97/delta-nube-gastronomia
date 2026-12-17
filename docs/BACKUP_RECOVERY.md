@@ -1,5 +1,12 @@
 # Backup y recuperación
 
+## Si se interrumpió el servicio
+
+1. **Si la PC todavía funciona, no restaures de entrada.** Volvé a abrir el POS y revisá el turno, los pedidos y el historial de cobros. Una copia anterior puede dejar afuera ventas posteriores. Si el cobro quedó en duda, cotejá el comprobante o el medio de pago antes de repetirlo.
+2. Si la PC no se recupera, conservá el disco y los archivos originales. Usá una copia del POS guardada **fuera de ese equipo** y seguí [Mudanza a otra PC](#mudanza-a-otra-pc). No copies a mano la base en uso ni borres sus archivos auxiliares.
+3. Al volver a entrar, revisá el efectivo, los últimos cobros y cierres, los pedidos abiertos y los [pendientes por rol](CENTRO_PENDIENTES.md). Una impresión dudosa se contrasta con el papel que recibió cocina. No reimprimas ni vuelvas a cobrar por las dudas.
+4. Verificá impresoras, volvé a vincular los celulares que corresponda y probá la carpeta de copias del destino. No registres ventas de simulación en una caja real.
+
 ## Creación
 
 La opción **Configuración → Copias de seguridad → Crear copia local** utiliza `Database#backup()`.
@@ -18,6 +25,16 @@ Se conservan las últimas **10** copias del programa por equipo y carpeta (entre
 
 La carpeta inicial es `automatic-backups` dentro del perfil del POS. **Elegir carpeta** cambia el destino en esta PC; no mueve las copias anteriores. Usá otra unidad que esté bajo control del negocio. Si se desconecta, reconectala o elegí otra carpeta y usá **Crear copia ahora**. Revisá la fecha, el origen y el archivo. **No vuelvas a cerrar la caja.**
 
+Al cambiar la carpeta se deja de mostrar el éxito de la anterior y se permite la próxima copia diaria aun si ya se hizo una ese día en otro destino. La fecha y antigüedad del panel corresponden a la última creación correcta registrada para esa carpeta, no garantizan que el archivo siga allí. Una carpeta distinta no necesariamente está en otro disco.
+
+## Verificar sin restaurar
+
+En **Configuración → Copias de seguridad** o durante el primer inicio, elegí **Verificar sin restaurar** y seleccioná un archivo propio del negocio. La verificación requiere permiso de configuración; no exige cerrar caja ni autoriza un reemplazo. Está separada de **Restaurar copia**.
+
+- El POS lee una copia temporal privada. Comprueba integridad de SQLite, tablas básicas, versión de esquema, relaciones y lectura de datos de caja. Rechaza, entre otros casos, una versión de datos posterior a la admitida y archivos acompañados de un WAL pendiente.
+- Compará **último cobro**, **último cierre** y **estado de la caja** con los comprobantes. Un turno abierto en el respaldo no es una falla. La modificación del archivo puede cambiar al trasladarlo; no demuestra hasta cuándo hay ventas. Un cobro antiguo tampoco demuestra que la copia sea antigua.
+- No se importan registros, no se migra la copia original y no se inicia una venta. La verificación es un control previo: no sustituye una restauración de prueba. Al restaurar se vuelve a elegir y verificar el archivo; se confirma el resumen del contenido que efectivamente se va a aplicar.
+
 ## Mudanza a otra PC
 
 1. En la PC anterior, terminá los pedidos, cerrá caja, verificá la copia y guardala en otra unidad. Anotá el código de soporte de **Mi cuenta** y no registres más operaciones allí.
@@ -33,8 +50,7 @@ Si el equipo original se perdió, sólo se pueden recuperar los datos de la últ
 1. Cerrá la caja. En Configuración, elegí restaurar e ingresá el PIN propio
    de un administrador activo de **esta instalación**. Con caja abierta, PIN
    pendiente o credenciales inválidas, no se abre el selector ni se cambia la base.
-2. Elegí el archivo. El POS prepara una copia temporal, valida su integridad
-   y las tablas requeridas, y pide confirmación antes de reemplazar datos.
+2. Elegí el archivo. El POS verifica su contenido y pide confirmación antes de reemplazar datos. Si el turno de la copia figura abierto, verificá que sea el esperado. La caja que debe estar cerrada antes de restaurar es la del **destino**.
 3. Si confirmás, guarda y valida un respaldo en
    `recovery/before-restore-…/current.sqlite`. Luego cierra la conexión,
    elimina los archivos WAL/SHM obsoletos y abre la base restaurada.
@@ -45,6 +61,22 @@ Si el equipo original se perdió, sólo se pueden recuperar los datos de la últ
 
 Los handlers IPC consultan los servicios actuales en cada invocación, de modo
 que después de restaurar no conservan referencias a la conexión cerrada.
+
+## Ensayo reproducible sin caja real
+
+Con el POS y los servicios locales compilados y SQLite preparado para Electron, ejecutá desde la raíz:
+
+```powershell
+pnpm exec playwright test tests/e2e/pc-migration.spec.ts tests/e2e/pos-resilience.spec.ts --workers=1 --trace=off --output=tmp/qa-vuelta-a-operar
+```
+
+El primer caso usa dos perfiles descartables, una carpeta temporal independiente como unidad extraíble simulada y una autoridad de licencias local. Prueba desconexión durante el cierre, reintento, autorización de traslado, restauración en primer inicio, reinicio y venta en efectivo ficticia. Genera `vuelta-a-operar.json`:
+
+- `backupAgeAtRestoreMs`: desde la creación correcta registrada por el coordinador hasta iniciar la restauración autorizada.
+- `destinationStartToFirstSaleMs`: desde iniciar el POS de destino para pedir el traslado hasta la respuesta del primer cobro, incluida la aprobación de prueba.
+- `restoreToFirstSaleMs`: desde enviar el PIN válido para restaurar hasta la respuesta del primer cobro, incluido otro reinicio.
+
+El segundo caso comprueba cortes antes y después de guardar un pago, trabajo sin red, rechazo de una copia dañada y recuperación de otro perfil. Genera `resiliencia.json`. Son tiempos de automatización en una sola PC, sin instalación física, esperas de soporte real ni pagos bancarios. Para un ensayo real, medí también la demora hasta disponer del equipo, la última copia y la autorización.
 
 ## Recomendaciones operativas
 

@@ -1544,4 +1544,149 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
       END;
     `,
   },
+  {
+    version: 66,
+    name: "optional_dynamic_qr_payments",
+    sql: `
+      CREATE TABLE mp_qr_intents (
+        id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+        cash_session_id TEXT NOT NULL REFERENCES cash_sessions(id),
+        actor_id TEXT NOT NULL REFERENCES users(id), order_version INTEGER NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK(amount_minor>0), test INTEGER NOT NULL CHECK(test IN (0,1)),
+        seller_id TEXT NOT NULL, pos_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('CREATING','PENDING','PAID','TEST_APPROVED','CANCELED','EXPIRED','REJECTED')),
+        remote_id TEXT UNIQUE, transaction_id TEXT UNIQUE, payment_ref TEXT UNIQUE,
+        qr_data TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        local_payment_id TEXT UNIQUE REFERENCES payments(id),
+        release_source TEXT UNIQUE, released_at TEXT, net_minor INTEGER,
+        reconciled_at TEXT, reconciled_by TEXT REFERENCES users(id)
+      );
+      CREATE UNIQUE INDEX mp_qr_active ON mp_qr_intents(order_id) WHERE state IN ('CREATING','PENDING');
+      CREATE INDEX mp_qr_recent ON mp_qr_intents(created_at DESC);
+      CREATE TRIGGER mp_qr_order_guard BEFORE UPDATE OF version, total_minor, paid_minor, lifecycle_status, operational_status ON orders
+      WHEN EXISTS(SELECT 1 FROM mp_qr_intents WHERE order_id=OLD.id AND state IN ('CREATING','PENDING'))
+      BEGIN SELECT RAISE(ABORT,'Hay un QR pendiente. Consultá o cancelá el QR antes de modificar o cobrar el pedido.'); END;
+      CREATE TRIGGER mp_qr_cash_guard BEFORE UPDATE OF status ON cash_sessions
+      WHEN NEW.status='CLOSED' AND EXISTS(SELECT 1 FROM mp_qr_intents WHERE cash_session_id=OLD.id AND state IN ('CREATING','PENDING'))
+      BEGIN SELECT RAISE(ABORT,'Hay cobros QR pendientes. Revisalos antes de cerrar la caja.'); END;
+      CREATE TRIGGER mp_qr_refund_guard BEFORE INSERT ON payment_refunds
+      WHEN EXISTS(SELECT 1 FROM mp_qr_intents WHERE local_payment_id=NEW.payment_id)
+      BEGIN SELECT RAISE(ABORT,'Este cobro es de Mercado Pago. No se admite una devolución solo local.'); END;
+      CREATE TRIGGER mp_qr_void_guard BEFORE UPDATE OF voided_at ON payments
+      WHEN NEW.voided_at IS NOT NULL AND EXISTS(SELECT 1 FROM mp_qr_intents WHERE local_payment_id=OLD.id)
+      BEGIN SELECT RAISE(ABORT,'Este cobro es de Mercado Pago. No se puede anular solo en caja.'); END;
+    `,
+  },
+  {
+    version: 67,
+    name: "fiscal_vat_snapshots",
+    sql: `
+      CREATE TABLE fiscal_vat_rules (
+        kind TEXT NOT NULL CHECK(kind IN ('PRODUCT','MODIFIER','DELIVERY')),
+        subject_id TEXT NOT NULL,
+        code TEXT NOT NULL CHECK(code IN ('IVA_0','IVA_2_5','IVA_5','IVA_10_5','IVA_21','IVA_27','EXEMPT','NON_TAXED')),
+        PRIMARY KEY(kind, subject_id)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER fiscal_vat_remove_product AFTER DELETE ON products
+      BEGIN DELETE FROM fiscal_vat_rules WHERE kind='PRODUCT' AND subject_id=OLD.id; END;
+      CREATE TRIGGER fiscal_vat_remove_modifier AFTER DELETE ON modifiers
+      BEGIN DELETE FROM fiscal_vat_rules WHERE kind='MODIFIER' AND subject_id=OLD.id; END;
+      -- Never backfill previous sales with the current catalog.
+      ALTER TABLE order_items ADD COLUMN fiscal_vat_snapshot TEXT;
+      ALTER TABLE order_item_modifiers ADD COLUMN fiscal_vat_snapshot TEXT;
+      ALTER TABLE orders ADD COLUMN delivery_vat_snapshot TEXT;
+    `,
+  },
+  {
+    version: 68,
+    name: "isolated_fiscal_simulator",
+    sql: `
+      -- Local exercise only. These counters and answers are never fiscal records.
+      CREATE TABLE fiscal_sim_attempts (
+        id TEXT PRIMARY KEY,
+        environment TEXT NOT NULL DEFAULT 'SIMULATION' CHECK(environment='SIMULATION'),
+        order_id TEXT NOT NULL, order_number INTEGER NOT NULL, order_version INTEGER NOT NULL,
+        issuer_key TEXT NOT NULL, point INTEGER NOT NULL CHECK(point BETWEEN 1 AND 99999),
+        class TEXT NOT NULL CHECK(class IN ('A','B','C')), serial INTEGER NOT NULL CHECK(serial>0),
+        amount_minor INTEGER NOT NULL CHECK(amount_minor>0), request_tag TEXT NOT NULL,
+        scenario TEXT NOT NULL CHECK(scenario IN ('APPROVE','REJECT','OFFLINE','TIMEOUT')),
+        state TEXT NOT NULL CHECK(state IN ('PENDING','AUTHORIZED','REJECTED','NOT_FOUND','MISMATCH')),
+        retry_of TEXT UNIQUE REFERENCES fiscal_sim_attempts(id),
+        actor_id TEXT NOT NULL, resolved_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX fiscal_sim_order_history ON fiscal_sim_attempts(order_id);
+      CREATE INDEX fiscal_sim_by_state ON fiscal_sim_attempts(state);
+      CREATE UNIQUE INDEX fiscal_sim_one_per_order ON fiscal_sim_attempts(order_id)
+        WHERE state IN ('PENDING','AUTHORIZED','MISMATCH');
+      CREATE UNIQUE INDEX fiscal_sim_serial ON fiscal_sim_attempts(issuer_key,point,class,serial)
+        WHERE state IN ('PENDING','AUTHORIZED','MISMATCH');
+      CREATE UNIQUE INDEX fiscal_sim_wait ON fiscal_sim_attempts(issuer_key,point,class)
+        WHERE state IN ('PENDING','MISMATCH');
+      -- Independent copy of the simulated service's response. A committed
+      -- answer may exist even if the POS never received it.
+      CREATE TABLE fiscal_sim_responses (
+        attempt_id TEXT PRIMARY KEY REFERENCES fiscal_sim_attempts(id),
+        issuer_key TEXT NOT NULL, point INTEGER NOT NULL, class TEXT NOT NULL, serial INTEGER NOT NULL,
+        order_id TEXT NOT NULL, amount_minor INTEGER NOT NULL, request_tag TEXT NOT NULL,
+        result TEXT NOT NULL CHECK(result IN ('AUTHORIZED','REJECTED'))
+      );
+      CREATE UNIQUE INDEX fiscal_sim_remote_serial ON fiscal_sim_responses(issuer_key,point,class,serial)
+        WHERE result='AUTHORIZED';
+      CREATE UNIQUE INDEX fiscal_sim_remote_order ON fiscal_sim_responses(order_id) WHERE result='AUTHORIZED';
+    `,
+  },
+  {
+    version: 69,
+    name: "fiscal_sim_documents_and_staff",
+    sql: `
+      CREATE TABLE fiscal_user_permissions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        permission_code TEXT NOT NULL CHECK(permission_code IN ('fiscal.history','fiscal.simulate','fiscal.reprint','fiscal.credit')),
+        allowed INTEGER NOT NULL CHECK(allowed IN (0,1)),
+        PRIMARY KEY(user_id, permission_code)
+      ) WITHOUT ROWID;
+      CREATE TABLE fiscal_sim_snapshots (
+        attempt_id TEXT PRIMARY KEY REFERENCES fiscal_sim_attempts(id),
+        snapshot_json TEXT NOT NULL
+      );
+      CREATE TABLE fiscal_sim_credits (
+        id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
+        invoice_id TEXT NOT NULL REFERENCES fiscal_sim_attempts(id),
+        issuer_key TEXT NOT NULL, point INTEGER NOT NULL, class TEXT NOT NULL,
+        serial INTEGER NOT NULL CHECK(serial>0),
+        expected_balance INTEGER NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK(amount_minor BETWEEN 1 AND expected_balance),
+        reason TEXT NOT NULL CHECK(reason IN ('RETURN','PRICE','CANCEL')),
+        actor_id TEXT NOT NULL, created_at TEXT NOT NULL,
+        UNIQUE(issuer_key,point,class,serial)
+      );
+      CREATE INDEX fiscal_credit_origin ON fiscal_sim_credits(invoice_id);
+      CREATE INDEX fiscal_credit_date ON fiscal_sim_credits(created_at DESC, id DESC);
+      CREATE INDEX fiscal_invoice_date ON fiscal_sim_attempts(created_at DESC, id DESC);
+      CREATE INDEX fiscal_invoice_number ON fiscal_sim_attempts(order_number);
+      CREATE TABLE fiscal_sim_copies (
+        id TEXT PRIMARY KEY, document_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('PREVIEW','PRINTED','CANCELED','FAILED')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX fiscal_copy_origin ON fiscal_sim_copies(document_id,status);
+    `,
+  },
+  {
+    version: 70,
+    name: "fiscal_sim_deposits_and_price_shares",
+    sql: `
+      ALTER TABLE order_items ADD COLUMN fiscal_parts_json TEXT;
+      ALTER TABLE fiscal_sim_attempts ADD COLUMN stage TEXT NOT NULL DEFAULT 'SALE' CHECK(stage IN ('SALE','DEPOSIT'));
+      ALTER TABLE fiscal_sim_attempts ADD COLUMN deposit_minor INTEGER NOT NULL DEFAULT 0 CHECK(deposit_minor>=0);
+      ALTER TABLE fiscal_sim_attempts ADD COLUMN deposit_origin TEXT REFERENCES fiscal_sim_attempts(id);
+      ALTER TABLE fiscal_sim_attempts ADD COLUMN deposit_tag TEXT;
+      ALTER TABLE fiscal_sim_responses ADD COLUMN stage TEXT NOT NULL DEFAULT 'SALE' CHECK(stage IN ('SALE','DEPOSIT'));
+      DROP INDEX fiscal_sim_one_per_order;
+      DROP INDEX fiscal_sim_remote_order;
+      CREATE UNIQUE INDEX fiscal_sim_one_per_order ON fiscal_sim_attempts(order_id,stage)
+        WHERE state IN ('PENDING','AUTHORIZED','MISMATCH');
+      CREATE UNIQUE INDEX fiscal_sim_remote_order ON fiscal_sim_responses(order_id,stage) WHERE result='AUTHORIZED';
+    `,
+  },
 ];

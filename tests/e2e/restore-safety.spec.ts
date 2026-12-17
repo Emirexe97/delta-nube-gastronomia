@@ -73,16 +73,17 @@ async function stubNativeDialogs(options: {
         filePaths: options.canceled ? [] : [options.source ?? backup],
       });
       (globalThis as any).__us24DialogCalls = [];
-      dialog.showMessageBox = async (_window: unknown, details: any) => {
+      dialog.showMessageBox = async (...args: unknown[]) => {
+        const details = args.at(-1) as { type: string };
         (globalThis as any).__us24DialogCalls.push(details);
         if (details.type === "warning") {
           if (options.deferConfirmation)
-            return await new Promise((resolve) => {
+            return await new Promise<{ response: number; checkboxChecked: boolean }>((resolve) => {
               (globalThis as any).__us24ResolveConfirmation = resolve;
             });
-          return { response: options.confirmResult ?? 0 };
+          return { response: options.confirmResult ?? 0, checkboxChecked: false };
         }
-        return { response: 0 };
+        return { response: 0, checkboxChecked: false };
       };
     },
     { profile, backup, ...options },
@@ -213,6 +214,55 @@ async function customerInSqlite(file: string, name: string) {
     { profile, file, name, nativeModule },
   );
 }
+
+test("inspection refuses an operator without settings permission before selecting a file", async () => {
+  await stubNativeDialogs({ canceled: true });
+  await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const waiter = await api.createUser({ fullName: "QA Mozo", roleCode: "WAITER", pin: "274815", authorizerPin: "748259" });
+    await api.switchOperator!({ userId: waiter.id, pin: "274815" });
+  });
+  await expect(page.evaluate(() => window.gastronomy.inspectBackup!())).rejects.toThrow(/permiso/i);
+  await assertNoStaging();
+});
+
+test("inspection can be canceled, reads only a snapshot and never authorizes a later restore", async () => {
+  await createBackup();
+  const bytes = await readFile(backup);
+  await stubNativeDialogs({ canceled: true });
+  expect(await page.evaluate(() => window.gastronomy.inspectBackup!())).toBeNull();
+  await stubNativeDialogs({ source: backup, confirmResult: 1 });
+  const check = await page.evaluate(() => window.gastronomy.inspectBackup!());
+  expect(check).toEqual({
+    fileName: "restore-source.sqlite", modifiedAt: expect.any(String), sizeBytes: bytes.length,
+    cashOpen: false, lastPaymentAt: null, lastClosedAt: null,
+  });
+  expect((await readFile(backup)).equals(bytes)).toBe(true);
+  await writeFile(backup, bytes.subarray(0, 64));
+  await expect(page.evaluate(() => window.gastronomy.inspectBackup!())).rejects.toThrow(/copia/i);
+  await expect(page.evaluate(() => window.gastronomy.restoreBackup("748259"))).rejects.toThrow();
+  expect(await customers("Registro anterior US24")).toHaveLength(1);
+  expect(await app.evaluate(() => (globalThis as any).__us24DialogCalls)).toEqual([]);
+  expect(await recoveryFiles()).toHaveLength(0);
+  await assertNoStaging();
+});
+
+test("inspection and confirmation warn about an open shift in the source, not the destination", async () => {
+  await page.evaluate(() => window.gastronomy.openCashSession({ openingAmountMinor: 10_000 }));
+  await createBackup();
+  await stubNativeDialogs({ source: backup, confirmResult: 0 });
+  expect(await page.evaluate(() => window.gastronomy.inspectBackup!())).toMatchObject({ cashOpen: true });
+  await page.evaluate(async () => {
+    await window.gastronomy.closeCashSession({ countedAmountMinor: 10_000, closingFloatAmountMinor: 10_000 });
+    await window.gastronomy.getAutomaticBackups!();
+  });
+  expect(await page.evaluate(() => window.gastronomy.restoreBackup("748259"))).toMatchObject({ restored: false });
+  const calls = await app.evaluate(() => (globalThis as any).__us24DialogCalls);
+  expect(calls[0].detail).toMatch(/caja abierta/i);
+  expect(calls[0].detail).toMatch(/Último cobro registrado/);
+  expect(await recoveryFiles()).toHaveLength(0);
+  await assertNoStaging();
+});
 
 test("canceling source selection does not modify the live database", async () => {
   await page.evaluate(() =>
@@ -380,7 +430,10 @@ test("SQLite source that passes integrity but has malformed schema rolls back af
       const db = new Database(malformed);
       try {
         db.exec(
-          "CREATE TABLE schema_migrations(version TEXT); CREATE TABLE orders(id TEXT); CREATE TABLE users(id TEXT); CREATE TABLE audit_log(id TEXT);",
+          // Pass the read-only preview but fail on migration/open, exercising the rollback itself.
+          "CREATE TABLE schema_migrations(version INTEGER); INSERT INTO schema_migrations VALUES (1);" +
+          "CREATE TABLE cash_sessions(status TEXT, closed_at TEXT); CREATE TABLE payments(created_at TEXT);" +
+          "CREATE TABLE orders(id TEXT); CREATE TABLE users(id TEXT); CREATE TABLE audit_log(id TEXT);",
         );
       } finally {
         db.close();
@@ -498,7 +551,7 @@ test("source changed while confirmation is open restores the staged bytes, not t
   expect(resolvePath).toBe(true);
   await writeFile(backup, "source changed after staging");
   await app.evaluate(() =>
-    (globalThis as any).__us24ResolveConfirmation({ response: 1 }),
+    (globalThis as any).__us24ResolveConfirmation({ response: 1, checkboxChecked: false }),
   );
   const result = await page.evaluate(() => (window as any).__restoreInFlight);
   expect(result.restored).toBe(true);
@@ -611,7 +664,7 @@ test("restore is single-flight and refuses other IPC writes until confirmation r
     ),
   ).toBeFalsy();
   await app.evaluate(() =>
-    (globalThis as any).__us24ResolveConfirmation({ response: 0 }),
+    (globalThis as any).__us24ResolveConfirmation({ response: 0, checkboxChecked: false }),
   );
   const first = await page.evaluate(() => (window as any).__restoreInFlight);
   expect(first.restored).toBe(false);
@@ -700,7 +753,7 @@ test("restore refuses to start while an existing backup operation is active", as
         throw new Error("Backup destination outside disposable profile");
       (globalThis as any).__us24ResolveSave = undefined;
       dialog.showSaveDialog = async () =>
-        await new Promise((resolve) => {
+        await new Promise<{ canceled: boolean; filePath: string }>((resolve) => {
           (globalThis as any).__us24ResolveSave = resolve;
         });
     },

@@ -371,6 +371,7 @@ export interface GastronomyRepository {
     authorizerPin: string;
   }): ProductDto;
   createUser(input: {
+    fiscalAccess?: import("@gastronomy/contracts").FiscalAccess[];
     staffNumber?: number;
     fullName: string;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";
@@ -383,6 +384,7 @@ export interface GastronomyRepository {
     authorizerPin: string;
   }): import("@gastronomy/contracts").UserDto;
   updateUser(input: {
+    fiscalAccess?: import("@gastronomy/contracts").FiscalAccess[];
     userId: Id;
     staffNumber?: number;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";

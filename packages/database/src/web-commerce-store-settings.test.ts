@@ -39,6 +39,36 @@ test("snapshot publishes counted quantities only with both stock controls and re
   assert.ok(!repo.getWebCommerceCatalogSnapshot().products.some(row => row.productRef === id));
 }));
 
+test("multiple intervals and exceptions survive reopening, publish and advance one catalog revision", () => fixture((repo, path) => {
+  const policy = {
+    paused: false, pauseOffline: true, delivery: null, upsells: [],
+    weeklyHours: [
+      {day: 5, open: "12:00", close: "15:00"},
+      {day: 5, open: "19:00", close: "02:00"},
+    ],
+    dateExceptions: [
+      {date: "2026-12-25", hours: []},
+      {date: "2026-12-31", hours: [{open: "12:00", close: "16:00"}]},
+    ],
+  };
+  const before = repo.getWebCommerceCatalogRevision();
+  repo.saveWebStorePolicy(policy);
+  const saved = repo.getWebCommerceCatalogRevision();
+  assert.equal(saved, before + 1);
+  assert.deepEqual(repo.getWebCommerceCatalogSnapshot().policy, policy);
+  assert.throws(() => repo.saveWebStorePolicy({
+    ...policy, dateExceptions: [{date: "2026-02-30", hours: []}],
+  }), /fecha/);
+  assert.equal(repo.getWebCommerceCatalogRevision(), saved);
+  repo.close();
+  const reopened = new SqliteGastronomyRepository(path);
+  try {
+    assert.deepEqual(reopened.getWebStorePolicy(), policy);
+    reopened.saveWebStorePolicy({...policy, dateExceptions: [policy.dateExceptions[0]!]});
+    assert.equal(reopened.getWebCommerceCatalogRevision(), saved + 1);
+  } finally { reopened.close(); }
+}));
+
 test("store policy persists and appears only after configuration; snoozes exclude without changing stock", () => fixture((repo, path) => {
   const id = "starter-gaseosa";
   repo.setWebPublication({ productId: id, enabled: true });

@@ -4,9 +4,10 @@
   --cfg-line: #d1dce1;
   --cfg-accent: #98411f;
   --cfg-bg: #f4f6f8;
-  max-width: 1520px;
+  max-width: 1500px;
   margin: auto;
-  padding: 0 6px 20px;
+  scroll-margin-top: 1.25rem;
+  padding-bottom: 20px;
   min-width: 0;
   color: var(--cfg-ink);
   font-size: 13px;
@@ -21,20 +22,35 @@
 .cfg-tile-icon,
 .cfg-module-row,
 .cfg-module-row > div,
-.cfg-tabs button,
 .cfg-halves-toggle {
   display: flex;
   align-items: center;
 }
 .cfg-head {
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 0 15px;
-  border-bottom: 1px solid var(--cfg-line);
-  margin-bottom: 15px;
+  gap: 10px 16px;
+  padding-bottom: 10px;
   background: var(--cfg-bg);
 }
-.cfg-group-title,
+/* Keep the longer settings list balanced instead of leaving Tutorial alone. */
+@container workspace-tabs (max-width: 1050px) {
+  .cfg-head .workspace-tabs button {
+    gap: 5px;
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}
+@container workspace-tabs (max-width: 930px) {
+  .cfg-head .workspace-tabs button {
+    min-width: 17%;
+  }
+}
+@container workspace-tabs (max-width: 560px) {
+  .cfg-head .workspace-tabs button {
+    min-width: 28%;
+  }
+}
 .cfg-mini-title {
   font-size: 12px;
   line-height: 1.4;
@@ -92,74 +108,12 @@
   color: #2d5368;
   overflow-wrap: anywhere;
 }
-.cfg-workspace {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-.cfg-menu,
 .cfg-page .cfg-tile {
   min-width: 0;
   border: 1px solid var(--cfg-line);
   border-radius: 9px;
   background: white;
   box-shadow: none;
-}
-.cfg-menu {
-  position: sticky;
-  top: 0;
-  overflow: hidden;
-  padding-bottom: 9px;
-}
-.cfg-menu-title {
-  background: #f0f4f5;
-  border-bottom: 1px solid var(--cfg-line);
-  padding: 11px 13px;
-  color: var(--cfg-ink);
-  font-size: 14px;
-  letter-spacing: -0.02em;
-  font-weight: 680;
-}
-.cfg-group-title {
-  color: #576f7d;
-  font-size: 12px;
-  margin: 11px 7px 6px;
-}
-.cfg-tabs {
-  padding: 0 6px;
-}
-.cfg-menu-group + .cfg-menu-group {
-  border-top: 1px solid #e0e8eb;
-  margin-top: 7px;
-}
-.cfg-tabs button {
-  width: 100%;
-  min-height: 33px;
-  gap: 8px;
-  padding: 5px 9px;
-  border-radius: 5px;
-  border-left: 3px solid transparent;
-  color: #405968;
-  text-align: left;
-  font-size: 12px;
-  font-weight: 590;
-  cursor: pointer;
-}
-.cfg-tabs button:hover {
-  background: #f4f7f8;
-}
-.cfg-tabs button[aria-selected="true"] {
-  background: #fbf1e8;
-  border-left-color: #a54925;
-  color: #8c3b1d;
-  font-weight: 700;
-}
-.cfg-tabs button svg {
-  flex: none;
-}
-.cfg-body {
-  min-width: 0;
 }
 .cfg-overview {
   display: grid;
@@ -373,15 +327,8 @@
     top: -1.25rem;
     z-index: 9;
   }
-  .cfg-menu {
-    top: 76px;
-  }
 }
 @media (max-width: 1199px) {
-  .cfg-workspace {
-    grid-template-columns: 158px minmax(0, 1fr);
-    gap: 11px;
-  }
   .cfg-overview {
     gap: 10px;
   }
@@ -400,51 +347,9 @@
     gap: 3px;
   }
 }
-@media (max-width: 940px) {
-  .cfg-menu {
-    position: static;
-  }
-  .cfg-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .cfg-menu-title {
-    display: none;
-  }
-  .cfg-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    padding: 6px;
-  }
-  .cfg-menu-group {
-    display: contents;
-  }
-  .cfg-group-title {
-    display: none;
-  }
-  .cfg-tabs button {
-    width: auto;
-    border-left: 0;
-    border-bottom: 2px solid transparent;
-    min-height: 31px;
-  }
-  .cfg-tabs button[aria-selected="true"] {
-    border-bottom-color: #a54925;
-  }
-  .cfg-menu {
-    padding-bottom: 0;
-  }
-  .cfg-head {
-    position: static;
-  }
-}
 @media (max-width: 760px) {
-  .cfg-page {
-    padding-inline: 0;
-  }
   .cfg-head {
     align-items: flex-start;
-    flex-wrap: wrap;
     gap: 8px;
   }
   .cfg-savebox {
@@ -471,11 +376,6 @@
 @media (max-width: 490px) {
   .cfg-halves {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .cfg-tabs button {
-    padding: 5px 6px;
-    font-size: 12px;
-    gap: 4px;
   }
   .cfg-savebox {
     flex-wrap: wrap;

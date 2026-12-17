@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { SqliteGastronomyRepository } from "./sqlite-repository";
+import { rewindPurchaseTestSchema } from "./purchase-migration-test-helper";
 
 function withRepository(run: (repository: SqliteGastronomyRepository) => void) {
   const path = join(tmpdir(), `waiter-mobile-${randomUUID()}.sqlite`);
@@ -15,6 +16,32 @@ function withRepository(run: (repository: SqliteGastronomyRepository) => void) {
     for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
   }
 }
+
+test("upgrading v64 keeps a shift-bound waiter session but invalidates unused QR codes", () => {
+  withRepository((repository) => {
+    const path = repository.db.name;
+    repository.openCashSession({ openingAmountMinor: 0 });
+    const waiter = repository.createUser({
+      fullName: "Moza Uno", roleCode: "WAITER", pin: "1357", authorizerPin: "2468",
+    });
+    const { challengeId } = repository.createWaiterChallenge(waiter.id);
+    const paired = repository.pairWaiterSession({ challengeId, pin: "1357" });
+    const pending = repository.createWaiterChallenge(waiter.id);
+    rewindPurchaseTestSchema(repository.db, 64);
+    repository.close();
+
+    const upgraded = configuredTestRepository(path, {});
+    try {
+      assert.equal(upgraded.getWaiterSessionState(paired.sessionToken).waiter.id, waiter.id);
+      assert.throws(
+        () => upgraded.pairWaiterSession({ challengeId: pending.challengeId, pin: "1357" }),
+        /venció o fue bloqueado/,
+      );
+    } finally {
+      upgraded.close();
+    }
+  });
+});
 
 test("waiter challenge is short-lived, pairing binds a real waiter to the open shift, and revoke invalidates token", () => {
   withRepository((repository) => {

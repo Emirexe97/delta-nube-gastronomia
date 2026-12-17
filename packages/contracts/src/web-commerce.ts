@@ -1,5 +1,12 @@
 import type { OrderDto } from "./index";
 import type { WebOrderRecord, WebStorePolicy } from "@gastronomy/web-orders";
+export {
+  MAX_DAILY_RANGES,
+  MAX_DATE_EXCEPTIONS,
+  validateWebSchedule,
+  type WebDateException,
+  type WebTimeRange,
+} from "@gastronomy/web-orders/schedule";
 export type {
   WebOrderRecord,
   WebStorePolicy,
@@ -32,6 +39,20 @@ export interface WebSyncStatus {
   state: "UNCONFIGURED" | "PENDING" | "SYNCING" | "SYNCED" | "ERROR";
   lastSyncedAt: string | null;
   message: string;
+}
+export interface WebInboxReception {
+  state: "WAITING" | "CURRENT" | "PARTIAL" | "ERROR";
+  /** Last complete inbound poll, never the time of a catalog publish or a local read. */
+  lastCheckedAt: string | null;
+}
+export type WebPendingReference = Pick<WebOrderRecord, "id" | "reference" | "createdAt">;
+export interface WebInboxSnapshot {
+  reception: WebInboxReception;
+  pendingCount: number;
+  /** Only when the shift's pending center is open. No customer or cart data. */
+  pending?: WebPendingReference[];
+  /** Omitted from count-only reads to avoid transferring customer details. */
+  entries?: WebInboxEntry[];
 }
 export interface WebSiteStatus {
   state: "UNCONFIGURED" | "NOT_REGISTERED" | "PENDING" | "ACTIVE" | "ERROR";
@@ -99,6 +120,8 @@ export interface WebCommerceApi {
   }): Promise<void>;
   getWebSyncStatus(): Promise<WebSyncStatus>;
   retryWebSync(): Promise<WebSyncStatus>;
+  /** A null snapshot means no store is configured, not an empty remote inbox. */
+  getWebInboxSnapshot(input: { includeEntries: boolean; includePending?: boolean }): Promise<WebInboxSnapshot | null>;
   listWebOrders(): Promise<WebInboxEntry[]>;
   saveWebOrderDraft(input: {
     id: string;

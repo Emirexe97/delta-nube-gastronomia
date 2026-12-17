@@ -20,9 +20,48 @@ async function listen(server: Server, port = 0) {
   return (server.address() as AddressInfo).port;
 }
 
+test("la bandeja sin tienda o con error de lectura local no muestra un cero", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "gastronomy-inbox-off-"));
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchConfiguredPos({
+      args: ["apps/desktop-shell", "--user-data-dir=" + profile],
+      env: {
+        ...process.env,
+        GASTRONOMY_WEB_ORDERS_URL: "",
+        GASTRONOMY_WEB_ORDERS_STORE_ID: "",
+        GASTRONOMY_WEB_ORDERS_TOKEN: "",
+      },
+    });
+    const pos = await app.firstWindow();
+    await pos.getByRole("link", { name: "Pedidos", exact: true }).click();
+    const tab = pos.getByRole("tab", { name: /Pedidos web/ });
+    await expect(tab).toContainText("Sin configurar");
+    await expect(tab.locator(".dispatch-inbox-count")).toHaveCount(0);
+    await tab.click();
+    await expect(pos.getByText("Esta caja no tiene una tienda web vinculada.")).toBeVisible();
+    // Fail the local read in this disposable process, independently of HTTP.
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("gastronomy:getWebInboxSnapshot");
+      ipcMain.handle("gastronomy:getWebInboxSnapshot", () => {
+        throw new Error("Fallo de lectura simulado");
+      });
+    });
+    await pos.getByRole("button", { name: "Actualizar solicitudes" }).click();
+    await expect(tab).toContainText("Sin actualizar");
+    await expect(tab.locator(".dispatch-inbox-count")).toHaveCount(0);
+    await expect(pos.getByText("No se pudo leer la bandeja de esta caja.")).toBeVisible();
+    await expect(pos.getByText("No hay solicitudes web.")).toHaveCount(0);
+  } finally {
+    await app?.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+  }
+});
+
 test("carta pública de un POS → edición en Pedidos → una comanda sin cobro", async ({
   page: shopPage,
 }) => {
+  test.setTimeout(120_000); // Includes two disconnects and a full background polling interval.
   const { createOrdersServer } =
     await import("../../apps/orders-service/dist/server.js");
   const { createStorefrontServer } =
@@ -46,7 +85,12 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
   let app: ElectronApplication | undefined;
   let shop: ReturnType<typeof createStorefrontServer> | undefined;
   try {
-    const ordersUrl = "http://127.0.0.1:" + (await listen(orders.server));
+    const ordersPort = await listen(orders.server);
+    const ordersUrl = "http://127.0.0.1:" + ordersPort;
+    const disconnectOrders = () => new Promise<void>((resolve) => {
+      orders.server.close(() => resolve());
+      orders.server.closeAllConnections();
+    });
     const socket = createServer();
     const port = await listen(socket);
     await new Promise<void>((ok) => socket.close(() => ok()));
@@ -142,6 +186,34 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
         { timeout: 25000 },
       )
       .toBe(120000);
+    await pos.evaluate(() => window.gastronomy.retryWebSync());
+    await pos.getByRole("link", { name: "Pedidos", exact: true }).click();
+    const webTab = pos.getByRole("tab", { name: /Pedidos web/ });
+    const count = webTab.locator(".dispatch-inbox-count");
+    const refresh = pos.getByRole("button", { name: /Actualizar solicitudes/i });
+    await expect(count).toHaveText("0");
+    await expect(webTab).toContainText(/Al día · \d\d:\d\d:\d\d/);
+    await disconnectOrders();
+    const checked = await pos.evaluate(async () =>
+      (await window.gastronomy.getWebInboxSnapshot({ includeEntries: false }))?.reception.lastCheckedAt,
+    );
+    // SQLite still answers successfully. The background check alone must warn the
+    // cashier on the local tab, without navigation or a manual refresh.
+    await expect(webTab).toContainText("Sin actualizar desde", { timeout: 35_000 });
+    await expect(webTab).toContainText(new Date(checked!).toLocaleTimeString("es-AR", {
+      timeZone: "America/Argentina/Buenos_Aires", hourCycle: "h23",
+    }));
+    await expect(count).toHaveCount(0);
+    await webTab.click();
+    await expect(pos.getByText("Podría haber pedidos nuevos sin recibir.")).toBeVisible();
+    await expect(pos.getByText("No hay solicitudes web.")).toHaveCount(0);
+    await pos.screenshot({ path: test.info().outputPath("bandeja-sin-conexion.png") });
+    await listen(orders.server, ordersPort);
+    await refresh.click();
+    await expect(count).toHaveText("0");
+    await expect(pos.getByText("No hay solicitudes web.")).toBeVisible();
+    await expect(webTab).toContainText("Al día");
+    await pos.screenshot({ path: test.info().outputPath("bandeja-recuperada.png") });
     await shopPage.goto(origin);
     await shopPage
       .getByRole("button", { name: /Agregar/ })
@@ -207,12 +279,18 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
     );
     await pos.reload();
     await pos.getByRole("link", { name: "Pedidos", exact: true }).click();
-    await expect(pos.getByRole("tab", { name: /Pedidos web/ })).toContainText(
-      "1",
-      { timeout: 20000 },
-    );
-    await pos.getByRole("tab", { name: /Pedidos web/ }).click();
-    await pos.getByRole("button", { name: /Cliente de la web/ }).click();
+    await expect(count).toHaveText("1", { timeout: 20000 });
+    const summary = await pos.evaluate(() => window.gastronomy.getWebInboxSnapshot({ includeEntries: false }));
+    expect(summary?.pendingCount).toBe(1);
+    expect(summary).not.toHaveProperty("entries");
+    expect(summary).not.toHaveProperty("pending");
+    const center = pos.getByRole("region", { name: "Centro de pendientes" });
+    await center.getByRole("button", { name: /Pendientes/ }).click();
+    await expect(center.getByText("Caja cerrada · podés revisar")).toBeVisible();
+    await expect(center).not.toContainText("Cliente de la web");
+    await pos.screenshot({ path: test.info().outputPath("centro-web.png"), animations: "disabled" });
+    await center.getByRole("button", { name: /Revisar solicitud · Solicitud WEB-/i }).click();
+    await expect(pos.getByRole("button", { name: /Cliente de la web/ })).toHaveAttribute("aria-pressed", "true");
     const comparison = pos.getByRole("region", { name: "Control de importes" });
     const metric = (label: string) =>
       comparison
@@ -224,6 +302,16 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
     await expect(metric("Diferencia con la web")).toHaveText(/^−\s*\$\s*150$/);
     await pos.getByLabel("Cantidad artículo 1").fill("2");
     await pos.getByLabel("Nota artículo 1").fill("Sin aceitunas");
+    await disconnectOrders();
+    await refresh.click();
+    await expect(webTab).toContainText("Sin actualizar desde");
+    await expect(count).toHaveText("1");
+    await expect(pos.getByText("1 solicitud en esta caja · 1 pendiente")).toBeVisible();
+    await expect(pos.getByLabel("Nota artículo 1")).toHaveValue("Sin aceitunas");
+    await listen(orders.server, ordersPort);
+    await refresh.click();
+    await expect(webTab).toContainText("Al día");
+    await expect(pos.getByLabel("Cantidad artículo 1")).toHaveValue("2");
     // Con la caja cerrada el pedido se puede editar y guardar, pero no
     // confirmar ni crear una comanda.
     const confirmButton = pos.getByRole("button", {
@@ -308,6 +396,9 @@ test("carta pública de un POS → edición en Pedidos → una comanda sin cobro
     });
     expect(result.entry?.original.submission.items[0]?.quantity).toBe(1);
     expect(result.entry?.status).toBe("CONFIRMED");
+    await expect(count).toHaveText("0");
+    await pos.getByRole("tab", { name: "Pedidos del local" }).click();
+    await expect(center).toContainText("Sin pendientes");
     expect(result.again).toBe(false);
     expect(result.orders).toHaveLength(1);
     expect(result.orders[0]).toMatchObject({

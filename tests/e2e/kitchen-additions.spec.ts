@@ -14,7 +14,7 @@ let page: Page;
 let userData = "";
 let currentTableNumber: number | null = null;
 
-async function launch(dineIn = false) {
+async function launch(dineIn = false, narrowPaper = false) {
   currentTableNumber = dineIn ? 61 : null;
   userData = await mkdtemp(join(tmpdir(), "gastronomy-kitchen-additions-"));
   app = await launchConfiguredPos({
@@ -41,7 +41,7 @@ async function launch(dineIn = false) {
     for (const window of BrowserWindow.getAllWindows()) install(window);
   });
 
-  return page.evaluate(async (isDineIn) => {
+  return page.evaluate(async ({ isDineIn, narrowPaper }) => {
     const api = window.gastronomy;
     const data = await api.bootstrap();
     if (!data.cashSession)
@@ -77,12 +77,15 @@ async function launch(dineIn = false) {
       ...data.settings,
       printing: {
         ...data.settings.printing,
-        kitchen: { ...data.settings.printing.kitchen, mode: "SYSTEM_DIALOG" },
+        kitchen: {
+          ...data.settings.printing.kitchen, mode: "SYSTEM_DIALOG",
+          ...(narrowPaper ? { paperWidth: "58mm" as const, autoPaper: false } : {}),
+        },
         bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG" },
       },
     });
     return { orderId: order.id, original, unchanged, added };
-  }, dineIn);
+  }, { isDineIn: dineIn, narrowPaper });
 }
 
 async function openPreview(
@@ -143,7 +146,7 @@ async function finishUiPreview(preview: Page, print: boolean) {
 async function openOrderEditor() {
   await page.reload();
   if (currentTableNumber != null) {
-    await page.getByRole("link", { name: "Salón" }).click();
+    await page.getByRole("link", { name: "Salón", exact: true }).click();
     await page
       .getByRole("button", {
         name: `Abrir pedido de mesa ${currentTableNumber}`,
@@ -311,6 +314,67 @@ test("la reimpresión parcial conserva pendientes al cancelar y luego imprime s�
   await expect(
     confirmation.getByRole("radio", { name: "Comanda completa" }),
   ).toBeChecked();
+});
+
+test("caja propone la modificación y cocina recibe solo bajas, cambios y agregados", async () => {
+  const setup = await launch(true, true);
+  const initial = await openPreview(setup.orderId);
+  await finishPreview(initial, true);
+  await page.evaluate(async ({ orderId, original, added }) => {
+    const api = window.gastronomy;
+    const order = await api.getOrder({ orderId });
+    const itemId = order.items.find((item) => item.productId === original.id)!.id;
+    await api.updateOrderItemQuantity({ orderId, itemId, quantity: 1 });
+    await api.updateOrderItemNotes({ orderId, itemId, notes: "Sin ajo & sin sal" });
+    await api.addOrderItem({ orderId, productId: added.id, quantity: 2 });
+  }, setup);
+  const editor = await openOrderEditor();
+  const openChanges = editor.getByRole("button", { name: /Enviar cambios/ });
+  await openChanges.click();
+  const dialog = page.getByRole("dialog", { name: "Cambios para cocina" });
+  await expect(dialog.getByRole("radio", { name: "Modificaciones" })).toBeChecked();
+  await expect(dialog.getByText("Sin ajo & sin sal", { exact: false })).toBeVisible();
+  await expect(dialog.getByText(setup.unchanged.name, { exact: false })).toHaveCount(0);
+  await dialog.screenshot({ path: test.info().outputPath("kitchen-changes-dialog.png") });
+  for (const print of [false, true]) {
+    if (print)
+      await editor.getByRole("button", { name: /Reintentar comanda|Enviar cambios/ }).click();
+    await dialog.getByRole("button", { name: "Imprimir cambios" }).click();
+    const previewWindow = () =>
+      app.windows().find((w) => w.url().includes("print-preview-controls"));
+    await expect.poll(() => Boolean(previewWindow())).toBe(true);
+    const preview = previewWindow()!;
+    await expect(preview.getByText("MODIFICACIÓN N.º 1", { exact: true })).toBeVisible();
+    await expect(preview.getByText("NO REPETIR EL PEDIDO", { exact: true })).toBeVisible();
+    await expect(preview.getByText(/MESA 61/)).toBeVisible();
+    for (const element of [preview.locator(".kitchen-heading .title"), preview.getByText(/MESA 61/)]) {
+      const fragments = await element.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects().length;
+      });
+      expect(fragments).toBe(1);
+    }
+    const rows = preview.locator(".kitchen-change");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: "CANCELAR" })).toContainText("1× " + setup.original.name);
+    await expect(rows.filter({ hasText: "CAMBIAR" })).toContainText("Sin ajo & sin sal");
+    await expect(rows.filter({ hasText: "AGREGAR" })).toContainText("2× " + setup.added.name);
+    await expect(preview.getByText(setup.unchanged.name, { exact: false })).toHaveCount(0);
+    await expect(preview.locator(".amount, .totals, .reprint")).toHaveCount(0);
+    await preview.screenshot({ path: test.info().outputPath("kitchen-changes-ticket.png") });
+    await finishUiPreview(preview, print);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async (orderId) =>
+            (await window.gastronomy.getOrder({ orderId })).kitchenChanges?.lines.length,
+          setup.orderId,
+        ),
+      )
+      .toBe(print ? 0 : 3);
+  }
+  await expect(editor.getByRole("button", { name: /Reimprimir comanda/ })).toBeVisible();
 });
 
 test("la reimpresión completa incluye todo el pedido y la cuenta no aplica alcance parcial", async () => {

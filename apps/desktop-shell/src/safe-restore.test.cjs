@@ -3,7 +3,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { restoreValidatedCopy } = require("./safe-restore.cjs");
+const { restoreValidatedCopy, withStagedCopy } = require("./safe-restore.cjs");
 
 async function fixture(t) {
   const root = await fs.mkdtemp(
@@ -58,6 +58,33 @@ async function recoveryFiles(parent) {
     .catch((e) => (e.code === "ENOENT" ? [] : Promise.reject(e)));
   return dirs.map((name) => path.join(recoveryRoot, name, "current.sqlite"));
 }
+
+test("inspection reads validated private bytes and never closes, replaces or keeps the source", async (t) => {
+  const paths = await setup(t);
+  let validated;
+  const operations = opts(paths, { validate: (file) => { validated = file; } });
+  const size = await withStagedCopy(operations, async ({ stagedSource, fileName, sizeBytes }) => {
+    assert.equal(stagedSource, validated);
+    assert.notEqual(stagedSource, paths.sourcePath);
+    assert.equal(fileName, "source.sqlite");
+    await fs.writeFile(stagedSource, "private only");
+    return sizeBytes;
+  });
+  assert.equal(size, Buffer.byteLength("replacement-data"));
+  await assert.rejects(withStagedCopy(operations, () => { throw new Error("bad schema"); }), /bad schema/);
+  assert.equal(await fs.readFile(paths.sourcePath, "utf8"), "replacement-data");
+  assert.equal(await fs.readFile(paths.databasePath, "utf8"), "current-data");
+  assert.deepEqual(await fs.readdir(paths.parent), ["current.sqlite"]);
+});
+
+test("neither inspection nor restore accepts a snapshot with a nonempty WAL", async (t) => {
+  const paths = await setup(t);
+  await fs.writeFile(paths.sourcePath + "-wal", "pending");
+  const operations = opts(paths, { confirm: () => assert.fail("unexpected confirmation") });
+  await assert.rejects(withStagedCopy(operations, () => assert.fail()), /datos pendientes/);
+  await assert.rejects(restoreValidatedCopy(operations), /datos pendientes/);
+  assert.deepEqual(await fs.readdir(paths.parent), ["current.sqlite"]);
+});
 
 test("cancel leaves live database untouched and does not close it", async (t) => {
   const paths = await setup(t);

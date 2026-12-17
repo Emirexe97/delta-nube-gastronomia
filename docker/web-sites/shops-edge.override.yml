@@ -1,0 +1,16 @@
+# Only the storefront and authenticated web POS API. No ports on the host.
+# Use a separate Compose project, never the Mozo or licensing project.
+name: gastronomy_shops
+services:
+  orders:
+    image: gastronomy-shops:${SHOPS_RELEASE:?Set SHOPS_RELEASE}
+    ports: !reset []
+    cpus: 0.65
+    mem_limit: 384m
+    networks:
+      stores:
+        aliases: [gastronomy-shops-api]
+networks:
+  stores:
+    name: gastronomy_shops_private
+    internal: true

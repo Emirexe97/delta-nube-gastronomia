@@ -9,7 +9,7 @@
     ".": "./src/index.ts",
     "./web-commerce": "./src/web-commerce.ts"
   },
-  "devDependencies": {
+  "dependencies": {
     "@gastronomy/web-orders": "workspace:*"
   },
   "scripts": {

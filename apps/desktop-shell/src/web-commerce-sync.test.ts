@@ -19,7 +19,7 @@ const catalog = {
     },
   ],
 };
-function setup(overrides: Record<string, unknown> = {}) {
+function setup(overrides: Record<string, unknown> = {}, now = Date.now) {
   const events: string[] = [];
   let cursor = 0;
   const repository = {
@@ -53,6 +53,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   };
   const sync = createWebCommerceSync({
     getRepository: () => repository,
+    now,
     env: { ...env, ...overrides } as NodeJS.ProcessEnv,
     makeClient: (() => client) as any,
   });
@@ -66,6 +67,48 @@ function setup(overrides: Record<string, unknown> = {}) {
     },
   };
 }
+
+test("inbox timestamps only complete polls, even empty ones, and holds the last good time during an outage", async () => {
+  let clock = Date.parse("2026-12-16T12:00:00Z");
+  const { sync, client } = setup({}, () => clock);
+  const emptyPage = async () => ({ orders: [], nextCursor: 0, hasMore: false });
+  client.list = emptyPage;
+  assert.deepEqual(sync.inboxReception(), { state: "WAITING", lastCheckedAt: null });
+  await sync.run();
+  const first = new Date(clock).toISOString();
+  assert.deepEqual(sync.inboxReception(), { state: "CURRENT", lastCheckedAt: first });
+
+  clock += 15_000;
+  client.list = async () => { throw Error("offline"); };
+  await sync.run();
+  assert.deepEqual(sync.inboxReception(), { state: "ERROR", lastCheckedAt: first });
+  client.list = emptyPage;
+  await sync.run(); // Backoff must not clear the warning.
+  assert.deepEqual(sync.inboxReception(), { state: "ERROR", lastCheckedAt: first });
+  await sync.run(true);
+  assert.deepEqual(sync.inboxReception(), {
+    state: "CURRENT", lastCheckedAt: new Date(clock).toISOString(),
+  });
+  sync.invalidate();
+  assert.deepEqual(sync.inboxReception(), { state: "WAITING", lastCheckedAt: null });
+});
+
+test("a first failure or a capped batch is not a completed web inbox check", async () => {
+  const { sync, client } = setup();
+  const list = client.list;
+  client.list = async () => { throw Error("offline"); };
+  await sync.run();
+  assert.deepEqual(sync.inboxReception(), { state: "ERROR", lastCheckedAt: null });
+  client.list = async (after) => ({
+    orders: [{ id: "page-" + after, storeId: "store_a", sequence: after + 1 }],
+    nextCursor: after + 1, hasMore: true,
+  });
+  await sync.run(true);
+  assert.deepEqual(sync.inboxReception(), { state: "PARTIAL", lastCheckedAt: null });
+  client.list = list;
+  await sync.run();
+  assert.equal(sync.inboxReception().state, "CURRENT");
+});
 
 test("sends a decision again after a lost response without dropping the original receipt", async () => {
   const { sync, repository, client, events } = setup();
@@ -89,6 +132,7 @@ test("sends a decision again after a lost response without dropping the original
   });
   assert.equal((await sync.run()).state, "ERROR");
   assert.equal(pending, true);
+  assert.equal(sync.inboxReception().state, "CURRENT");
   assert.equal((await sync.run()).state, "SYNCED");
   assert.equal(pending, false);
   await sync.run();
@@ -262,6 +306,7 @@ test("polls and persists orders when first catalog publish fails, then retries i
   });
   assert.equal((await sync.run()).state, "ERROR");
   assert.equal(persisted, 1);
+  assert.equal(sync.inboxReception().state, "CURRENT");
   failPublish = false;
   assert.equal((await sync.run(true)).state, "SYNCED");
   assert.equal(publishes, 2);
@@ -371,6 +416,7 @@ test("invalidating during a catalog PUT leaves state pending and republishes nex
   sync.invalidate();
   finishPublish();
   assert.equal((await firstRun).state, "PENDING");
+  assert.deepEqual(sync.inboxReception(), { state: "WAITING", lastCheckedAt: null });
   assert.equal(sync.status().state, "PENDING");
   assert.equal((await sync.run()).state, "SYNCED");
   assert.equal(publishCount, 2);

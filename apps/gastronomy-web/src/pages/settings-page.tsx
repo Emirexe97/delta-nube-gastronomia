@@ -36,23 +36,26 @@ import { WaiterDeskPanel } from "../components/waiter-desk-panel";
 import { WebSitePanel } from "../components/web-site-panel";
 import { TutorialSettingsPanel } from "../components/user-tutorial";
 import { AutomaticBackupsPanel } from "../components/automatic-backups-panel";
+import { BackupInspectionResult, BackupRecoveryGuide, useBackupInspection } from "../components/backup-inspection";
+import { WorkspaceTabs } from "../components/workspace-tabs";
 
 import { defaultLocalName } from "../components/first-sale-plan";
 import "./settings-workspace.css";
+import { QrSettingsCard } from "../components/qr-settings";
+import { FiscalSettingsCard } from "../components/fiscal-preview";
 
 const SETTINGS_SECTIONS = [
-  ["settings-general", "General", GearSix, "Operación"],
-  ["settings-printing", "Impresión", Printer, "Operación"],
-  ["settings-waiter", "Modo Mozo", QrCode, "Operación"],
-  ["settings-print-texts", "Textos", TextT, "Operación"],
-  ["settings-backup", "Copias de seguridad", Database, "Administración"],
-  ["settings-license", "Licencia", ShieldCheck, "Administración"],
-  ["settings-website", "Página web", Globe, "Administración"],
-  ["settings-updates", "Actualizaciones", ArrowClockwise, "Administración"],
-  ["settings-tutorial", "Tutorial", BookOpen, "Administración"],
+  ["settings-general", "General", GearSix],
+  ["settings-printing", "Impresión", Printer],
+  ["settings-waiter", "Modo Mozo", QrCode],
+  ["settings-print-texts", "Textos", TextT],
+  ["settings-backup", "Copias de seguridad", Database],
+  ["settings-license", "Licencia", ShieldCheck],
+  ["settings-website", "Página web", Globe],
+  ["settings-updates", "Actualizaciones", ArrowClockwise],
+  ["settings-tutorial", "Tutorial", BookOpen],
 ] as const;
 const ACCOUNT_SECTIONS = SETTINGS_SECTIONS.filter(([id]) => id !== "settings-license");
-const SECTION_GROUPS = [...new Set(SETTINGS_SECTIONS.map(([, , , group]) => group))];
 const MODULE_OPTIONS = [
   ["diningRoom", "Salón y mesas"],
   ["takeaway", "Para retirar"],
@@ -68,9 +71,11 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
   const sections = hasBusinessAccount ? ACCOUNT_SECTIONS : SETTINGS_SECTIONS;
   const location = useLocation();
   const navigate = useNavigate();
+  const pageRef = useRef<HTMLDivElement>(null);
   const [settings, setSettings] = useState<AppSettingsDto>(data.settings);
   const [message, setMessage] = useState<string | null>(null);
   const [restorePin, setRestorePin] = useState("");
+  const inspection = useBackupInspection();
   const [requestRestore, setRequestRestore] = useState<false | "file" | "update">(false);
   const cashOpen = Boolean(data.cashSession);
   useEffect(() => {
@@ -106,6 +111,10 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
     setActiveSection(section);
     setVisitedSections((current) => current.has(section) ? current : new Set(current).add(section));
   }, [location.hash, sections]);
+  useEffect(() => {
+    // Hash-only changes keep the previous panel's scroll position in the app shell.
+    pageRef.current?.scrollIntoView({ block: "start" });
+  }, [activeSection]);
   const selectSection = (id: string) => {
     setActiveSection(id);
     setVisitedSections((current) => new Set(current).add(id));
@@ -165,6 +174,7 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
     JSON.stringify(settings) !== JSON.stringify(data.settings);
   return (
     <div
+      ref={pageRef}
       data-navigation-dirty={hasUnsavedSettings ? "true" : undefined}
       data-enter-navigation
       className="cfg-page panel-enter"
@@ -180,54 +190,19 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
             <FloppyDisk size={16} aria-hidden="true"/>{mutation.isPending ? "Guardando…" : "Guardar configuración"}
           </button>
         </div>}
+        <WorkspaceTabs
+          label="Secciones de configuración"
+          tabs={sections}
+          active={activeSection}
+          onSelect={selectSection}
+        />
       </header>
       {message && (message !== "Configuración guardada." || !hasUnsavedSettings) && (
         <p role="status" aria-live="polite" className="cfg-message">
           {message}
         </p>
       )}
-      <div className="cfg-workspace">
-        <aside className="cfg-menu">
-        <p className="cfg-menu-title">Secciones</p>
-        <nav role="tablist" aria-label="Secciones de configuración" className="cfg-tabs"
-          onKeyDown={(event) => {
-            const index = sections.findIndex(([id]) => id === activeSection);
-            let next = index;
-            if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % sections.length;
-            else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + sections.length) % sections.length;
-            else if (event.key === "Home") next = 0;
-            else if (event.key === "End") next = sections.length - 1;
-            else return;
-            event.preventDefault();
-            const id = sections[next]![0];
-            selectSection(id);
-            document.getElementById(`tab-${id}`)?.focus();
-          }}
-        >
-          {SECTION_GROUPS.map((group) => (
-            <div role="presentation" className="cfg-menu-group" key={group}>
-              <p aria-hidden="true" className="cfg-group-title">{group}</p>
-              {sections.filter(([, , , sectionGroup]) => sectionGroup === group).map(
-                ([id, label, Icon]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    id={`tab-${id}`}
-                    aria-controls={`panel-${id}`}
-                    aria-selected={activeSection === id}
-                    tabIndex={activeSection === id ? 0 : -1}
-                    onClick={() => selectSection(id)}
-                  >
-                    <Icon size={16} aria-hidden="true" />{label}
-                  </button>
-                ),
-              )}
-            </div>
-          ))}
-        </nav>
-        </aside>
-        <div className="cfg-body">
+      <div className="cfg-body">
       <div
         id="panel-settings-tutorial"
         role="tabpanel"
@@ -239,6 +214,8 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
         ) : null}
       </div>
       <div id="panel-settings-general" role="tabpanel" aria-labelledby="tab-settings-general" hidden={activeSection !== "settings-general"} className="cfg-general">
+      {typeof window !== "undefined" && window.gastronomy?.qrPanel && <QrSettingsCard mode={data.qrMode}/>}
+      {typeof window !== "undefined" && window.gastronomy?.getFiscalProfile && <FiscalSettingsCard enabled={!!data.fiscalPreviewEnabled}/>}
       <section id="settings-general" className="cfg-overview">
         <Card className="cfg-tile cfg-business">
           <div className="cfg-tile-head cfg-business-head"><h3>Datos generales</h3><span className="cfg-tile-icon"><Storefront size={21} aria-hidden="true"/></span></div>
@@ -501,16 +478,26 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
         <div className="mt-4 flex flex-wrap gap-2">
           <Button
             variant="secondary"
-            onClick={() => backup.mutate()}
-            disabled={backup.isPending || restore.isPending}
+            onClick={() => { inspection.reset(); backup.mutate(); }}
+            disabled={backup.isPending || restore.isPending || inspection.busy}
           >
             <Database />
             Crear copia local
           </Button>
+          {inspection.available && (
+            <Button
+              variant="secondary"
+              onClick={() => { setRestorePin(""); setRequestRestore(false); void inspection.check(); }}
+              disabled={backup.isPending || restore.isPending || inspection.busy}
+            >
+              <ShieldCheck />
+              {inspection.busy ? "Verificando…" : "Verificar sin restaurar"}
+            </Button>
+          )}
           <Button
             variant="secondary"
-            onClick={() => { setRestorePin(""); setRequestRestore("file"); }}
-            disabled={cashOpen || backup.isPending || restore.isPending}
+            onClick={() => { inspection.reset(); setRestorePin(""); setRequestRestore("file"); }}
+            disabled={cashOpen || backup.isPending || restore.isPending || inspection.busy}
             aria-describedby={cashOpen ? "restore-closed-shift" : undefined}
           >
             <ArrowClockwise />
@@ -519,14 +506,15 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
           {preUpdateBackupAt && (
             <Button
               variant="secondary"
-              onClick={() => { setRestorePin(""); setRequestRestore("update"); }}
-              disabled={cashOpen || backup.isPending || restore.isPending}
+              onClick={() => { inspection.reset(); setRestorePin(""); setRequestRestore("update"); }}
+              disabled={cashOpen || backup.isPending || restore.isPending || inspection.busy}
               aria-describedby={cashOpen ? "restore-closed-shift" : undefined}
             >
               Usar copia previa a la actualización
             </Button>
           )}
         </div>
+        <BackupInspectionResult result={inspection.result} />
         {cashOpen ? (
           <p id="restore-closed-shift" className="mt-3 text-sm text-slate-600">
             Cerrá la caja para restaurar. Podés crear una copia con el turno abierto.
@@ -546,11 +534,12 @@ export function SettingsPage({ data, hasBusinessAccount = false, preparingLocal 
             <Button variant="secondary" onClick={() => { setRestorePin(""); setRequestRestore(false); }} disabled={restore.isPending}>Cancelar</Button>
           </div>
         </div> : null}
+        {inspection.available && <BackupRecoveryGuide />}
       </Card>
       <AutomaticBackupsPanel />
       </> : null}
       </div>
-      </div></div>
+      </div>
     </div>
   );
 }

@@ -31,13 +31,16 @@ function countBootstrap(repo: SqliteGastronomyRepository) {
     const statement = prepare.call(repo.db, sql);
     return new Proxy(statement, {
       get(target, property, receiver) {
-        if (property === "get" || property === "all" || property === "run") {
-          return (...args: unknown[]) => {
+        // Native statements require their real receiver. Fluent methods such
+        // as pluck() return that same statement; keep counting chained get().
+        const value = Reflect.get(target, property, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          if (property === "get" || property === "all" || property === "run" || property === "iterate")
             queries += 1;
-            return Reflect.apply(Reflect.get(target, property), target, args);
-          };
-        }
-        return Reflect.get(target, property, receiver);
+          const result = Reflect.apply(value, target, args);
+          return result === target ? receiver : result;
+        };
       },
     });
   }) as typeof prepare;

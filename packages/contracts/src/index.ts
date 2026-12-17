@@ -659,7 +659,18 @@ export interface PaymentDto {
   status: "ACTIVE" | "PARTIALLY_REFUNDED" | "REFUNDED";
 }
 
-export type KitchenPrintScope = "FULL" | "ADDED";
+export type KitchenPrintScope = "FULL" | "ADDED" | "CHANGES";
+
+/** Quantities are positive deltas, or the units that need different preparation. */
+export type KitchenChangeLineDto =
+  | { action: "ADD" | "REMOVE"; item: OrderItemDto }
+  | { action: "CHANGE"; item: OrderItemDto; previous: OrderItemDto };
+
+export interface KitchenChangesDto {
+  revision: number;
+  lines: KitchenChangeLineDto[];
+  notes?: { before: string | null; after: string | null };
+}
 
 export interface OrderIntake {
   channel: "COUNTER" | "PHONE" | "WHATSAPP" | "MOBILE";
@@ -692,6 +703,8 @@ export interface OrderDto {
   reopenedInCashSessionId?: Id | null;
   /** Quantities in the last successful kitchen snapshot; null for legacy prints. */
   kitchenPrintedQuantities?: Record<Id, number> | null;
+  /** Pending differences, or the fixed differences on a modification ticket. */
+  kitchenChanges?: KitchenChangesDto | null;
   /** Present on an immutable kitchen print ticket. */
   kitchenPrintScope?: KitchenPrintScope;
   /** Ticket only: prior successful output of this document, not the other profile. */
@@ -1064,6 +1077,10 @@ export interface AuditEntryDto {
 }
 
 export interface BootstrapDto {
+  /** Absent when the optional desktop QR integration is off. */
+  qrMode?: "TEST" | "LIVE";
+  fiscalPreviewEnabled?: boolean;
+  fiscalHistoryAvailable?: boolean;
   operatorIdentified?: boolean;
   /** At least one sale payment was recorded in this database, across shifts. */
   hasRecordedSale?: boolean;
@@ -1678,24 +1695,74 @@ export interface AppUpdateStatusDto {
 }
 
 export * from "./web-commerce";
+export * from "./kitchen-circuit";
+import type { KitchenCircuit, KitchenMarkInput } from "./kitchen-circuit";
 export * from "./tutorial";
 import type { SaveTutorialProgressInput, TutorialProgressDto } from "./tutorial";
-import type { WebCommerceApi } from "./web-commerce";
+import type { WebCommerceApi, WebInboxReception, WebSiteStatus, WebSyncStatus } from "./web-commerce";
 
 export * from "./waiter-desk";
 import type { WaiterDeskApi } from "./waiter-desk";
+export interface BackupContents {
+  cashOpen: boolean;
+  lastClosedAt: string | null;
+  lastPaymentAt: string | null;
+}
+
+export interface BackupInspection extends BackupContents {
+  fileName: string;
+  modifiedAt: string;
+  sizeBytes: number;
+}
+
 export interface AutomaticBackupStatus {
   daily: boolean;
   onClose: boolean;
   keep: number;
   directory: string;
+  defaultDirectory?: boolean;
   lastSuccessAt: string | null;
   lastFile: string | null;
   lastError: string | null;
   lastTrigger: "daily" | "close" | "manual" | null;
 }
 
-export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
+export type PrinterDiagnostic =
+  | { state: "DETECTED" | "PREVIEW" }
+  | { state: "PROBLEM"; reason: string };
+
+/** Local observations only. Null means the check failed, not that a service is disabled. */
+export interface ShiftDiagnostics {
+  checkedAt: string;
+  printing: { kitchen: PrinterDiagnostic; bill: PrinterDiagnostic } | null;
+  mobile: {
+    configured: boolean;
+    cashOpen: boolean;
+    failed: boolean;
+    lastCheckedAt: string | null;
+    waiterDevices: number;
+    cashierDevices: number;
+  } | null;
+  store: {
+    registration: WebSiteStatus["state"];
+    sync: Pick<WebSyncStatus, "state" | "lastSyncedAt">;
+    linked: boolean;
+  } | null;
+  inbox: { reception: WebInboxReception; pendingCount: number } | null;
+  backup: (Pick<AutomaticBackupStatus, "daily" | "onClose" | "defaultDirectory" | "lastSuccessAt"> & {
+    failed: boolean;
+  }) | null;
+}
+
+export * from "./qr-payments";
+import type { QrPaymentsApi } from "./qr-payments";
+export * from "./fiscal-preview";
+export * from "./fiscal-documents";
+import type { FiscalPreviewApi } from "./fiscal-preview";
+export interface DesktopApi extends WebCommerceApi, WaiterDeskApi, QrPaymentsApi, FiscalPreviewApi {
+  getShiftDiagnostics?(): Promise<ShiftDiagnostics>;
+  getKitchenCircuit?(input?: { cashSessionId?: Id }): Promise<KitchenCircuit>;
+  recordKitchenMilestone?(input: KitchenMarkInput): Promise<void>;
   getTutorialProgress(): Promise<TutorialProgressDto>;
   saveTutorialProgress(input: SaveTutorialProgressInput): Promise<TutorialProgressDto>;
   isInitialAdminPinSetupRequired(): Promise<boolean>;
@@ -1941,6 +2008,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
     authorizerPin: string;
   }): Promise<ProductDto>;
   createUser(input: {
+    fiscalAccess?: import("./fiscal-documents").FiscalAccess[];
     staffNumber?: number;
     fullName: string;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";
@@ -1953,6 +2021,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
     authorizerPin: string;
   }): Promise<UserDto>;
   updateUser(input: {
+    fiscalAccess?: import("./fiscal-documents").FiscalAccess[];
     userId: Id;
     staffNumber?: number;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";
@@ -2031,6 +2100,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi {
   setDiningGuests(input: SetDiningGuestsInput): Promise<OrderDto>;
   getAuditLog(input: AuditLogInput): Promise<AuditEntryDto[]>;
   createBackup(): Promise<{ path: string | null }>;
+  inspectBackup?(): Promise<BackupInspection | null>;
   getAutomaticBackups?(): Promise<AutomaticBackupStatus>;
   onAutomaticBackupProblem?(listener: (failed: boolean) => void): () => void;
   configureAutomaticBackups?(input: Pick<AutomaticBackupStatus, "daily" | "onClose" | "keep">): Promise<AutomaticBackupStatus>;

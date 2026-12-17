@@ -7,7 +7,7 @@ import {
   type WebOrderRecord,
   type WebOrderUpdate,
 } from "@gastronomy/web-orders";
-import type { WebSyncStatus } from "@gastronomy/contracts";
+import type { WebInboxReception, WebSyncStatus } from "@gastronomy/contracts";
 
 type PersistedWebSyncState = {
   url: string;
@@ -59,6 +59,8 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
   let publishedCatalogRevision: number | string | null = null;
   let publishedRepository: WebCommerceRepository | null = null;
   let lastSuccessAt: string | null = null;
+  // Catalog state survives a restart. A check of inbound orders must not.
+  let inbox: { url: string; storeId: string; reception: WebInboxReception } | null = null;
   let lastError: string | null = null;
   let nextRetryAt = 0;
   let failures = 0;
@@ -116,6 +118,12 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
       return false;
     }
   };
+  const inboxReception = (): WebInboxReception => {
+    const { storeId, url } = config();
+    return inbox && inbox.storeId === storeId && inbox.url === url && configured()
+      ? inbox.reception
+      : { state: "WAITING", lastCheckedAt: null };
+  };
   const status = (includeRunning = true): WebSyncStatus => {
     if (!configured())
       return {
@@ -154,6 +162,16 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
     }
     if (nextRetryAt > now()) return status(false);
     lastError = null;
+    const generation = catalogGeneration;
+    let checkedInbox = false;
+    const recordInbox = (state: WebInboxReception["state"]) => {
+      checkedInbox = true;
+      if (generation !== catalogGeneration || config().storeId !== storeId || config().url !== url) return;
+      const lastCheckedAt = state === "CURRENT"
+        ? new Date(now()).toISOString()
+        : inboxReception().lastCheckedAt;
+      inbox = { url, storeId, reception: { state, lastCheckedAt } };
+    };
     try {
       const installationId = options.getInstallationId?.();
       const client = (
@@ -163,7 +181,6 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
       const repository = options.getRepository(); // lazy: don't open the DB until explicitly configured and due
 
       // Publish before polling. A publish failure does not prevent inbound orders from being persisted.
-      const generation = catalogGeneration;
       try {
         const revision = repository.getWebCommerceCatalogRevision();
         if (options.stateFilePath && !persistedStateLoaded) {
@@ -262,6 +279,7 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
         }
 
         let cursor = repository.getWebOrderCursor(storeId);
+        let complete = false;
         for (
           let pageNumber = 0;
           pageNumber < MAX_PAGES_PER_TICK;
@@ -283,9 +301,12 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
             repository.markWebOrderAcked(storeId, order.id);
           }
           cursor = page.nextCursor;
-          if (!page.hasMore || page.orders.length === 0) break;
+          complete = !page.hasMore;
+          if (complete || page.orders.length === 0) break;
         }
+        recordInbox(complete ? "CURRENT" : "PARTIAL");
       } catch {
+        recordInbox("ERROR");
         lastError = "No se pudieron recibir los pedidos web";
       }
       // A decision is independent of the original durable receipt. Never
@@ -310,6 +331,7 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
       lastError = null;
       lastSuccessAt = new Date(now()).toISOString();
     } catch (error) {
+      if (!checkedInbox) recordInbox("ERROR");
       failures++;
       nextRetryAt =
         now() +
@@ -334,11 +356,13 @@ export function createWebCommerceSync(options: WebCommerceSyncOptions) {
       return promise;
     },
     status,
+    inboxReception,
     getStoreId(): string | null {
       return enabled() && configured() ? config().storeId : null;
     },
     invalidate(): void {
       catalogGeneration++;
+      inbox = null;
       invalidatedInSession = true;
       persistedStateLoaded = true;
       publishedCatalogRevision = null;

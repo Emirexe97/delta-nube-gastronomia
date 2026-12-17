@@ -9,13 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { DatabaseSync } from "node:sqlite";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 
 test("registro → descarga de prueba → inicio en pantalla nueva → primera venta y sesión tras reinicio", async ({
   page,
 }, testInfo) => {
   // Includes an extra restart, the unsaved-changes guard and re-opening the confirmed order.
-  test.setTimeout(210_000);
+  test.setTimeout(250_000);
   const { createLicenseServer } =
     await import("../../apps/licensing-service/dist/server.js");
   const { createOrdersServer } =
@@ -627,7 +627,8 @@ test("registro → descarga de prueba → inicio en pantalla nueva → primera v
       await website.getByRole("button", { name: "Solicitar página web" }).click();
       await expect(website.getByText("Activa", { exact: true })).toBeVisible();
       const site = await pos.evaluate(() => window.gastronomy.getWebSiteStatus());
-      expect(site).toMatchObject({ state: "ACTIVE", slug: "cafe-trial" });
+      const shop = "cafe-trial.trial.example.test";
+      expect(site).toMatchObject({ state: "ACTIVE", slug: "cafe-trial", url: "https://" + shop });
       const pause = website.getByRole("checkbox", { name: /Pausar pedidos de la página/ });
       await pause.check();
       await website.getByRole("button", { name: "Guardar operación" }).click();
@@ -641,11 +642,87 @@ test("registro → descarga de prueba → inicio en pantalla nueva → primera v
       } finally {
         siteDb.close();
       }
+      // The real registration ticket is the only connection between the two
+      // temporary services. No manual store ID, token or preloaded catalog.
+      const productRef = await pos.evaluate(async () => {
+        const api = window.gastronomy;
+        const category = await api.createCategory({ name: "Carta web", stockControlEnabled: false });
+        const product = await api.createProduct({
+          name: "Café web",
+          categoryId: category.id,
+          prices: [
+            { priceListCode: "TAKEAWAY", amountMinor: 150000 },
+            { priceListCode: "DELIVERY", amountMinor: 150000 },
+            { priceListCode: "SALON", amountMinor: 150000 },
+          ],
+        });
+        await api.setWebPublication({ productId: product.id, enabled: true });
+        return product.id;
+      });
+      // Only the Host identifies the shop. Network traffic stays on loopback.
+      const catalog = async () => {
+        const response = await page.request.get(ordersOrigin + "/api/catalog", {
+          headers: { host: shop }, maxRedirects: 0,
+        });
+        expect(response.status()).toBe(200);
+        return response.json();
+      };
+      const checkout = (key: string) => page.request.post(ordersOrigin + "/api/checkout", {
+        headers: { host: shop, origin: "https://" + shop, "idempotency-key": key },
+        maxRedirects: 0,
+        data: {
+          schemaVersion: 1, currency: "ARS", paymentMethod: "OTHER",
+          customer: { name: "Cliente de prueba", phone: "1100000000" },
+          fulfillment: { type: "TAKEAWAY" }, deliveryFeeMinor: 0,
+          items: [{ productRef, name: "Café web", quantity: 1, unitPriceMinor: 150000 }],
+        },
+      });
+      const syncWait = { timeout: 32_000, intervals: [300, 700, 1500] };
+      await expect.poll(catalog, syncWait).toMatchObject({
+        published: true, accepting: false,
+        snapshot: { products: [{ productRef }], policy: { paused: true } },
+      });
+      const date = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "America/Argentina/Buenos_Aires",
+      }).format(new Date());
+      const day = new Date(date + "T00:00:00Z").getUTCDay();
+      const policy = {
+        paused: false, pauseOffline: false, upsells: [], delivery: null,
+        weeklyHours: [
+          { day, open: "12:00", close: "15:00" },
+          { day, open: "19:00", close: "23:00" },
+        ],
+        dateExceptions: [{ date, hours: [] }],
+      };
+      await pos.evaluate((p) => window.gastronomy.saveWebStorePolicy(p), policy);
+      await expect.poll(catalog, syncWait).toMatchObject({ accepting: false, snapshot: { policy } });
+      expect((await checkout(randomUUID())).status()).toBe(409);
+      const special = {
+        ...policy,
+        dateExceptions: [{ date, hours: [
+          { open: "00:00", close: "12:00" },
+          { open: "12:00", close: "00:00" },
+        ] }],
+      };
+      await pos.evaluate((p) => window.gastronomy.saveWebStorePolicy(p), special);
+      await expect.poll(catalog, syncWait).toMatchObject({
+        accepting: true, snapshot: { policy: special },
+      });
       await app!.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().forEach((win) => win.destroy()),
       );
       await app!.close();
       app = undefined;
+      // Offline acceptance is intentional here. Retry the same order while the
+      // box is down, then require a single receipt when the session resumes.
+      const orderKey = randomUUID();
+      const sent = await checkout(orderKey);
+      expect(sent.status()).toBe(201);
+      const webOrderId = (await sent.json()).order.id;
+      expect(webOrderId).toBeTruthy();
+      const retried = await checkout(orderKey);
+      expect(retried.status()).toBe(200);
+      expect((await retried.json()).order.id).toBe(webOrderId);
       pos = await launch();
       const restartedLicense = await pos.evaluate(() =>
         window.gastronomy.refreshLicense(),
@@ -656,6 +733,18 @@ test("registro → descarga de prueba → inicio en pantalla nueva → primera v
         trial: status.trial,
         account: { email },
       });
+      expect(await pos.evaluate(() => window.gastronomy.getWebStorePolicy())).toEqual(special);
+      await expect.poll(() => pos.evaluate(async () =>
+        (await window.gastronomy.listWebOrders()).map(o => [o.original.id, o.status])
+      ), syncWait).toEqual([[webOrderId, "PENDING"]]);
+      const receipts = new DatabaseSync(join(profile, "orders.sqlite"), { readOnly: true });
+      try {
+        await expect.poll(() => receipts.prepare(
+          "SELECT id, received_at IS NOT NULL AS received FROM orders",
+        ).all(), syncWait).toEqual([{ id: webOrderId, received: 1 }]);
+      } finally {
+        receipts.close();
+      }
       await expect(
         pos.getByRole("heading", { name: "Iniciar sesión", exact: true }),
       ).toHaveCount(0);

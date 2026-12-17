@@ -1,6 +1,6 @@
 # Cómo operar la carta de pedidos
 
-**Alcance: implementación local del 12/12/2026.** La existencia de estos controles no acredita el despliegue del servicio ni la resolución pública de los subdominios. Ver [alta y requisitos del dominio](WEB_SITES_REGISTRATION.md).
+**Estado al 15/12/2026:** se actualizó el servidor de pedidos. Eso no habilita el acceso público a las cartas ni distribuye el POS actualizado. Antes de usar esta guía, verificar el [alta y los requisitos del dominio](WEB_SITES_REGISTRATION.md).
 
 ## Puesta en marcha del comercio
 
@@ -10,11 +10,41 @@
 4. El cliente elige retiro o delivery, arma el pedido y puede sumar sugerencias por categoría. En el segundo paso completa sus datos y revisa el importe. La solicitud **no cobra ni reserva mercadería**. No reenviarla por WhatsApp como otro pedido.
 5. Revisar la bandeja **Pedidos → Pedidos web**. Verificar disponibilidad, datos, dirección, opciones y diferencia de total. Confirmar una sola vez para generar el pedido en caja, o rechazar. El cobro sigue siendo una operación aparte.
 
+## Cuando se agota un producto
+
+Con el control de stock activo, la primera **confirmación válida en el POS** descuenta la unidad. Ni enviar la solicitud web, ni empezar a cargar un pedido telefónico, ni abrir una mesa la reservan. No hay prioridad fija por canal. Cobrar es una operación aparte.
+
+Si la última unidad se vendió por otro canal, no cargues de nuevo el pedido. Revisá **Pedidos web → Revisión de productos**. Para un producto simple, si hay stock verificable, se muestran hasta dos alternativas de la misma categoría con precio vigente para ese canal. No se sugieren opciones ocultas o pausadas en la web.
+
+1. Consultá al cliente por el cambio, el precio y las notas de preparación. La sugerencia la ve el operador, no se manda ningún mensaje automático al cliente.
+2. Si acepta, **Cambiar por** edita el borrador. Compará **Original web** y **Total con precios POS**, revisá la nota y confirmá una vez. Guardar el borrador no crea una venta. El POS vuelve a verificar el stock al confirmar.
+3. Si no acepta, acordá otra opción o rechazá la solicitud con motivo. Una solicitud anterior a la última sincronización todavía puede mencionar el producto agotado; no es una reserva. Una vez publicada la nueva disponibilidad, la carta deja de ofrecer la unidad agotada.
+
+En el editor de una mesa o una llamada, **Buscar** solo ubica el producto en el catálogo. Agregalo y quitá el faltante si el cliente acepta. Las sugerencias no trasladan automáticamente extras ni reemplazan mitades o combos. Ver [prueba de la última unidad](qa/ULTIMA_UNIDAD.md).
+
+## Cómo leer el contador de Pedidos web
+
+Desde **Pedidos del local → Pendientes** también podés abrir una solicitud específica. Ver [centro de pendientes por rol](CENTRO_PENDIENTES.md).
+
+En **Pedidos**, la pestaña **Pedidos web** indica cuándo se terminó de consultar el servidor por última vez (hora argentina). Se ve incluso mientras atendés un retiro o envío del local. La hora no corresponde a la última venta ni a la publicación del catálogo.
+
+| Indicador | Qué significa |
+| --- | --- |
+| **Al día · 12:35:10** | Se completó una consulta reciente. El número cuenta las solicitudes pendientes, no las confirmadas o rechazadas. Un **0** es válido a esa hora. |
+| **Sin actualizar desde 12:35:10** | Falló la recepción, faltan páginas, la caja no pudo leer su bandeja o pasaron 45 segundos sin una consulta completa. Puede haber solicitudes nuevas sin recibir. Se conservan los pendientes conocidos, pero se oculta un cero que ya no es seguro. |
+| **Sin consultar** o **Sin actualizar** sin hora | Todavía no hubo una consulta completa en esta sesión. No equivale a una bandeja vacía. |
+| **Sin configurar** | No hay una tienda vinculada a esta caja. Revisá **Configuración → Página web**. |
+
+Si aparece el aviso, abrí **Pedidos web** y usá **Reintentar**. La caja también reintenta automáticamente. Si estabas editando una solicitud, la actualización conserva tus cambios. Antes de volver a cargar un pedido por teléfono, verificá que no haya entrado por la web. La actualización por sí sola no confirma ni cobra.
+
+Este indicador no activa ni modifica la pausa automática de la carta. Para consultar la bandeja hace falta permiso de edición de pedidos.
+
 ## Disponibilidad y horarios
 
 - Cuando el control de stock está habilitado en el comercio y la categoría y el producto lleva existencias, se publican unidades enteras vendibles, con tope de 100. Los que no tienen una unidad completa se retiran de la carta. La disponibilidad no se calcula a partir del inventario de ingredientes de recetas.
 - **Agotado por hoy** oculta únicamente en la web hasta las próximas 06:00 del reloj de la caja; se puede reactivar antes. Para quitarlo en forma permanente, deshabilitar la publicación.
-- La pausa manual y los horarios mantienen la carta visible sin admitir pedidos. Sin franjas se recibe todo el día; al cargar alguna, solo se recibe en las franjas indicadas. Se admite una por día en hora argentina y puede cruzar medianoche, por ejemplo sábado 19:00 a domingo 02:00.
+- La pausa manual y los horarios mantienen la carta visible sin admitir pedidos fuera de turno. Se pueden cargar hasta 6 franjas por día en hora argentina, por ejemplo 12:00–15:00 y 19:00–02:00. Sin franjas semanales, el horario habitual es de 24 horas.
+- Se pueden definir hasta 100 [excepciones por fecha](qa/HORARIOS_WEB.md) con cierre total u horario especial. Reemplazan el día desde las 00:00, incluso si seguía abierto el turno de la noche anterior.
 - Se puede activar la pausa automática después de más de 90 segundos sin comunicación del POS. No supone que la caja esté abierta: el criterio es la conexión.
 - La caja sincroniza periódicamente (15 s en condiciones normales); el navegador vuelve a consultar al recuperar el foco o cada 45 s estando visible. La operación no es instantánea. Cambios relevantes exigen volver a revisar el pedido; la validación definitiva de stock se realiza al confirmar en caja.
 

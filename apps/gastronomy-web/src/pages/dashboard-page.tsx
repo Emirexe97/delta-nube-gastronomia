@@ -21,6 +21,8 @@ import {
 import { buildShiftSummary, type ShiftSummary } from "./shift-summary";
 import { OwnerWorkspace } from "./owner-workspace";
 import { OwnerDiningPerformance } from "./owner-dining-performance";
+import { ShiftDiagnosticsButton } from "./shift-diagnostics-panel";
+import { KitchenCircuitButton } from "./kitchen-circuit-panel";
 import "./shift-summary.css";
 import { SortHeader, useTableSort } from "../components/table-sort";
 
@@ -314,6 +316,22 @@ function ShiftOverview({ data, now, scope }: { data: BootstrapDto; now: number; 
             {session ? `Caja #${session.number}` : "Sin caja abierta"}
           </p>
         </div>
+        {typeof window !== "undefined" && window.gastronomy && (
+          <div className="shift-tools" key={session?.id ?? "closed"}>
+            {window.gastronomy.getKitchenCircuit &&
+              data.currentUser.permissions.some(p => p === "*" || p === "reports.view") && (
+                <KitchenCircuitButton scope={scope} canMark={data.currentUser.permissions.some(p => p === "*" || p === "orders.reprint")} />
+              )}
+            {window.gastronomy.getShiftDiagnostics &&
+              data.currentUser.permissions.some(p => p === "*" || p === "settings.manage") && (
+                <ShiftDiagnosticsButton
+                  scope={scope}
+                  session={session}
+                  canReviewWeb={data.currentUser.permissions.includes("orders.edit")}
+                />
+              )}
+          </div>
+        )}
         {session && (
           <div className="headaside">
             <Clock size={15} aria-hidden="true" /> Apertura de caja{" "}

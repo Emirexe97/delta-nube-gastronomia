@@ -50,16 +50,19 @@ import {
   useWorkspaceActive,
 } from "@gastronomy/ui";
 import { bootstrapKey, useApiMutation, useOrderEntryMutation, useOrderDispatchMutation } from "../api";
+import { StockAlternatives } from "./stock-alternatives";
 import { refreshOrderPrintState } from "../order-print-cache";
 import { applyTakeawayConfirmation } from "../order-confirm-cache";
 import { isDemoMode } from "../demo/install-demo";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import "./order-entry-workspace.css";
 import { PaymentModal } from "./payment-modal";
+import { FiscalOrderReview } from "./fiscal-preview";
 import { NewOrderModal } from "./order-details-form";
 import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
-import { calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, resolveHalfAndHalfGroup } from "@gastronomy/domain";
+import { calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, resolveHalfAndHalfGroup } from "@gastronomy/domain";
+import { KitchenChangesPreview } from "./kitchen-changes-preview";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import { DraftIntakeTabs } from "../pages/draft-intake-tabs";
 import type { IntakeChannel, IntakeFormSnapshot, IntakeOrder } from "../pages/draft-intake";
@@ -81,6 +84,7 @@ import {
 export function OrderEditor({
   data: bootstrapData,
   orderId,
+  initialPrintJobId,
   fallbackOrder,
   onClose,
   onEditDraft,
@@ -101,6 +105,7 @@ export function OrderEditor({
 }: {
   data: BootstrapDto;
   orderId: string | null;
+  initialPrintJobId?: string | null;
   fallbackOrder?: OrderDto | null;
   onClose(): void;
   onEditDraft?(orderId: string): void;
@@ -200,6 +205,7 @@ export function OrderEditor({
     window.requestAnimationFrame(() => searchRef.current?.focus());
   };
   const [payOpen, setPayOpen] = useState(false);
+  const [fiscalOrderId, setFiscalOrderId] = useState<string | null>(null);
   const [refundOpen, setRefundOpen] = useState(false);
   const [halfOpen, setHalfOpen] = useState(false);
   const [halfFirstId, setHalfFirstId] = useState<string | null>(null);
@@ -605,6 +611,15 @@ export function OrderEditor({
     ["FAILED", "QUEUED", "RECOVERING"].includes(job.status));
   const pendingKitchen = pendingFor("KITCHEN_ORDER");
   const pendingBill = pendingFor("CUSTOMER_BILL");
+  const pendingFocus = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!initialPrintJobId) return;
+    const frame = requestAnimationFrame(() => {
+      pendingFocus.current?.focus({ preventScroll: true });
+      pendingFocus.current?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initialPrintJobId]);
   const errorShownInPending = [pendingKitchen, pendingBill].some(
     job => job?.lastError && error?.endsWith(humanErrorMessage(job.lastError)),
   );
@@ -616,11 +631,17 @@ export function OrderEditor({
       : [],
   );
   if (orderPrint?.status === "PRINTED") printedKinds.add(orderPrint.kind);
-  if (order && (order.kitchenPrintedQuantities === null ||
+  if (order && (order.kitchenChanges !== undefined || order.kitchenPrintedQuantities === null ||
     Object.keys(order.kitchenPrintedQuantities ?? {}).length > 0)) {
     printedKinds.add("KITCHEN_ORDER");
   }
-  const kitchenAdditions = order ? getKitchenAdditions(order) : [];
+  const corrections = hasKitchenCorrections(order?.kitchenChanges);
+  const legacyKitchen = order?.kitchenChanges === null || order?.kitchenPrintedQuantities === null;
+  const kitchenAdditions = order && !legacyKitchen && !corrections ? getKitchenAdditions(order) : [];
+  const invalidKitchenSelection = printConfirmKind === "KITCHEN_ORDER" && (
+    (kitchenPrintScope === "ADDED" && !kitchenAdditions.length) ||
+    (kitchenPrintScope === "CHANGES" && !corrections)
+  );
   // In a draft F7 confirms the order before it prints, so the same prerequisites apply.
   const canPrintComanda = Boolean(
     order && !intakeReadOnly && order.items.length > 0 && !orderPrintBusy && !pendingKitchen &&
@@ -631,7 +652,7 @@ export function OrderEditor({
     setPrintFeedback(null);
     setError(null);
     if (printedKinds.has(kind)) {
-      setKitchenPrintScope(kitchenAdditions.length > 0 ? "ADDED" : "FULL");
+      setKitchenPrintScope(corrections ? "CHANGES" : kitchenAdditions.length > 0 ? "ADDED" : "FULL");
       setPrintConfirmKind(kind);
       return;
     }
@@ -649,6 +670,7 @@ export function OrderEditor({
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
       const nestedDialogOpen =
+        fiscalOrderId === order.id ||
         payOpen ||
         depositOpen ||
         refundOpen ||
@@ -720,6 +742,7 @@ export function OrderEditor({
     order,
     orderId,
     payOpen,
+    fiscalOrderId,
     canPrintComanda,
     receiptJob,
     printConfirmKind,
@@ -744,6 +767,10 @@ export function OrderEditor({
   // Expiration freezes the ticket contents, not the last payment and delivery.
   const locked = closed || !canEdit || intakeReadOnly;
   const isDraft = order.lifecycleStatus === "DRAFT";
+  const canReviewInvoice = canCollectPayments && data.fiscalPreviewEnabled && order.version !== undefined &&
+    !isDraft && order.paymentStatus === "PAID" && order.operationalStatus !== "CANCELLED";
+  const canReviewDeposit = canCollectPayments && data.fiscalPreviewEnabled && order.version !== undefined &&
+    !isDraft && order.depositMinor > 0 && order.paymentStatus !== "PAID" && order.operationalStatus !== "CANCELLED";
   const showDiningGuests = canEditDiningGuests && order.type === "DINE_IN" && !locked;
 
   const categoryHalves = availableHalves.filter((product) => product.categoryId === categoryId);
@@ -753,7 +780,7 @@ export function OrderEditor({
   const canDeliver = guardOrderAction(order, "DELIVER");
   const confirmReprint = () => {
     if (!printConfirmKind || orderPrintBusy || pendingFor(printConfirmKind)) return;
-    if (printConfirmKind === "KITCHEN_ORDER" && kitchenPrintScope === "ADDED" && !kitchenAdditions.length) return;
+    if (invalidKitchenSelection) return;
     setPrintFeedback(null);
     setError(null);
     setPrintConfirmKind(null);
@@ -1240,6 +1267,14 @@ export function OrderEditor({
             </div>
           </header>
           <div ref={orderItemsRef} className="order-editor-items min-h-0 flex-1 overflow-y-auto p-3">
+            {isDraft && !locked && data.settings.stockEnabled && (
+              <StockAlternatives mode="local" data={data} draft={order} busy={editorBusy || orderPrintBusy}
+                onSearch={(product) => {
+                  setCategoryId(product.categoryId);
+                  setSearch(product.name);
+                  searchRef.current?.focus();
+                }} />
+            )}
             {order.items.length ? (
               <div className="space-y-1.5">
                 {order.items.map((item) => (
@@ -1455,7 +1490,10 @@ export function OrderEditor({
             </p>
           )}
           {!orderPrintBusy && [pendingKitchen, pendingBill].map(pendingPrint => pendingPrint && (
-            <div key={pendingPrint.id} data-testid={`print-pending-${pendingPrint.kind}`} className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+            <div key={pendingPrint.id} data-testid={`print-pending-${pendingPrint.kind}`}
+              ref={pendingPrint.id === initialPrintJobId ? pendingFocus : undefined}
+              tabIndex={-1}
+              className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 focus:outline-2 focus:outline-amber-700">
               <div className="grid gap-2">
                 <span role="status">
                   <b>{pendingPrint.kind === "KITCHEN_ORDER" ? "Comanda" : "Cuenta"} pendiente.</b>{" "}
@@ -1573,7 +1611,7 @@ export function OrderEditor({
                     : isDraft
                       ? "Confirmar e imprimir"
                       : printedKinds.has("KITCHEN_ORDER")
-                        ? "Reimprimir comanda"
+                        ? corrections ? "Enviar cambios" : "Reimprimir comanda"
                         : "Comanda"}{" "}
                 <kbd className="text-xs">F7</kbd>
               </Button>
@@ -1619,7 +1657,16 @@ export function OrderEditor({
                           ? "Reimprimir cuenta"
                           : "Cuenta"}
                   </Button>
-                  {canCollectPayments ? <Button
+                  {canReviewDeposit && (
+                    <Button type="button" variant="secondary" onClick={() => setFiscalOrderId(order.id)}>
+                      Revisar seña
+                    </Button>
+                  )}
+                  {canReviewInvoice ? (
+                    <Button type="button" variant="secondary" onClick={() => setFiscalOrderId(order.id)}>
+                      Revisar factura
+                    </Button>
+                  ) : canCollectPayments ? <Button
                     onClick={() => {
                       setCompleteOnPay(false);
                       setPayOpen(true);
@@ -1915,6 +1962,9 @@ export function OrderEditor({
         onClose={() => setDepositOpen(false)}
         onError={setError}
       />
+      {(canReviewInvoice || canReviewDeposit) && fiscalOrderId === order.id && (
+        <FiscalOrderReview key={order.id + ":" + order.version} order={order} canSimulate={hasPermission("fiscal.simulate")} onClose={() => setFiscalOrderId(null)} />
+      )}
       <PaymentModal
         open={payOpen && canCollectPayments}
         order={order}
@@ -2128,26 +2178,46 @@ export function OrderEditor({
         open={Boolean(printConfirmKind)}
         onClose={() => setPrintConfirmKind(null)}
         closeDisabled={orderPrintBusy}
-        title="Confirmar reimpresión"
-        description="Se enviará una nueva impresión"
+        title={printConfirmKind === "KITCHEN_ORDER" && corrections ? "Cambios para cocina" : "Confirmar reimpresión"}
+        description={printConfirmKind === "KITCHEN_ORDER" && corrections
+          ? `Pedido #${order.number}${order.tableNumber != null ? " · Mesa " + order.tableNumber : ""}`
+          : "Se enviará una nueva impresión"}
       >
         <div className="grid gap-4">
           {printConfirmKind === "KITCHEN_ORDER" ? (
             <>
               <fieldset className="grid gap-3">
                 <legend className="mb-3 text-sm font-semibold">¿Qué querés imprimir?</legend>
-                <label className={cn("flex items-start gap-3 rounded-xl border p-3", !kitchenAdditions.length && "opacity-60")}>
-                  <input
-                    type="radio"
-                    name="kitchen-print-scope"
-                    aria-label="Sólo lo agregado"
-                    value="ADDED"
-                    checked={kitchenPrintScope === "ADDED"}
-                    disabled={!kitchenAdditions.length || orderPrintBusy}
-                    onChange={() => setKitchenPrintScope("ADDED")}
-                  />
-                  <span className="text-sm"><strong>Sólo lo agregado</strong><span className="mt-1 block text-xs">Productos y cantidades nuevos desde la última comanda impresa.</span></span>
-                </label>
+                {corrections ? (
+                  <label className="flex items-start gap-3 rounded-xl border p-3">
+                    <input
+                      type="radio"
+                      name="kitchen-print-scope"
+                      aria-label="Modificaciones"
+                      value="CHANGES"
+                      checked={kitchenPrintScope === "CHANGES"}
+                      disabled={orderPrintBusy}
+                      onChange={() => setKitchenPrintScope("CHANGES")}
+                    />
+                    <span className="text-sm">
+                      <strong>Modificaciones</strong>
+                      <span className="mt-1 block text-xs">Bajas, cambios y agregados desde la última comanda impresa.</span>
+                    </span>
+                  </label>
+                ) : (
+                  <label className={cn("flex items-start gap-3 rounded-xl border p-3", !kitchenAdditions.length && "opacity-60")}>
+                    <input
+                      type="radio"
+                      name="kitchen-print-scope"
+                      aria-label="Sólo lo agregado"
+                      value="ADDED"
+                      checked={kitchenPrintScope === "ADDED"}
+                      disabled={!kitchenAdditions.length || orderPrintBusy}
+                      onChange={() => setKitchenPrintScope("ADDED")}
+                    />
+                    <span className="text-sm"><strong>Sólo lo agregado</strong><span className="mt-1 block text-xs">Productos y cantidades nuevos desde la última comanda impresa.</span></span>
+                  </label>
+                )}
                 <label className="flex items-start gap-3 rounded-xl border p-3">
                   <input
                     type="radio"
@@ -2161,17 +2231,20 @@ export function OrderEditor({
                   <span className="text-sm"><strong>Comanda completa</strong><span className="mt-1 block text-xs">Todos los productos del pedido actual.</span></span>
                 </label>
               </fieldset>
-              {kitchenAdditions.length > 0 ? (
+              {corrections && order.kitchenChanges ? (
+                kitchenPrintScope === "CHANGES"
+                  ? <KitchenChangesPreview changes={order.kitchenChanges} />
+                  : <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La comanda completa incluye todo el pedido actual y no indica qué se canceló o cambió.</p>
+              ) : kitchenAdditions.length > 0 ? (
                 <div className="rounded-xl bg-slate-50 p-3 text-sm">
                   <p className="font-semibold">Agregados pendientes</p>
                   <ul className="mt-2 space-y-1">
                     {kitchenAdditions.map((item) => <li key={item.id}>{item.quantity} × {item.productNameSnapshot}</li>)}
                   </ul>
                 </div>
-              ) : <p className="text-sm text-slate-600">{order.kitchenPrintedQuantities == null
-                ? "Esta comanda es anterior al registro de agregados. Imprimí la completa una vez para habilitar la impresión parcial."
+              ) : <p className="text-sm text-slate-600">{legacyKitchen
+                ? "La comanda anterior no tiene el detalle necesario. Imprimí la completa una vez para habilitar las modificaciones."
                 : "No hay productos nuevos para imprimir."}</p>}
-              <p className="text-xs text-slate-600">Para cambios en observaciones o bajas de productos ya enviados, elegí la comanda completa.</p>
             </>
           ) : (
             <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
@@ -2190,9 +2263,9 @@ export function OrderEditor({
             <Button
               type="button"
               onClick={confirmReprint}
-              disabled={!printConfirmKind || orderPrintBusy || (printConfirmKind === "KITCHEN_ORDER" && kitchenPrintScope === "ADDED" && !kitchenAdditions.length)}
+              disabled={!printConfirmKind || orderPrintBusy || invalidKitchenSelection}
             >
-              {orderPrintBusy ? "Enviando…" : "Reimprimir"}
+              {orderPrintBusy ? "Enviando…" : printConfirmKind === "KITCHEN_ORDER" && kitchenPrintScope === "CHANGES" ? "Imprimir cambios" : "Reimprimir"}
             </Button>
           </OperationFooter>
         </div>

@@ -177,6 +177,35 @@
   color: var(--dispatch-ink);
   box-shadow: 0 1px 3px #26415123;
 }
+.dispatch-workspace .dispatch-inbox {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.dispatch-workspace .dispatch-inbox-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 12px;
+  background: #dbe8eb;
+  color: #234955;
+  font-size: 12px;
+}
+.dispatch-workspace .dispatch-inbox-time {
+  color: #46606b;
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 500;
+}
+.dispatch-workspace .dispatch-inbox[data-warning="true"] .dispatch-inbox-time {
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #854009;
+  background: #ffedc8;
+  font-weight: 700;
+}
 .dispatch-workspace .dispatch-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 315px;

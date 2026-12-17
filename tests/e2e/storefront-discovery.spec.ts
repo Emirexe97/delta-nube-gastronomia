@@ -311,6 +311,45 @@ test.describe("carta pública editorial", () => {
     await expect(page.locator(".quantity").first()).toContainText("2");
   });
 
+  test("un corte al enviar conserva la selección y reabre sin aceptar precios idénticos", async ({page}, info) => {
+    await openCarta(page);
+    let open = false;
+    let sent = 0;
+    await page.route("**/api/catalog", route => route.fulfill({
+      json: {
+        published: true, accepting: open, reason: open ? "" : "Volvemos a abrir hoy a las 19:00 (hora argentina).",
+        snapshot: { ...catalog, policy: {
+          paused: false, pauseOffline: false, upsells: [], delivery: null,
+          weeklyHours: [{day:5,open:"12:00",close:"15:00"},{day:5,open:"19:00",close:"02:00"}],
+          dateExceptions: [{date:"2026-12-25", hours:[]}],
+        } },
+      },
+    }));
+    await page.route("**/api/checkout", route => {
+      sent++;
+      return route.fulfill({status:409, json:{error:"catalog_changed"}});
+    });
+    await page.getByRole("button", { name: "Agregar Tagliatelle al ragú" }).click();
+    await page.getByRole("textbox", {name:"Nota para Tagliatelle al ragú"}).fill("Sin cebolla");
+    await page.locator("#continueCheckout").click();
+    await page.locator("#customerName").fill("Cliente de prueba");
+    await page.locator("#customerPhone").fill("1112345678");
+    const send = page.locator("#submit");
+    await send.click();
+    const notice = page.locator("#catalogNotice");
+    await expect(notice).toContainText("19:00");
+    await expect(notice).not.toContainText("Aceptar nuevos precios");
+    await expect(send).toBeDisabled();
+    await notice.screenshot({path:info.outputPath("corte-tienda.png")});
+    open = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(notice).toBeHidden();
+    await expect(send).toBeEnabled();
+    await expect(page.locator("#customerName")).toHaveValue("Cliente de prueba");
+    await expect(page.locator('#cart input[aria-label="Nota para Tagliatelle al ragú"]')).toHaveValue("Sin cebolla");
+    expect(sent).toBe(1);
+  });
+
   test("revalida la carta sin descargarla otra vez y aplica una pausa posterior", async ({page}) => {
     await openCarta(page);
     const requests: (string | undefined)[] = [];

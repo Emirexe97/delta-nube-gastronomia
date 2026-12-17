@@ -41,6 +41,67 @@ test.afterEach(async () => {
   }
 });
 
+test("Configuración usa una barra horizontal sobre el panel sin recortar pestañas", async ({}, testInfo) => {
+  await page.setViewportSize({ width: 1350, height: 760 });
+  await page.getByRole("link", { name: "Configuración", exact: true }).click();
+  const bar = page.getByRole("tablist", { name: "Secciones de configuración" });
+  const tabs = bar.getByRole("tab");
+  await expect(tabs).toHaveCount(9);
+  await expect(bar).toHaveAttribute("aria-orientation", "horizontal");
+
+  for (const [width, rows] of [
+    [1350, 1],
+    [1200, 1],
+    [1024, 2],
+    [500, 3],
+  ] as const) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect
+      .poll(() =>
+        tabs.evaluateAll(
+          (items) =>
+            new Set(items.map((item) => item.getBoundingClientRect().top)).size,
+        ),
+      )
+      .toBe(rows);
+    const barBox = await bar.boundingBox();
+    const panelBox = await page.getByRole("tabpanel").boundingBox();
+    expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(panelBox!.y);
+    expect(barBox!.width).toBeCloseTo(panelBox!.width, 0);
+    expect(barBox!.x + barBox!.width).toBeLessThanOrEqual(width);
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(`configuracion-${width}.png`),
+      animations: "disabled",
+    });
+  }
+
+  await tabs.first().focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(tabs.last()).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Tutorial" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(tabs.first()).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "General" })).toBeVisible();
+
+  await page.setViewportSize({ width: 1350, height: 730 });
+  await bar.getByRole("tab", { name: "Impresión" }).click();
+  await page
+    .getByLabel("Copias", { exact: true })
+    .last()
+    .scrollIntoViewIfNeeded();
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await bar.getByRole("tab", { name: "Textos" }).click();
+  const texts = page.getByRole("tabpanel", { name: "Textos" });
+  await expect(texts).toBeVisible();
+  const barBox = await bar.boundingBox();
+  await expect
+    .poll(async () => (await texts.boundingBox())!.y)
+    .toBeGreaterThanOrEqual(barBox!.y + barBox!.height);
+});
+
 test("settings workspace exposes nine sections and persists only explicitly saved edits", async () => {
   const baseline = await page.evaluate(
     async () => (await window.gastronomy.bootstrap()).settings,

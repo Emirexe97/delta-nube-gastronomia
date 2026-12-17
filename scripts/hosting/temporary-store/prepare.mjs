@@ -22,7 +22,7 @@ const inputs = {
     "banner-image",
   ],
   "packages/ui": ["storefront-cover"],
-  "packages/web-orders": ["index", "client"],
+  "packages/web-orders": ["index", "client", "schedule"],
 };
 for (const [base, files] of Object.entries(inputs)) {
   for (const name of files) {

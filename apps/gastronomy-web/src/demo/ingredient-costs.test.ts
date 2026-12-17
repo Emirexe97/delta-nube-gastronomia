@@ -19,7 +19,14 @@ describe("demo ingredients and recipes",()=>{
     const reloaded=createDemoApi(storage);
     expect(await reloaded.listIngredients()).toHaveLength(1);
     await reloaded.saveIngredient({...ingredient,ingredientId:ingredient.id,presentationCostMinor:3_200_000});
-    expect((await reloaded.getFinanceProductCosts()).find((x)=>x.productId===p.id)?.source).toBe("RECIPE");
-    expect((await reloaded.getFinanceReport({from:today,to:today})).cogsMinor).toBe(before);
+    const catalog = await reloaded.getFinanceProductCosts();
+    const report = await reloaded.getFinanceReport({ from: today, to: today });
+    for (const costs of [catalog, report.productCosts]) {
+      expect(costs.find((x) => x.productId === p.id)).toMatchObject({
+        source: "RECIPE",
+        unitCostMinor: 60_000,
+      });
+    }
+    expect(report.cogsMinor).toBe(before);
   });
 });

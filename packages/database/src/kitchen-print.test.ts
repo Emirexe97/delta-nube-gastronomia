@@ -94,6 +94,100 @@ function makeOrder(repository: SqliteGastronomyRepository) {
   return order.id;
 }
 
+test("modificaciones: bajas, notas y agregados usan el último éxito, aun tras reabrir la base", () => {
+  withRepository((repo, path) => {
+    const orderId = makeOrder(repo);
+    const id = repo.getOrder(orderId).items[0]!.id;
+    const changes = () => repo.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES");
+    assert.throws(changes, /completa/);
+    repo.markPrintJob(repo.queuePrint(orderId, "KITCHEN_ORDER").jobId, "PRINTED");
+    assert.throws(changes, /No hay modificaciones/);
+    const added = repo.addOrderItem({ orderId, productId: "starter-napo-grande", quantity: 2 });
+    const removed = added.items.find((item) => item.id !== id)!;
+    repo.markPrintJob(repo.queuePrint(orderId, "KITCHEN_ORDER", "ADDED").jobId, "PRINTED");
+    repo.removeOrderItem(orderId, removed.id);
+    repo.updateOrderItemNotes({ orderId, itemId: id, notes: "Sin ajo" });
+    repo.addOrderItem({ orderId, productId: "starter-emp-carne" });
+    assert.throws(() => repo.queuePrint(orderId, "CUSTOMER_BILL", "CHANGES"), /sólo admite/);
+    assert.throws(() => repo.queuePrint(orderId, "KITCHEN_ORDER", "ADDED"), /modificaciones/);
+    repo.markPrintJob(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId, "PRINTED");
+    const cancelled = changes();
+    const ticket = repo.getPrintOrder(cancelled.jobId);
+    assert.equal(ticket.isReprint, false);
+    assert.equal(ticket.kitchenPrintScope, "CHANGES");
+    assert.equal(ticket.kitchenChanges?.revision, 1);
+    assert.deepEqual(
+      ticket.kitchenChanges?.lines.map(({ action, item }) => [
+        action,
+        item.productId,
+        item.quantity,
+        item.notes,
+      ]),
+      [
+        ["CHANGE", "starter-muzza-grande", 1, "Sin ajo"],
+        ["REMOVE", "starter-napo-grande", 2, null],
+        ["ADD", "starter-emp-carne", 1, null],
+      ],
+    );
+    repo.discardPrintJob(cancelled.jobId);
+    const job = changes();
+    assert.throws(changes, /en curso/);
+    repo.markPrintJob(job.jobId, "FAILED", "Sin papel");
+    assert.throws(changes, /modificación pendiente/);
+    repo.markPrintJob(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId, "PRINTED");
+    repo.updateOrderItemNotes({ orderId, itemId: id, notes: null });
+    assert.equal(repo.getOrder(orderId).kitchenChanges?.revision, 1);
+    repo.preparePrintRetry(job.jobId);
+    assert.deepEqual(repo.getPrintOrder(job.jobId), ticket);
+    repo.markPrintJob(job.jobId, "PRINTED");
+    const reopened = configuredTestRepository(path, { adminPin: "2468", seedStarterCatalog: true });
+    try {
+      const next = reopened.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES");
+      const diff = reopened.getPrintOrder(next.jobId).kitchenChanges!;
+      assert.equal(diff.revision, 2);
+      assert.equal(diff.lines.length, 1);
+      const line = diff.lines[0]!;
+      assert.ok(line.action === "CHANGE");
+      assert.equal(line.previous.notes, "Sin ajo");
+      assert.equal(line.item.notes, null);
+      reopened.confirmPrintReceived(next.jobId);
+      assert.throws(changes, /No hay modificaciones/);
+      assert.equal(repo.getOrder(orderId).items.length, 2);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+test("un ticket antiguo completo permite cambios; los parciales incompletos no inventan datos", () => {
+  withRepository((repo) => {
+    const orderId = makeOrder(repo);
+    const first = repo.queuePrint(orderId, "KITCHEN_ORDER");
+    const legacy = (jobId: string) =>
+      repo.db
+        .prepare(
+          "UPDATE print_jobs SET kitchen_snapshot_json=json_remove(kitchen_snapshot_json,'$.baseline') WHERE id=?",
+        )
+        .run(jobId);
+    legacy(first.jobId);
+    repo.markPrintJob(first.jobId, "PRINTED");
+    const itemId = repo.getOrder(orderId).items[0]!.id;
+    repo.updateOrderItemQuantity({ orderId, itemId, quantity: 2 });
+    assert.equal(repo.getOrder(orderId).kitchenChanges?.lines[0]?.action, "ADD");
+    const added = repo.queuePrint(orderId, "KITCHEN_ORDER", "ADDED");
+    legacy(added.jobId);
+    repo.markPrintJob(added.jobId, "PRINTED");
+    repo.updateOrderItemQuantity({ orderId, itemId, quantity: 1 });
+    assert.throws(() => repo.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES"), /completa/);
+    repo.markPrintJob(repo.queuePrint(orderId, "KITCHEN_ORDER").jobId, "PRINTED");
+    repo.db.prepare("UPDATE orders SET notes=? WHERE id=?").run("Sin sal", orderId);
+    const onlyNotes = repo.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES");
+    const ticket = repo.getPrintOrder(onlyNotes.jobId);
+    assert.deepEqual(ticket.items, []);
+    assert.deepEqual(ticket.kitchenChanges?.notes, { before: null, after: "Sin sal" });
+  });
+});
+
 test("la lectura puntual de comanda coincide con la caja sin traer otros pedidos ni productos", () => {
   withRepository((repository) => {
     const other = makeOrder(repository);

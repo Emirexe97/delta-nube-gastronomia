@@ -72,6 +72,35 @@ test("getWaiterTable reports NONE/no open order and receipts; FULL then ADDED pr
   });
 });
 
+test("una tanda móvil no marca como impresas las correcciones pendientes de caja", () => {
+  withRepository((repo) => {
+    const { token } = setup(repo);
+    const table = repo.ensureTable(108);
+    const first = batch(repo, token, table.id, 2);
+    const orderId = first.orderId!;
+    repo.markPrintJob(first.printJobId!, "PRINTED");
+    const itemId = repo.getOrder(orderId).items[0]!.id;
+    repo.updateOrderItemNotes({ orderId, itemId, notes: "Sin ajo" });
+    const next = batch(repo, token, table.id, 3, "ADDED", orderId);
+    repo.markPrintJob(next.printJobId!, "PRINTED");
+    const changes = repo.getOrder(orderId).kitchenChanges!;
+    assert.deepEqual(
+      changes.lines.map((line) => [line.action, line.item.id, line.item.notes]),
+      [["CHANGE", itemId, "Sin ajo"]],
+    );
+    const correction = repo.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES");
+    repo.markPrintJob(correction.jobId, "PRINTED");
+    const copy = repo.reprintWaiterTable(token, {
+      tableId: table.id,
+      orderId,
+      requestId: randomUUID(),
+      scope: "ADDED",
+    });
+    repo.markPrintJob(copy.printJobId!, "PRINTED");
+    assert.deepEqual(repo.getOrder(orderId).kitchenChanges, { revision: 2, lines: [] });
+  });
+});
+
 test("delayed Confirmar preserves NONE through cashier review and detects changes to print intent", () => {
   withRepository((repository) => {
     const { token } = setup(repository);

@@ -1,0 +1,43 @@
+.workspace-tabs {
+  container: workspace-tabs / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: 4px;
+  padding: 4px;
+  background: white;
+  border: 1px solid #d1dce1;
+  border-radius: 9px;
+}
+.workspace-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 0 auto;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-bottom: 2px solid transparent;
+  border-radius: 5px;
+  color: #405968;
+  font-size: 13px;
+  font-weight: 590;
+  cursor: pointer;
+}
+.workspace-tabs button:hover {
+  background: #f4f7f8;
+}
+.workspace-tabs button[aria-selected="true"] {
+  background: #fbf1e8;
+  border-bottom-color: #a54925;
+  color: #8c3b1d;
+  font-weight: 700;
+}
+@container workspace-tabs (max-width: 750px) {
+  .workspace-tabs button {
+    min-width: 21%;
+    gap: 5px;
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}

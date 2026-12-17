@@ -1,5 +1,5 @@
 .first-run-restore-backdrop { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; overflow-y: auto; padding: 20px; background: radial-gradient(ellipse at top right, #ffefe1, transparent 60%), #f3f6f8; }
-.first-run-restore { width: min(100%, 520px); padding: 25px; border: 1px solid #d5dde1; border-radius: 16px; background: #fff; color: #223440; box-shadow: 0 24px 70px rgb(12 28 38 / 24%); font-size: 14px; line-height: 1.5; }
+.first-run-restore { width: min(100%, 540px); min-width: 0; max-height: calc(100dvh - 40px); overflow-y: auto; padding: 25px; border: 1px solid #d5dde1; border-radius: 16px; background: #fff; color: #223440; box-shadow: 0 24px 70px rgb(12 28 38 / 24%); font-size: 14px; line-height: 1.5; }
 .first-run-restore h2 { margin: 0 0 7px; font-size: 23px; font-weight: 750; letter-spacing: -.035em; }
 .first-run-restore > p:not(.first-run-restore-eyebrow) { margin: 0 0 18px; color: #526876; }
 .first-run-restore-eyebrow { margin: 0 0 5px; color: #993e17; font-size: 11px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
@@ -19,4 +19,13 @@
 .first-run-restore-error, .first-run-restore-status { margin: 12px 0 0; font-size: 12px; }
 .first-run-restore-error { color: #a32624; }
 .first-run-restore-status { color: #126043; }
+@media (max-height: 800px) {
+  .first-run-restore { width: min(100%, 610px); padding: 18px 22px; }
+  .first-run-restore > div:first-child { margin-bottom: 8px; }
+  .first-run-restore > p:not(.first-run-restore-eyebrow) { margin-bottom: 10px; }
+  .first-run-restore-new { padding: 10px; }
+  .first-run-restore-divider { margin: 6px 0; }
+  .first-run-restore .backup-review { margin-block: 2px 10px; }
+  .first-run-restore-note { margin-bottom: 4px; }
+}
 @media (max-width: 480px) { .first-run-restore { padding: 20px; } .first-run-restore-controls { align-items: stretch; flex-direction: column; } }

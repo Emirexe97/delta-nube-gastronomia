@@ -9,16 +9,18 @@
 
 Ejemplos en PowerShell desde la raíz del repo, Node.js 24 y pnpm del proyecto. Usar rutas locales absolutas. **0.1.51 y 0.1.52 sólo son ejemplos**; las versiones deben asignarse mediante el proceso de release. Revisar el código en una copia limpia y usar la misma revisión para empaquetar y firmar.
 
-## 1. Una sola vez: clave del canal, en el equipo de firma
+**Equipo responsable:** la PC de Emir centraliza la preparación de versiones, la generación de instaladores, la firma y la gestión de la publicación. No se requiere otra PC para compilar ni firmar el instalador de Windows. El instalador de Mac se gestiona desde aquí mediante el flujo de macOS y se distribuye manualmente.
 
-En un equipo confiable sin conexión, con almacenamiento cifrado y permisos restringidos, elegir una carpeta **nueva** fuera del repo, cuyo directorio padre ya exista. No reutilizar la clave del piloto.
+## 1. Una sola vez: clave del canal en la PC de Emir
+
+Desconectar la PC de Emir de la red antes de crear la clave. Usar un volumen cifrado que se pueda desmontar o bloquear, con permisos restringidos, y una carpeta **nueva** fuera del repo cuyo directorio padre ya exista. No reutilizar la clave del piloto. Sustituir la ruta del ejemplo por la del volumen elegido.
 
 ```powershell
 $claves = 'D:\GastronomiaEstable'
 node .\apps\desktop-shell\scripts\windows-stable-key.mjs init --out-dir $claves
 ```
 
-Ingresar dos veces una contraseña larga y única (mínimo 16 bytes, entrada oculta). Se crean `stable-private.pem` (PKCS#8 cifrada) y `stable-public.pem` (SPKI). Registrar la **huella SHA-256 de la SPKI DER** impresa en un registro independiente y autorizado. No es el hash del archivo PEM. Respaldar la privada cifrada fuera de línea y guardar la contraseña por separado. No compartirlas ni subirlas al repo, hosting, chat o PC de compilación.
+Ingresar dos veces una contraseña larga y única (mínimo 16 bytes, entrada oculta). Se crean `stable-private.pem` (PKCS#8 cifrada) y `stable-public.pem` (SPKI). Registrar la **huella SHA-256 de la SPKI DER** impresa en un registro independiente y autorizado. No es el hash del archivo PEM. Respaldar la privada cifrada fuera de línea y guardar la contraseña por separado. No compartirlas ni subirlas al repo, hosting ni chat. Copiar sólo `stable-public.pem` a la carpeta de compilación indicada en el paso 2 (ejemplo: `C:\Distribucion`). Bloquear o desmontar el volumen de la privada antes de reconectar la red o instalar dependencias.
 
 Probar la recuperación usando la copia restaurada y la huella ya registrada:
 
@@ -33,9 +35,9 @@ if ($LASTEXITCODE) { throw 'No continuar: falló la recuperación' }
 
 No regenerar el par para cada versión. Ante pérdida o compromiso, parar las publicaciones y planificar un nuevo instalador de confianza distribuido manualmente. No tomar otra clave del servidor.
 
-## 2. En la PC Windows x64 que genera el instalador
+## 2. Compilar el instalador Windows x64 en la PC de Emir
 
-Traer la versión de release autorizada. `package.json` y `apps/desktop-shell/package.json` deben declarar la misma versión estable, **mayor que 0.1.50** y que la última distribuida. El comando rechaza 0.1.50; no incrementa versiones. Llevar a esta PC sólo la pública y cotejar la huella por el canal independiente.
+Traer la versión de release autorizada. `package.json` y `apps/desktop-shell/package.json` deben declarar la misma versión estable, **mayor que 0.1.50** y que la última distribuida. El comando rechaza 0.1.50; no incrementa versiones. Usar la copia local de la clave pública y cotejar su huella con el registro independiente. Mantener inaccesible la clave privada durante toda la compilación.
 
 ```powershell
 $publica = 'C:\Distribucion\stable-public.pem'
@@ -54,17 +56,17 @@ apps/desktop-shell/release/<versión>/windows-stable/
   build-metadata.json
 ```
 
-Llevar ambos archivos juntos al equipo de firma. Registrar el SHA-256 del EXE junto a la versión, el commit y la huella bajo control independiente. El JSON local protege contra errores operativos; no reemplaza la revisión del instalador. No renombrar ni modificar el EXE.
+Conservar ambos archivos juntos en la carpeta de salida local. Registrar el SHA-256 del EXE junto a la versión, el commit y la huella bajo control independiente. El JSON local protege contra errores operativos; no reemplaza la revisión del instalador. No renombrar ni modificar el EXE.
 
 ## 3. Firmar una publicación y verificarla sin red
 
-En el equipo de firma, definir de nuevo `$cli`, `$publica`, `$privada` y `$huella` como en el paso 1. Usar una carpeta de entrada que contenga el EXE y su `build-metadata.json`. Comparar con el registro independiente. Ejemplo de la primera publicación:
+En la misma PC, cerrar los procesos de compilación y desconectar la red antes de desbloquear el volumen de la privada. Definir de nuevo `$cli`, `$publica`, `$privada` y `$huella` como en el paso 1. Comparar el EXE con el registro independiente. Ejemplo de la primera publicación:
 
 ```powershell
 $version = '0.1.51'
 $anterior = '0.1.50' # base de comparación; 0.1.50 aún no descarga actualizaciones
 $secuencia = '1'
-$carpeta = 'D:\Entrega\0.1.51'
+$carpeta = (Resolve-Path ".\apps\desktop-shell\release\$version\windows-stable").Path
 $exe = Join-Path $carpeta "DeltaNubeGastronomia-$version.exe"
 $manifest = Join-Path $carpeta "release-$secuencia.json"
 Get-FileHash $exe -Algorithm SHA256
@@ -79,6 +81,7 @@ node $cli verify @opciones --manifest $manifest
 if ($LASTEXITCODE) { throw 'No publicar' }
 ```
 
+- Al terminar de firmar, bloquear o desmontar el volumen de la clave privada antes de reconectar la red.
 - El firmador comprueba el recibo de compilación y verifica el manifiesto y los bytes del EXE antes de escribir. No sobrescribe. La clave privada y contraseña nunca se pasan como contenido por línea de comandos.
 - `--installed-version` simula una instalación **anterior** para poder verificar una oferta. En la próxima versión del ejemplo: 0.1.52, anterior 0.1.51 y secuencia 2. No reutilizar una secuencia para otro contenido. Mantener un registro creciente y añadir `--last-accepted <checkpoint.json>` a las opciones cuando se disponga del checkpoint validado del cliente de prueba. No borrar ni alterar el estado de los clientes para aceptar una versión anterior.
 - **Vencimiento:** máximo 30 días. Agendar la renovación antes de cada vencimiento incluso sin una versión nueva. Para renovar la misma versión conservar su EXE intacto y la base de comparación anterior, usar fechas nuevas y secuencia mayor. El cliente ya actualizado reconocerá la misma versión sin reinstalar. No volver a publicar un EXE distinto bajo una versión existente.
@@ -93,8 +96,8 @@ https://actualizaciones.deltanubeweb.com/gastronomia/windows/x64/
   release.json
 ```
 
-1. Subir el EXE inmutable **primero**, descargarlo desde otra PC y comprobar su hash. Reemplazar **al final**, de forma atómica, `release.json` con los bytes exactos de `release-<secuencia>.json`, sin caché. No subir claves, recibos, rutas de trabajo ni credenciales.
-2. Descargar por HTTPS ambos archivos públicos sin redirecciones y ejecutar `verify` sobre las copias descargadas con la pública y la huella autorizada. Ejemplo en una PC sin clave privada, con `$cli`, `$version`, `$anterior`, `$publica` y `$huella` definidos:
+1. Subir el EXE inmutable **primero**, descargarlo por HTTPS desde la PC de Emir y comprobar su hash. Reemplazar **al final**, de forma atómica, `release.json` con los bytes exactos de `release-<secuencia>.json`, sin caché. No subir claves, recibos, rutas de trabajo ni credenciales.
+2. Descargar por HTTPS ambos archivos públicos sin redirecciones y ejecutar `verify` sobre las copias descargadas con la pública y la huella autorizada. Ejemplo con el volumen de la privada bloqueado o desmontado, con `$cli`, `$version`, `$anterior`, `$publica` y `$huella` definidos:
 
 ```powershell
 $raiz = 'https://actualizaciones.deltanubeweb.com/gastronomia/windows/x64'
@@ -110,6 +113,6 @@ node $cli verify --public-key $publica --fingerprint $huella --key-id gastronomi
 if ($LASTEXITCODE) { throw 'La publicación no pasó la verificación' }
 ```
 
-3. En una PC/VM controlada con datos de prueba, instalar N manualmente. Confirmar licencia, ventas, pedidos, impresión, caja y datos. El manifiesto firmado de N debe indicar «actualizada». Un 404, firma incorrecta, vencimiento o fallo TLS **no** demuestran que esté al día. El POS debe seguir operando.
+3. Cuando se autoricen las pruebas, en una VM aislada de la PC de Emir con datos de prueba, instalar N manualmente. Confirmar licencia, ventas, pedidos, impresión, caja y datos. El manifiesto firmado de N debe indicar «actualizada». Un 404, firma incorrecta, vencimiento o fallo TLS **no** demuestran que esté al día. El POS debe seguir operando.
 4. Sin entregar todavía el canal a clientes, repetir los pasos 2–4 para N+1 con la misma clave. Verificar descarga en segundo plano, bloqueo con caja abierta, cancelación, confirmación con caja cerrada, copia previa, reinicio en N+1 y conservación de los datos y licencia. Confirmar que no vuelve a ofrecer N+1. Conservar evidencia y comprobar recuperación en una copia de prueba.
 5. Sólo tras el ensayo, distribuir manualmente la última versión de transición validada a los clientes anteriores. En adelante, publicar el manifiesto estable **afecta a todos los clientes de ese canal**. Ensayar versiones posteriores en el [piloto separado](WINDOWS_ED25519_PILOT_RUNBOOK.md) antes de publicar. Si hay problemas, detener la entrega y emitir una corrección hacia adelante; no forzar downgrades ni desactivar verificaciones.

@@ -1,18 +1,49 @@
-# Example for a host-based edge with an externally renewed wildcard certificate.
-# Keep existing explicit virtual hosts (especially the licensing service).
-# A containerized proxy needs a private network/service alias instead of loopback.
+# Containerized edge (shops-edge.override.yml). Merge into the existing Caddyfile:
+# keep ALL other explicit hosts and only ONE pedidos block. Preserve the deployed
+# staff matcher; include /cashier and /cashier/ only with a compatible relay.
+pedidos.deltanubeweb.com {
+	@waiter path /waiter /waiter/ /v1/waiter/* /v1/waiter-connections
+	handle @waiter {
+		reverse_proxy gastronomy-waiter-api:8098
+	}
+	# Access renewal presents a signed license ticket in the JSON body, not a bearer.
+	@renew {
+		method POST
+		path /v1/web-sites/access
+	}
+	handle @renew {
+		reverse_proxy gastronomy-shops-api:8098
+	}
+	@pos {
+		path /v1/web-sites /v1/web-sites/branding /v1/web-sites/mobile-preview /v1/web-sites/product-photo/* /v1/web-catalog /v1/web-orders /v1/web-orders/decisions /v1/web-orders/*/received
+		header Authorization "Bearer *"
+	}
+	handle @pos {
+		reverse_proxy gastronomy-shops-api:8098
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+
+# Externally issued and renewed by DNS-01. Only the certificate and its key
+# belong here, never DNS credentials. Reload Caddy after successful renewal.
 *.deltanubeweb.com {
-    tls /run/tls/wildcard-fullchain.pem /run/tls/wildcard-key.pem
-    @api host pedidos.deltanubeweb.com
-    handle @api {
-        reverse_proxy 127.0.0.1:8098
-    }
-    # Never expose POS/provisioning endpoints or health on a merchant domain.
-    @private path /v1 /v1/* /health
-    handle @private {
-        respond 404
-    }
-    handle {
-        reverse_proxy 127.0.0.1:8098
-    }
+	tls /data/gastronomy-wildcard/current/fullchain.pem /data/gastronomy-wildcard/current/key.pem
+	@shop {
+		not host www.deltanubeweb.com api.deltanubeweb.com admin.deltanubeweb.com app.deltanubeweb.com mail.deltanubeweb.com ftp.deltanubeweb.com localhost.deltanubeweb.com gastronomia.deltanubeweb.com pedidos.deltanubeweb.com actualizaciones.deltanubeweb.com pos.deltanubeweb.com almacen-piloto.deltanubeweb.com autoconfig.deltanubeweb.com autodiscover.deltanubeweb.com send.deltanubeweb.com
+		method GET POST
+		path / /api/catalog /api/checkout /api/order-status /media/logo.jpg /media/banner.jpg /media/products/* /vista-previa
+	}
+	handle @shop {
+		# Keep the original Host for tenant lookup. No staff or POS credentials.
+		reverse_proxy gastronomy-shops-api:8098 {
+			header_up -Authorization
+			header_up -Cookie
+			header_up -X-Pos-Installation
+		}
+	}
+	handle {
+		respond "Not found" 404
+	}
 }

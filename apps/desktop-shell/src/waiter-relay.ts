@@ -71,6 +71,10 @@ export function createWaiterRelay(options: Options) {
     epoch = 0,
     backoff = 0;
   let connectionError: string | null = null;
+  // A QR or a linked device is not evidence of a successful terminal poll.
+  const pollScope = (c: Config, cash: string | null | undefined) =>
+    JSON.stringify([c.origin, c.storeId, c.installation, cash]);
+  let poll: { scope: string; lastCheckedAt: string | null; failed: boolean } | null = null;
   // Retain completed responses until acknowledgement: never re-execute pairing or print on a lost ACK.
   const replies = new Map<string, { until: number; reply: Reply }>();
   async function request(config: Config, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
@@ -98,8 +102,18 @@ export function createWaiterRelay(options: Options) {
   return {
     configured: () => !!options.config(),
     connectionError: () => connectionError,
+    diagnostics() {
+      const config = options.config();
+      const cash = options.cashSessionId?.();
+      const observation = config && cash && poll?.scope === pollScope(config, cash) ? poll : null;
+      return {
+        configured: !!config, cashOpen: !!cash,
+        lastCheckedAt: observation?.lastCheckedAt ?? null, failed: observation?.failed ?? false,
+      };
+    },
     reset() {
       ++epoch;
+      poll = null;
       activeUntil = 0;
       backoff = 0;
       replies.clear();
@@ -140,12 +154,14 @@ export function createWaiterRelay(options: Options) {
         generation = epoch;
       if (running || !config || now() < backoff) return;
       running = true;
+      let scope: string | undefined;
       try {
         const cashSessionId = options.cashSessionId?.();
         // Keep serving an open shift, even after 18 minutes or a PC restart.
         // The short tail also reports closure and drains already queued replies.
         if (cashSessionId) activeUntil = now() + 120_000;
         if (now() >= activeUntil) return;
+        scope = pollScope(config, cashSessionId);
         for (const [id, v] of replies) if (v.until <= now()) replies.delete(id);
         const { requests } = await request(
           config,
@@ -197,6 +213,7 @@ export function createWaiterRelay(options: Options) {
                     };
             }
             cached = { until: Math.min(until, now() + 120_000), reply };
+            if (epoch !== generation) return;
             replies.set(key, cached);
           }
           if (epoch !== generation) return;
@@ -207,10 +224,15 @@ export function createWaiterRelay(options: Options) {
               "/response",
             cached.reply,
           );
+          if (epoch !== generation) return;
           replies.delete(key);
         }
+        if (epoch !== generation) return;
+        poll = { scope, failed: false, lastCheckedAt: new Date(now()).toISOString() };
         connectionError = null;
       } catch {
+        if (epoch !== generation) return;
+        if (scope) poll = { scope, failed: true, lastCheckedAt: poll?.scope === scope ? poll.lastCheckedAt : null };
         connectionError =
           "Caja sin comunicación con el servicio de mozos. Revisá Internet.";
         backoff = now() + 3000;

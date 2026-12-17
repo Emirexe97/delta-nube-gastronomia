@@ -1,0 +1,118 @@
+.shift-diagnostic {
+  font-size: 13px;
+  line-height: 1.42;
+  color: #344f5f;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.shift-diagnostic .sd-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 5px;
+  background: #f3f6f7;
+  border-radius: 12px;
+}
+.shift-diagnostic .sd-summary strong {
+  font-size: 15px;
+  color: #223440;
+}
+.shift-diagnostic .sd-summary strong[data-review="true"] {
+  color: #953b12;
+}
+.shift-diagnostic p {
+  margin: 3px 0 0;
+}
+.shift-diagnostic .sd-hint,
+.shift-diagnostic .sd-summary p {
+  font-size: 12px;
+  color: #526876;
+}
+.shift-diagnostic ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shift-diagnostic li {
+  --badge-bg: #edf2f5;
+  --badge-text: #425c6c;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 4px;
+}
+.shift-diagnostic li + li {
+  border-top: 1px solid #e0e7ea;
+}
+.shift-diagnostic li:last-child {
+  padding-bottom: 2px;
+}
+.shift-diagnostic li[data-tone="ok"] {
+  --badge-bg: #e1f5eb;
+  --badge-text: #106346;
+}
+.shift-diagnostic li[data-tone="review"] {
+  --badge-bg: #fff0d8;
+  --badge-text: #893f0d;
+}
+.shift-diagnostic .sd-icon,
+.shift-diagnostic .sd-title span {
+  background: var(--badge-bg);
+  color: var(--badge-text);
+  border-radius: 10px;
+}
+.shift-diagnostic .sd-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+}
+.shift-diagnostic .sd-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.shift-diagnostic .sd-title h3 {
+  color: #223440;
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0;
+}
+.shift-diagnostic .sd-title span {
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.shift-diagnostic li a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #993e17;
+  padding: 10px 6px;
+  font-weight: 650;
+}
+.shift-diagnostic li a:hover {
+  text-decoration: underline;
+}
+.shift-diagnostic li a:focus-visible {
+  outline: 2px solid #176a88;
+}
+@container (max-width: 540px) {
+  .shift-diagnostic li {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 10px;
+  }
+  .shift-diagnostic li a {
+    grid-column: 2;
+    justify-self: start;
+    padding: 6px 0;
+  }
+  .shift-diagnostic .sd-icon {
+    align-self: start;
+  }
+}

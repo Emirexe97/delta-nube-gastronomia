@@ -3,6 +3,7 @@ import type { AutomaticBackupStatus } from "@gastronomy/contracts";
 import { FolderOpen, WarningCircle } from "@phosphor-icons/react";
 import { Button, Field, HelpTip, Input } from "@gastronomy/ui";
 import { humanError, humanErrorMessage } from "../lib";
+import { BackupAge } from "./backup-inspection";
 import "./automatic-backups-panel.css";
 
 const EMPTY: AutomaticBackupStatus = {
@@ -56,7 +57,7 @@ export function AutomaticBackupsPanel() {
       else if (action === "run") setMessage("La copia manual no está disponible en esta versión.");
       else setMessage("La selección de carpeta no está disponible en esta versión.");
       if (action === "save" && next) setMessage("Preferencias de copias automáticas guardadas.");
-      if (action === "directory" && next && next.directory !== status.directory) setMessage("Carpeta de copias actualizada.");
+      if (action === "directory" && next && next.directory !== status.directory) setMessage("Carpeta actualizada. Las copias anteriores no se movieron. Usá «Crear copia ahora» para probar el destino.");
       if (action === "run" && next && !next.lastError) setMessage("Copia creada correctamente.");
     } catch (error) { setMessage(humanError(error)); }
     finally { setBusy(null); }
@@ -67,7 +68,8 @@ export function AutomaticBackupsPanel() {
     Las copias automáticas no están disponibles en este modo de demostración. Podés usar las opciones manuales.
   </p>;
   const validKeep = Number.isInteger(draft.keep) && draft.keep >= 2 && draft.keep <= 60;
-  const date = status.lastSuccessAt ? new Date(status.lastSuccessAt).toLocaleString("es-AR") : null;
+  const date = status.lastSuccessAt && Number.isFinite(Date.parse(status.lastSuccessAt))
+    ? new Date(status.lastSuccessAt).toLocaleString("es-AR") : null;
   return <section aria-label="Copias automáticas" className="auto-backups">
     <div className="auto-backups-head">
       <h3>Copias programadas</h3>
@@ -86,10 +88,16 @@ export function AutomaticBackupsPanel() {
       </Field>
       <div className="auto-backups-directory"><Field label="Carpeta de destino"><Input data-testid="auto-backup-directory" value={status.directory || "Carpeta predeterminada del sistema"} readOnly /></Field><Button data-testid="auto-backup-choose-directory" variant="secondary" onClick={() => void invoke("directory")} disabled={!bridge?.chooseBackupDirectory || busy !== null}><FolderOpen size={16}/>Elegir carpeta</Button></div>
     </div>
-    <p className="auto-backups-note"><WarningCircle size={15} aria-hidden="true"/> Elegí otra unidad o un disco externo para no perder las copias si se daña esta computadora.</p>
+    <p className="auto-backups-note"><WarningCircle size={15} aria-hidden="true"/>
+      {status.defaultDirectory
+        ? "La carpeta predeterminada está en esta PC. Elegí un disco externo para no perder las copias si falla el equipo."
+        : "Comprobá que esta carpeta esté fuera del equipo. Una carpeta distinta puede estar en el mismo disco."}
+    </p>
     {status.lastError ? <p className="auto-backups-error" role="alert">Falló la última copia. {humanErrorMessage(status.lastError, "Revisá la carpeta de destino.")}</p> : null}
     <div className="auto-backups-status" data-testid="auto-backup-last-status">
-      <strong>{date ? `Última copia correcta: ${date}` : "Todavía no hay copias automáticas"}</strong>
+      <strong>{date && status.lastSuccessAt
+        ? <>Última copia correcta: {date} (<BackupAge iso={status.lastSuccessAt} />)</>
+        : loading ? "Consultando copias…" : "Sin copias registradas en esta carpeta"}</strong>
       {status.lastTrigger ? <span>Origen: {status.lastTrigger === "daily" ? "diario" : status.lastTrigger === "close" ? "cierre de caja" : "manual"}</span> : null}
       {status.lastFile && <details>
         <summary className="cursor-pointer font-semibold">Ver ubicación de la última copia</summary>

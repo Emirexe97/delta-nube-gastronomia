@@ -1,4 +1,5 @@
 import { SortHeader, useTableSort } from "../components/table-sort";
+import { FiscalHistory } from "../components/fiscal-history";
 import {
   Fragment,
   useCallback,
@@ -42,6 +43,9 @@ export { NewOrderModal } from "../components/order-details-form";
 import { OrderEditor } from "../components/order-editor";
 import { CashierDeskPanel } from "../components/cashier-desk-panel";
 import { WebOrdersInbox } from "./web-orders-inbox";
+import { useWebInbox } from "./use-web-inbox";
+import { handlesWebAndDrafts, type PendingTask } from "./pending-center";
+import { PendingCenterPanel } from "./pending-center-panel";
 import { humanError, parseMoneyInput, formatMoney, formatTime, paymentStatusLabels, promisedTiming, typeLabels } from "../lib";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import { useApiMutation } from "../api";
@@ -60,6 +64,19 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   const [now, setNow] = useState(Date.now);
   const [query, setQuery] = useState("");
   const [ordersTab, setOrdersTab] = useState<"POS" | "WEB">("POS");
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const [webTarget, setWebTarget] = useState<string | null>(null);
+  const [printTarget, setPrintTarget] = useState<string | null>(null);
+  const canReviewWeb = data.currentUser.permissions.includes("orders.edit");
+  const inbox = useWebInbox(
+    active,
+    canReviewWeb ? data.currentUser.id : null,
+    ordersTab === "WEB" ? "inbox" : pendingOpen && handlesWebAndDrafts(data.currentUser) ? "pending" : "count",
+  );
+  const openWeb = (id: string | null) => {
+    setWebTarget(id);
+    setOrdersTab("WEB");
+  };
   const onOrdersTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
   ) => {
@@ -86,6 +103,9 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     }
   };
   const [selectedOrder, setSelectedOrder] = useState<string | null>(null);
+  const [documentsOpen, setDocumentsOpen] = useState(false);
+  const canSeeDocuments = data.fiscalHistoryAvailable && data.currentUser.permissions.includes("fiscal.history")
+    && typeof window !== "undefined" && typeof window.gastronomy?.fiscalHistory === "function";
   const [restoreOrderId, setRestoreOrderId] = useState<string | null>(null);
   const [newType, setNewType] = useState<OrderType | null>(null);
   const [initialCustomer, setInitialCustomer] = useState<CustomerDto | null>(
@@ -109,7 +129,8 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     const customerId = params.get("cliente");
     const viewId = params.get("ver");
     const focusSearch = params.get("buscar") === "1";
-    if (!value && !focusSearch && !customerId && !viewId) return;
+    const showWeb = params.get("bandeja") === "web";
+    if (!value && !focusSearch && !customerId && !viewId && !showWeb) return;
     // Returning via a shortcut must resume the pending entry, not replace its data.
     const hasPendingEntry = Boolean(
       newType || editingDraftOrderId || selectedOrder,
@@ -126,6 +147,10 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         })
         .catch(() => setNewType(orderType));
     else if (orderType && !hasPendingEntry) setNewType(orderType);
+    else if (showWeb && canReviewWeb && !hasPendingEntry && !focusSearch) {
+      setWebTarget(null);
+      setOrdersTab("WEB");
+    }
     if (focusSearch && !hasPendingEntry) {
       setOrdersTab("POS");
       window.requestAnimationFrame(() => searchRef.current?.focus());
@@ -135,8 +160,9 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     next.delete("buscar");
     next.delete("cliente");
     next.delete("ver");
+    next.delete("bandeja");
     setParams(next, { replace: true });
-  }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder, canStartSales]);
+  }, [active, params, setParams, newType, editingDraftOrderId, selectedOrder, canStartSales, canReviewWeb]);
   const index = useMemo(() => dispatchIndex(data.orders), [data.orders]);
   const posBoardVisible = active && ordersTab === "POS";
   const shouldUpdateBoardClock = posBoardVisible;
@@ -229,6 +255,12 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   });
   const toggleIntake = (order: IntakeOrder) => void changeDraft(() =>
     transition(order, "EDIT", order.intake?.state === "WAITING" ? "EDITING" : "WAITING"));
+  const openPending = (task: PendingTask) => {
+    if (task.category === "WEB") return openWeb(task.id);
+    if (task.category === "DRAFT") return void openIntakeDraft(task.id);
+    setPrintTarget(task.id);
+    setSelectedOrder(task.orderId);
+  };
   const releaseIntake = (order: IntakeOrder) => void changeDraft(async () => {
     if (!await confirmPosAction({
       title: "Traspasar pedido #" + order.number,
@@ -280,6 +312,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
             </p>
           </div>
           <div className="dispatch-actions">
+            {canSeeDocuments && <button type="button" onClick={() => setDocumentsOpen(true)}>Comprobantes</button>}
             <CashierDeskPanel data={data} />
             <button
               type="button"
@@ -336,23 +369,35 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
                 aria-selected={ordersTab === tab}
                 tabIndex={ordersTab === tab ? 0 : -1}
                 onKeyDown={onOrdersTabKeyDown}
-                onClick={() => setOrdersTab(tab)}
+                onClick={() => tab === "WEB" ? openWeb(null) : setOrdersTab(tab)}
               >
                 {tab === "POS" ? (
                   "Pedidos del local"
                 ) : (
-                  <>
-                    Pedidos web{" "}
-                    <WebOrdersInboxCount
-                      data={data}
-                      active={active}
-                      paused={ordersTab === "WEB"}
-                    />
-                  </>
+                  <span className="dispatch-inbox" data-warning={inbox.status.warning}>
+                    <span>
+                      Pedidos web
+                      {canReviewWeb && inbox.status.count !== null && (
+                        <span
+                          className="dispatch-inbox-count"
+                          aria-label={`${inbox.status.count} pedidos web pendientes`}
+                        >
+                          {inbox.status.count}
+                        </span>
+                      )}
+                    </span>
+                    {canReviewWeb && (
+                      <span className="dispatch-inbox-time">{inbox.status.label}</span>
+                    )}
+                  </span>
                 )}
               </button>
             ))}
           </div>
+          <span role="status" className="sr-only">
+            {canReviewWeb && ordersTab === "POS" && inbox.status.warning &&
+              `Pedidos web: ${inbox.status.label}. ${inbox.status.detail}`}
+          </span>
         </div>
         {ordersTab === "POS" && (
           <div
@@ -361,6 +406,17 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
             aria-labelledby="orders-tab-pos"
           >
             {intakeError && !selectedOrder && <p role="alert" className="intake-duplicate-warning">{intakeError}</p>}
+            <PendingCenterPanel
+              key={data.currentUser.id}
+              data={data}
+              now={now}
+              inbox={inbox}
+              busy={intakeMutation.isPending}
+              expanded={pendingOpen}
+              onToggle={() => setPendingOpen(open => !open)}
+              onOpen={openPending}
+              onInbox={() => openWeb(null)}
+            />
             <DraftIntakeTabs
               orders={intakeDrafts}
               selectedId={selectedOrder}
@@ -527,8 +583,20 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
           role="tabpanel"
           aria-labelledby="orders-tab-web"
         >
-          <WebOrdersInbox data={data} active={active} />
+          {canReviewWeb ? (
+            <WebOrdersInbox
+              key={inbox.snapshot === null ? "unconfigured" : data.currentUser.id}
+              data={data}
+              inbox={inbox}
+              initialEntryId={webTarget}
+            />
+          ) : (
+            <p className="p-4">No tenés autorización para revisar pedidos web.</p>
+          )}
         </div>
+      )}
+      {canSeeDocuments && documentsOpen && (
+        <FiscalHistory key={data.currentUser.id} permissions={data.currentUser.permissions} onClose={() => setDocumentsOpen(false)} />
       )}
       <NewOrderModal
         open={Boolean(newType || editingDraftOrder)}
@@ -561,6 +629,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
       <OrderEditor
         data={data}
         orderId={selectedOrder}
+        initialPrintJobId={printTarget}
         key={selectedOrder ?? "closed"}
         draftTabs={currentDraft ? intakeDrafts : []}
         intakeError={intakeError}
@@ -586,6 +655,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         }}
         onClose={() => {
           const id = selectedOrder;
+          setPrintTarget(null);
           if (id) activeSnapshots.delete(id);
           setIntakeError("");
           setSelectedOrder(null);
@@ -919,48 +989,5 @@ function VirtualOrderRow({
       </td>
       <td className="dispatch-amount">{formatMoney(order.totalMinor)}</td>
     </tr>
-  );
-}
-
-function WebOrdersInboxCount({
-  data,
-  active,
-  paused = false,
-}: {
-  data: BootstrapDto;
-  active: boolean;
-  paused?: boolean;
-}) {
-  const workspaceActive = useWorkspaceActive();
-  const [count, setCount] = useState(0);
-  const allowed = data.currentUser.permissions.includes("orders.edit");
-  const shouldPoll = allowed && active && workspaceActive && !paused;
-  useEffect(() => {
-    if (!shouldPoll) return;
-    let live = true;
-    const refresh = () =>
-      window.gastronomy
-        .listWebOrders()
-        .then((orders) => {
-          if (live)
-            setCount(
-              orders.filter((entry) => entry.status === "PENDING").length,
-            );
-        })
-        .catch(() => undefined);
-    void refresh();
-    const timer = window.setInterval(refresh, 15_000);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-    };
-  }, [shouldPoll]);
-  return (
-    <span
-      className="ml-1 rounded-full bg-white/20 px-1.5 py-0.5"
-      aria-label={`${count} pedidos web pendientes`}
-    >
-      {count}
-    </span>
   );
 }

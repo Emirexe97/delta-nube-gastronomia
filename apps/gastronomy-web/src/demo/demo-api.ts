@@ -71,7 +71,10 @@ import {
   assertOperationalTransition,
   assertOrderAction,
   assertOrderItemPrice,
-  getKitchenAdditions,
+  captureKitchenPrint,
+  getKitchenChanges,
+  readKitchenBaseline,
+  type KitchenBaseline,
   paymentStatusFor,
   businessDateFromOpening,
   assertComboDefinition,
@@ -88,6 +91,8 @@ import {
   assertComboLineAmount,
   assertIngredientValues,
   calculateIngredientRecipeCost,
+  createRecipeCostCalculator,
+  calculateOrderItemCost,
   planLegacyChannelPrices,
   resolveCustomerAccountAdjustments,
 } from "@gastronomy/domain";
@@ -164,7 +169,11 @@ interface DemoState {
   orderNumbersByCashSession?: Record<string, number>;
   paymentCashSessionById?: Record<string, string | null>;
   data: BootstrapDto;
-  printSnapshots?: Record<string, { ticket: OrderDto; kitchenQuantities: Record<string, number> }>;
+  printSnapshots?: Record<string, {
+    ticket: OrderDto;
+    kitchenQuantities: Record<string, number>;
+    baseline?: KitchenBaseline | null;
+  }>;
   historicalSessions: CashSessionDto[];
   summaryOnlyCashSessionIds: string[];
   orderEvents?: import("./shift-audit").DemoOrderEvent[];
@@ -1088,9 +1097,13 @@ function normalize(state: DemoState) {
     const lastKitchenPrint = state.data.printJobs.find((job) =>
       job.orderId === order.id && job.kind === "KITCHEN_ORDER" && job.status === "PRINTED",
     );
-    order.kitchenPrintedQuantities = lastKitchenPrint
-      ? state.printSnapshots?.[lastKitchenPrint.id]?.kitchenQuantities ?? null
-      : {};
+    const printed = lastKitchenPrint && state.printSnapshots?.[lastKitchenPrint.id];
+    order.kitchenPrintedQuantities = lastKitchenPrint ? printed?.kitchenQuantities ?? null : {};
+    order.kitchenChanges = lastKitchenPrint
+      ? getKitchenChanges(order, printed ? readKitchenBaseline({
+          order: printed.ticket, quantities: printed.kitchenQuantities, baseline: printed.baseline,
+        }) : null)
+      : undefined;
     if (order.serviceRevision == null) {
       const serviceActive = order.type === "DINE_IN" &&
         order.lifecycleStatus === "CONFIRMED" &&
@@ -1511,43 +1524,56 @@ export function createDemoApi(
     const effectiveTotalMinor = purchase.items.reduce((sum, item) => sum + effectivePurchaseLineTotal(purchase.id, item), 0);
     return { ...purchase, revision: purchase.revision ?? 0, items, effectiveTotalMinor };
   };
-  const currentFinanceCost = (productId: string) => {
-    const recipe=state.productCostRecipes?.[productId];
-    if(recipe?.enabled) return { unitCostMinor:calculateIngredientRecipeCost(recipe.items,state.ingredients??[]),source:"RECIPE" as const };
-    const manual = state.financeManualCosts?.[productId];
-    if (manual != null)
-      return { unitCostMinor: manual, source: "MANUAL" as const };
-    const purchase = [...state.purchases].filter((entry) => !entry.cancelledAt)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .flatMap((entry) => entry.items.map((item) => ({ purchase: entry, item })))
-      .find(({ purchase, item }) => (latestPurchaseProductCorrection(purchase.id, item.id)?.correctedProductId ?? item.productId) === productId);
-    return purchase
-      ? { unitCostMinor: effectivePurchaseItemCost(purchase.purchase.id, purchase.item), source: "PURCHASE" as const }
-      : { unitCostMinor: null, source: "UNKNOWN" as const };
+  // Keep indexes local to a single read/save. A later edit or rollback can replace state.
+  const createFinanceCostLookup = () => {
+    let calculate: ReturnType<typeof createRecipeCostCalculator> | undefined;
+    let purchases: Map<string, number> | undefined;
+    return (productId: string) => {
+      const recipe = state.productCostRecipes?.[productId];
+      if (recipe?.enabled) {
+        calculate ??= createRecipeCostCalculator(state.ingredients ?? []);
+        return { unitCostMinor: calculate(recipe.items), source: "RECIPE" as const };
+      }
+      const manual = state.financeManualCosts?.[productId];
+      if (manual != null) return { unitCostMinor: manual, source: "MANUAL" as const };
+
+      if (!purchases) {
+        purchases = new Map();
+        const latestFirst = state.purchases
+          .filter((entry) => !entry.cancelledAt)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        for (const entry of latestFirst) {
+          for (const item of entry.items) {
+            const id = latestPurchaseProductCorrection(entry.id, item.id)?.correctedProductId ?? item.productId;
+            if (!purchases.has(id)) purchases.set(id, effectivePurchaseItemCost(entry.id, item));
+          }
+        }
+      }
+      const cost = purchases.get(productId);
+      return cost !== undefined
+        ? { unitCostMinor: cost, source: "PURCHASE" as const }
+        : { unitCostMinor: null, source: "UNKNOWN" as const };
+    };
+  };
+  const listFinanceCosts = (scope: "all" | "active") => {
+    const costOf = createFinanceCostLookup();
+    return state.data.products
+      .filter((product) => scope === "all" || product.active)
+      .map((product) => ({
+        productId: product.id,
+        productName: product.name,
+        ...costOf(product.id),
+      }));
   };
   const save = () => {
+    const currentFinanceCost = createFinanceCostLookup();
     for (const order of state.data.orders.filter(
       (candidate) => candidate.lifecycleStatus === "CONFIRMED",
     )) {
       for (const item of order.items) {
         const costs = (state.financeItemCosts ??= {});
         if (!costs[item.id]) {
-          const unitCostMinor = item.comboComponents?.length
-            ? item.comboComponents.map((part) => ({ cost: currentFinanceCost(part.productId).unitCostMinor, quantity: part.quantity })).every((part) => part.cost != null)
-              ? item.comboComponents.reduce((sum, part) => sum + currentFinanceCost(part.productId).unitCostMinor! * part.quantity, 0)
-              : null
-            : item.productId
-            ? currentFinanceCost(item.productId).unitCostMinor
-            : item.halves.length === 2
-              ? (() => {
-                  const halves = item.halves.map(
-                    (half) => currentFinanceCost(half.productId).unitCostMinor,
-                  );
-                  return halves.every((value) => value != null)
-                    ? Math.round((halves[0]! + halves[1]!) / 2)
-                    : null;
-                })()
-              : null;
+          const { unitCostMinor } = calculateOrderItemCost(item, currentFinanceCost);
           costs[item.id] = { unitCostMinor, quantity: item.quantity };
         } else costs[item.id]!.quantity = item.quantity;
       }
@@ -4211,12 +4237,15 @@ export function createDemoApi(
         input.kind === "KITCHEN_ORDER" ? "PRINT_KITCHEN" : "PRINT_BILL",
       );
       const kitchenScope = input.kitchenScope ?? "FULL";
-      if (!["FULL", "ADDED"].includes(kitchenScope) || (input.kind !== "KITCHEN_ORDER" && kitchenScope !== "FULL"))
+      if (input.kind !== "KITCHEN_ORDER" && kitchenScope !== "FULL")
         throw new Error("La impresión parcial sólo está disponible para comandas de cocina.");
-      const items = kitchenScope === "ADDED" ? getKitchenAdditions(order) : order.items;
-      if (kitchenScope === "ADDED" && order.kitchenPrintedQuantities == null)
-        throw new Error("Imprimí la comanda completa una vez para habilitar la impresión parcial.");
-      if (!items.length) throw new Error("No hay productos nuevos para imprimir.");
+      if (input.kind === "KITCHEN_ORDER" && state.data.printJobs.some(job =>
+        job.orderId === order.id && job.status === "FAILED" &&
+        state.printSnapshots?.[job.id]?.ticket.kitchenPrintScope === "CHANGES",
+      )) throw new Error("Hay una modificación pendiente. Reintentala antes de imprimir otra comanda.");
+      const kitchen = input.kind === "KITCHEN_ORDER"
+        ? captureKitchenPrint(order, kitchenScope, kitchenScope === "FULL" && order.kitchenChanges !== undefined)
+        : null;
       const job = {
         id: uid("print", state),
         orderId: order.id,
@@ -4236,10 +4265,11 @@ export function createDemoApi(
         createdAt: now(),
         printedAt: now(),
       };
-      (state.printSnapshots ??= {})[job.id] = {
-        ticket: output({ ...order, items, ...(input.kind === "KITCHEN_ORDER" ? { kitchenPrintScope: kitchenScope } : {}) }),
-        kitchenQuantities: Object.fromEntries(order.items.map((item) => [item.id, item.quantity])),
-      };
+      (state.printSnapshots ??= {})[job.id] = output({
+        ticket: kitchen?.order ?? { ...order, kitchenChanges: undefined },
+        kitchenQuantities: kitchen?.quantities ?? {},
+        baseline: kitchen?.baseline,
+      });
       state.data.printJobs.unshift(job);
       order.printCount += 1;
       order.printAttemptCount = (order.printAttemptCount ?? 0) + 1;
@@ -5374,7 +5404,13 @@ export function createDemoApi(
       if(existing && existing.baseUnit!==input.baseUnit && Object.values(state.productCostRecipes??{}).some((r)=>r.items.some((i)=>i.ingredientId===existing.id))) throw new Error("No se puede cambiar la unidad de un ingrediente usado en una receta.");
       const dto:IngredientDto={id:existing?.id??`ingredient-${++state.sequence}`,name:input.name.trim(),presentation:input.presentation.trim(),baseUnit:input.baseUnit,presentationQuantityMicros:input.presentationQuantityMicros,presentationCostMinor:input.presentationCostMinor};
       const candidateIngredients=ingredients.filter((i)=>i.id!==dto.id).concat(dto);
-      for(const recipe of Object.values(state.productCostRecipes??{}).filter((r)=>r.enabled&&r.items.some((i)=>i.ingredientId===dto.id))) calculateIngredientRecipeCost(recipe.items,candidateIngredients);
+      const affected = Object.values(state.productCostRecipes ?? {}).filter(
+        (recipe) => recipe.enabled && recipe.items.some((item) => item.ingredientId === dto.id),
+      );
+      if (affected.length) {
+        const calculate = createRecipeCostCalculator(candidateIngredients);
+        for (const recipe of affected) calculate(recipe.items);
+      }
       if(existing) Object.assign(existing,dto); else ingredients.push(dto);
       audit(state,"INGREDIENT",dto.id,existing?"INGREDIENT_UPDATED":"INGREDIENT_CREATED",null,"finance.manage"); save(); return output(dto);
     },
@@ -5406,11 +5442,7 @@ export function createDemoApi(
         !state.data.currentUser.permissions.includes("*")
       )
         throw new Error("No tenés permiso para consultar costos.");
-      return state.data.products.map((product) => ({
-        productId: product.id,
-        productName: product.name,
-        ...currentFinanceCost(product.id),
-      }));
+      return listFinanceCosts("all");
     },
 
     async getFinanceReport(input) {
@@ -5889,13 +5921,7 @@ export function createDemoApi(
         expenseReturns,
         expenses: periodExpenseDtos,
         recurring,
-        productCosts: state.data.products
-          .filter((product) => product.active)
-          .map((product) => ({
-            productId: product.id,
-            productName: product.name,
-            ...currentFinanceCost(product.id),
-          })),
+        productCosts: listFinanceCosts("active"),
         monthly: [...monthlyMap.values()].sort((a, b) =>
           a.month.localeCompare(b.month),
         ).map(({expenseReturnsMinor, netExpensesMinor, ...row}) => expenseReturnsMinor > 0
@@ -7929,6 +7955,9 @@ export function createDemoApi(
     },
     async retryWebSync() {
       return this.getWebSyncStatus();
+    },
+    async getWebInboxSnapshot() {
+      return null;
     },
     async listWebOrders() {
       return [];

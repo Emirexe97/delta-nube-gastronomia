@@ -7,6 +7,7 @@ const finishingActions = new Set([
   "payOrder", "completeOrder", "markOrderServed", "cancelOrder",
   "assignDeliveryDriver", "updateOrderStatus", "printOrder",
   "retryPrint", "confirmPrintReceived",
+  "activeQr", "checkQr", "cancelQr",
 ]);
 
 /**

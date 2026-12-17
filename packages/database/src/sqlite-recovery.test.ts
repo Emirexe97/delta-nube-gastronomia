@@ -28,6 +28,31 @@ test("un turno usa WAL y sincroniza cada confirmación también después de reab
   }
 });
 
+test("lee el estado de caja del respaldo y rechaza versiones futuras o relaciones rotas", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "gastronomy-inspection-"));
+  const file = join(folder, "respaldo.sqlite");
+  try {
+    const repo = new SqliteGastronomyRepository(join(folder, "source.sqlite"));
+    try { await repo.backupTo(file); } finally { repo.close(); }
+    const inspect = () => SqliteGastronomyRepository.readBackupContents(file);
+    SqliteGastronomyRepository.validateDatabase(file);
+    assert.deepEqual(inspect(), { cashOpen: false, lastPaymentAt: null, lastClosedAt: null });
+    const db = new Database(file);
+    try {
+      db.exec("INSERT INTO schema_migrations VALUES (99999, 'future', '2026-12-16')");
+      assert.throws(inspect, /versión más reciente/);
+      db.exec("DELETE FROM schema_migrations WHERE version=99999");
+      db.pragma("foreign_keys = OFF");
+      db.exec("CREATE TABLE orphan(id TEXT REFERENCES users(id)); INSERT INTO orphan VALUES ('missing')");
+      assert.throws(inspect, /datos relacionados/);
+    } finally { db.close(); }
+  } finally {
+    if (dirname(resolve(folder)) !== resolve(tmpdir()) || !basename(folder).startsWith("gastronomy-inspection-"))
+      throw new Error("Unsafe disposable database folder");
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("cierra la conexión SQLite si falla la inicialización para permitir recuperar la base", () => {
   const folder = mkdtempSync(join(tmpdir(), "gastronomy-us24-ctor-"));
   const file = join(folder, "malformed.sqlite");
@@ -45,6 +70,7 @@ test("cierra la conexión SQLite si falla la inicialización para permitir recup
   try {
     // A structurally incomplete file can pass the initial integrity/table check.
     SqliteGastronomyRepository.validateDatabase(file);
+    assert.throws(() => SqliteGastronomyRepository.readBackupContents(file), /versión de datos válida/);
     assert.throws(
       () => new SqliteGastronomyRepository(file),
       /column|schema|table/i,

@@ -6,6 +6,11 @@ import {
 import { describe, expect, it } from "vitest";
 
 describe("descripciones de permisos sin cambiar privilegios", () => {
+  it("describe los permisos de facturación sin permisos de configuración", () => {
+    expect(describeUserPermissions(["fiscal.history", "fiscal.credit"])).toBe(
+      "Ver historial · Hacer notas de crédito",
+    );
+  });
   it("reconoce el comodín de demostración", () => {
     expect(describeUserPermissions(["*"])).toBe("Acceso total");
   });

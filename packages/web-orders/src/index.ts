@@ -1,3 +1,6 @@
+import { validateWebSchedule, type WebSchedule } from "./schedule.js";
+export * from "./schedule.js";
+
 /** Checkout snapshots are untrusted quotations, never proof of payment or a sale. */
 export interface WebOrderSubmission {
   schemaVersion: 1;
@@ -66,10 +69,9 @@ export interface WebDeliveryPolicy extends WebPoint {
   minimumMinor: number;
   freeFromMinor: number | null;
 }
-export interface WebStorePolicy {
+export interface WebStorePolicy extends WebSchedule {
   paused: boolean;
   pauseOffline: boolean;
-  weeklyHours: Array<{ day: number; open: string; close: string }>;
   upsells: Array<{ category: string; productRefs: string[] }>;
   delivery: WebDeliveryPolicy | null;
 }
@@ -201,18 +203,23 @@ function coordinates(point: Record<string, unknown>): WebPoint {
   return { latitude, longitude };
 }
 export function parseWebStorePolicy(value: unknown): WebStorePolicy {
-  const row = object(value, ["paused", "pauseOffline", "weeklyHours", "upsells", "delivery"], [], "tienda");
+  const row = object(value, ["paused", "pauseOffline", "weeklyHours", "upsells", "delivery"], ["dateExceptions"], "tienda");
   if (typeof row.paused !== "boolean" || typeof row.pauseOffline !== "boolean" ||
-      !Array.isArray(row.weeklyHours) || row.weeklyHours.length > 7 ||
       !Array.isArray(row.upsells) || row.upsells.length > 50) return fail("tienda");
-  const days = new Set<number>();
-  const weeklyHours = row.weeklyHours.map(raw => {
-    const h = object(raw, ["day", "open", "close"], [], "horario");
-    const day = integer(h.day, 0, 6, "día");
-    const open = text(h.open, 5, "apertura"), close = text(h.close, 5, "cierre");
-    if (days.has(day) || open === close || ![open, close].every(t => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))) return fail("horario");
-    days.add(day);
-    return { day, open, close };
+  const schedule = { weeklyHours: row.weeklyHours, dateExceptions: row.dateExceptions } as WebSchedule;
+  const scheduleError = validateWebSchedule(schedule);
+  if (scheduleError) throw new WebOrderValidationError(scheduleError);
+  const weeklyHours = schedule.weeklyHours.map(h => {
+    object(h, ["day", "open", "close"], [], "horario");
+    return { day: h.day, open: h.open, close: h.close };
+  });
+  const dateExceptions = schedule.dateExceptions?.map(entry => {
+    object(entry, ["date", "hours"], [], "excepción");
+    const hours = entry.hours.map(h => {
+      object(h, ["open", "close"], [], "horario especial");
+      return { open: h.open, close: h.close };
+    });
+    return { date: entry.date, hours };
   });
   const categories = new Set<string>();
   const upsells = row.upsells.map(raw => {
@@ -238,7 +245,8 @@ export function parseWebStorePolicy(value: unknown): WebStorePolicy {
     };
     if (delivery.baseFeeMinor + Math.ceil((radiusMeters - delivery.includedMeters) / 1000) * delivery.perKmMinor > MAX_MONEY) return fail("tarifa máxima");
   }
-  return { paused: row.paused, pauseOffline: row.pauseOffline, weeklyHours, upsells, delivery };
+  return { paused: row.paused, pauseOffline: row.pauseOffline, weeklyHours,
+    ...(dateExceptions ? { dateExceptions } : {}), upsells, delivery };
 }
 
 function iso(value: unknown, field: string): string {

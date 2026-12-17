@@ -1,4 +1,4 @@
-import type { WebStorePolicy } from "@gastronomy/contracts";
+import { validateWebSchedule, type WebStorePolicy } from "@gastronomy/contracts";
 
 export const WEEKDAYS = [
   "Domingo",
@@ -14,20 +14,8 @@ export const MAX_UPSELL_PRODUCTS = 6;
 export const MAX_RADIUS_METERS = 100_000;
 
 export function validateWebStorePolicy(policy: WebStorePolicy): string | null {
-  if (policy.weeklyHours.length > 7)
-    return "Configurá como máximo un horario por día.";
-  const days = new Set<number>();
-  for (const h of policy.weeklyHours) {
-    if (!Number.isInteger(h.day) || h.day < 0 || h.day > 6 || days.has(h.day))
-      return "Cada día puede tener un solo horario.";
-    days.add(h.day);
-    if (h.open === h.close) return "La apertura y el cierre deben ser diferentes.";
-    if (
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(h.open) ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(h.close)
-    )
-      return "Revisá los horarios. Usá formato de 24 horas.";
-  }
+  const scheduleError = validateWebSchedule(policy);
+  if (scheduleError) return scheduleError;
   if (policy.upsells.length > MAX_POLICY_RULES)
     return "Podés configurar hasta 50 sugerencias.";
   if (

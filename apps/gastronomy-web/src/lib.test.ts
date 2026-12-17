@@ -26,6 +26,7 @@ describe("mensajes para el operador", () => {
   it.each([
     ["SqliteError: database is locked", "datos están en uso"],
     ["SQLITE_FULL: database or disk is full", "espacio suficiente"],
+    ["La copia no superó integrity_check: fallo de recuperación", "Conservá los archivos"],
     ["Error: EACCES: open /Users/local/pos.db", "permisos"],
     ["TypeError: fetch failed", "conexión"],
     ["CUPS rechazó el trabajo (código 1): lp: unknown destination", "impresora"],

@@ -5,9 +5,16 @@ import type { Permission } from "@gastronomy/domain";
 // required inside it (e.g. a cashier can request a manager's refund).
 const groups: [Permission, (keyof DesktopApi)[]][] = [
   ["users.manage", ["createUser", "updateUser", "deleteUser"]],
+  ["fiscal.history", ["fiscalHistory"]],
+  ["fiscal.simulate", ["fiscalSimulation"]],
+  ["fiscal.credit", ["fiscalCredit"]],
+  ["fiscal.reprint", ["reprintFiscal"]],
   ["settings.manage", [
-    "saveSettings", "getAuditLog", "createBackup", "restoreBackup", "configureAutomaticBackups",
-    "chooseBackupDirectory", "getAutomaticBackups", "runAutomaticBackup", "testPrinter", "listPrinters",
+    "qrPanel", "configureQr", "importQrReleases",
+    "getFiscalProfile", "saveFiscalProfile", "arcaHomologation",
+    "getFiscalVatRules", "saveFiscalVatRules",
+    "saveSettings", "getAuditLog", "createBackup", "inspectBackup", "restoreBackup", "configureAutomaticBackups",
+    "chooseBackupDirectory", "getAutomaticBackups", "runAutomaticBackup", "testPrinter", "listPrinters", "getShiftDiagnostics",
     "issueWaiterQr", "revokeWaiterDevice", "getWaiterDeskStatus", "checkAppUpdate",
     "registerWebSite", "updateWebSiteBranding", "createWebSitePreview", "shareWebSite", "retryWebSync",
   ]],
@@ -20,14 +27,15 @@ const groups: [Permission, (keyof DesktopApi)[]][] = [
   ["purchases.manage", ["listPurchases", "createPurchase", "cancelPurchase", "correctPurchaseMetadata",
     "correctPurchaseItemProduct", "correctPurchaseItemQuantity", "correctPurchaseItemCost"]],
   ["customers.manage", ["updateCustomer", "mergeCustomers", "setCustomerActive", "adjustCustomerAccount"]],
-  ["payments.collect", ["payOrder", "refundPayment", "reopenOrder", "settleCustomerAccount",
+  ["payments.collect", ["payOrder", "reviewFiscalOrder", "refundPayment", "reopenOrder", "settleCustomerAccount",
+    "activeQr", "startQr", "checkQr", "cancelQr",
     "createDriver", "settleDelivery", "reverseDeliverySettlement", "getDeliveryHistory", "getDeliveryShipments",
     "listDelayedWaiterBatches", "confirmDelayedWaiterBatch", "rejectDelayedWaiterBatch"]],
   ["cash.open", ["openCashSession"]],
   ["cash.close", ["closeCashSession", "registerCashMovement", "reverseCashMovement"]],
   ["reports.view", ["listCashSessionHistory", "listCashSessionHistoryPage", "getCashSessionReport",
     "getShiftAudit", "getShiftOrderAudit", "getOwnerExceptions", "getOwnerPace", "getDashboard",
-    "getDiningPerformance", "getDetailedReport", "getCashReportPaper", "printCashSessionReport"]],
+    "getDiningPerformance", "getDetailedReport", "getCashReportPaper", "printCashSessionReport", "getKitchenCircuit"]],
   ["reports.export", ["exportSalesCsv"]],
   ["finance.view", ["getFinanceBooks", "getFinanceReport", "getFinanceProductCosts", "listIngredients", "getProductCostConfiguration"]],
   ["finance.manage", ["postFinanceEntry", "saveIngredient", "setProductCostConfiguration", "setFinanceProductCost",
@@ -41,7 +49,7 @@ const groups: [Permission, (keyof DesktopApi)[]][] = [
     "removeOrderItemModifier", "updateDraftOrder", "updateOrderIntake", "confirmOrder", "discardDraftOrder", "updateOrderStatus",
     "assignDeliveryDriver", "markOrderServed", "setDiningGuests", "applyOrderDiscount", "applyOrderDeposit",
     "completeOrder", "cancelOrder", "changeOrderTable", "saveWebOrderDraft", "rejectWebOrder"]],
-  ["orders.reprint", ["printOrder", "retryPrint", "confirmPrintReceived"]],
+  ["orders.reprint", ["printOrder", "retryPrint", "confirmPrintReceived", "recordKitchenMilestone"]],
 ];
 
 const rules = new Map<string, Permission>();

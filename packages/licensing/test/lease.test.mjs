@@ -106,7 +106,11 @@ test("expired mode allows explicit read-only methods and rejects unknown or mone
   assert.equal(licenseAllowsMethod("assignPriceBooks", false), false);
   assert.equal(licenseAllowsMethod("getLicenseStatus", false), true);
   assert.equal(licenseAllowsMethod("createBackup", false), true);
+  assert.equal(licenseAllowsMethod("inspectBackup", false), true);
   assert.equal(licenseAllowsMethod("getAutomaticBackups", false), true);
+  assert.equal(licenseAllowsMethod("getShiftDiagnostics", false), true);
+  assert.equal(licenseAllowsMethod("getKitchenCircuit", false), true);
+  assert.equal(licenseAllowsMethod("recordKitchenMilestone", false), false);
   assert.equal(licenseAllowsMethod("configureAutomaticBackups", false), false);
   assert.equal(licenseAllowsMethod("newUnreviewedMethod", false), false);
   assert.equal(licenseAllowsMethod("createOrder", false), false);

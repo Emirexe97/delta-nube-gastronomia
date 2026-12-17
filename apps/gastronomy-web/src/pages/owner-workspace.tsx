@@ -10,6 +10,7 @@ import {
   SquaresFour,
 } from "@phosphor-icons/react";
 import type { BootstrapDto } from "@gastronomy/contracts";
+import { WorkspaceTabs } from "../components/workspace-tabs";
 import { localDateValue } from "../lib";
 import "./owner-workspace.css";
 
@@ -58,45 +59,13 @@ export function OwnerWorkspace({
   };
   return (
     <div className="owner-workspace">
-      <div
-        className="owner-tabs"
-        role="tablist"
-        aria-label="Secciones de Resumen"
-        aria-orientation="horizontal"
-        onKeyDown={(event) => {
-          const index = tabs.findIndex(([id]) => id === active);
-          const to = {
-            ArrowRight: index + 1,
-            ArrowLeft: index - 1,
-            Home: 0,
-            End: tabs.length - 1,
-          };
-          if (!Object.prototype.hasOwnProperty.call(to, event.key)) return;
-          event.preventDefault();
-          const next =
-            tabs[
-              (to[event.key as keyof typeof to] + tabs.length) % tabs.length
-            ]![0];
-          select(next);
-          document.getElementById("summary-tab-" + next)?.focus();
-        }}
-      >
-        {tabs.map(([id, label, Icon]) => (
-          <button
-            key={id}
-            id={"summary-tab-" + id}
-            role="tab"
-            type="button"
-            aria-controls={"summary-panel-" + id}
-            tabIndex={id === active ? 0 : -1}
-            aria-selected={id === active}
-            onClick={() => select(id)}
-          >
-            <Icon size={17} aria-hidden="true" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <WorkspaceTabs
+        label="Secciones de Resumen"
+        tabs={tabs}
+        active={active}
+        onSelect={select}
+        idPrefix="summary-"
+      />
       {tabs.map(([id]) => (
         <div
           key={id}

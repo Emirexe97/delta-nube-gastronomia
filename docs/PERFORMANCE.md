@@ -49,6 +49,12 @@ El E2E con 1.001 productos verifica búsqueda global, ampliación de bloques,
 conservación del borrador y actualización del menú. La comparación de DOM pasa
 de 1.000 a 100 filas iniciales en la categoría probada; no mide latencia de red,
 renderizado en un teléfono físico ni percentiles de operación.
+## Circuito de comandas
+
+En **Resumen → Turno → Tiempos de cocina** se distinguen la respuesta del
+controlador, la llegada observada del papel y el acuse humano. Ver
+[cómo medir por turno y leer P50/P95 sin mezclar cortes](qa/CIRCUITO_COMANDAS.md).
+
 # Medición repetida local — 2026-11-15
 
 `packages/database/src/benchmark.ts` admite `BENCHMARK_SAMPLES` (5–100; predeterminado 20). Mide lecturas calientes con percentil por rango más cercano; la primera lectura instrumentada se informa por separado.
@@ -65,3 +71,38 @@ Primera lectura instrumentada: 179,5 ms / 61 consultas. Evidencia: `docs/qa/evid
 **Alcance:** backend local, proceso caliente y datos sintéticos; excluye renderer, IPC, red y tiempo humano. Había otras pruebas locales concurrentes; no es un benchmark de hardware dedicado ni un SLA. No se calcula un porcentaje de mejora entre estos percentiles y las muestras únicas de etapas anteriores. Falta cronometrar el circuito completo en el equipo/red del negocio.
 
 Para rendimiento de **catálogo** (3.000 productos, no 2.500 pedidos), consultar la [medición de escritorio y Comandas](qa/POS_CATALOGO_3000.md).
+
+## Costos y recetas compartidas — 2026-12-15
+
+Medición local antes y después de agrupar lecturas de ingredientes. SQLite en
+memoria, Electron 39.8.10 en Windows, 500 ingredientes y 1.500 recetas de cinco
+ingredientes. Todas usan 100 g del mismo ingrediente. Se descartaron las primeras
+tres ejecuciones de cada operación y se tomaron 20 muestras por rango más cercano.
+
+| Operación | P50 antes | P50 después | P95 antes | P95 después |
+| --- | ---: | ---: | ---: | ---: |
+| Listar costos de productos | 24,16 ms | 3,60 ms | 32,09 ms | 4,38 ms |
+| Editar el ingrediente común y validar recetas | 27,66 ms | 3,62 ms | 56,25 ms | 4,15 ms |
+
+El número de lecturas del conjunto de ingredientes por edición pasó de 1.500
+a una. La [prueba de regresión](../packages/database/src/finance-product-costs.test.ts)
+controla esa cantidad, no un tiempo absoluto. Las cifras no incluyen disco,
+interfaz, IPC ni impresión y no son una estimación del tiempo en caja.
+
+El [benchmark](../packages/database/src/benchmark-product-costs.ts) comprueba la
+suma de los costos al duplicar el precio y la igualdad de la lista completa al
+restaurarlo. Con el módulo SQLite compilado para Node, ejecutar desde la raíz
+`pnpm --filter @gastronomy/database exec tsx src/benchmark-product-costs.ts`.
+Con SQLite compilado para Electron, usar PowerShell sin reconstruir el módulo:
+
+```powershell
+$previous = $env:ELECTRON_RUN_AS_NODE
+Push-Location packages/database
+try {
+  $env:ELECTRON_RUN_AS_NODE = "1"
+  & ..\..\apps\desktop-shell\node_modules\electron\dist\electron.exe --import tsx src/benchmark-product-costs.ts 2>&1 | Out-String
+} finally {
+  $env:ELECTRON_RUN_AS_NODE = $previous
+  Pop-Location
+}
+```

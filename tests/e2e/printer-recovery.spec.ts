@@ -109,6 +109,99 @@ test.afterEach(async () => {
   }
 });
 
+test("centro de pendientes: el mismo turno muestra solo la mesa propia al mozo y ambas a caja", async ({}, info) => {
+  const first = await makeOrder();
+  const { second, waiter, cashier } = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const waiter = await api.createUser({ fullName: "Mozo de prueba", roleCode: "WAITER", pin: "274815", authorizerPin: "748259" });
+    const cashier = await api.createUser({ fullName: "Cajera de prueba", roleCode: "CASHIER", pin: "583194", authorizerPin: "748259" });
+    const table = await api.ensureTable({ number: 62 });
+    const draft = await api.createOrder({ type: "DINE_IN", tableId: table.id, waiterUserId: waiter.id, diningGuests: 2 });
+    await api.addOrderItem({ orderId: draft.id, productId: "starter-muzza-grande", quantity: 1 });
+    await api.confirmOrder({ orderId: draft.id });
+    return { second: draft.id, waiter: waiter.id, cashier: cashier.id };
+  });
+  await driver("fail");
+  for (const orderId of [first, second]) {
+    await expect(page.evaluate(orderId =>
+      window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId,
+    )).rejects.toThrow(/Sin respuesta de la impresora QA/i);
+  }
+  const center = page.getByRole("region", { name: "Centro de pendientes" });
+  const openAs = async (userId: string, pin: string) => {
+    await page.evaluate(input => window.gastronomy.switchOperator!(input), { userId, pin });
+    await page.reload();
+    await page.getByRole("link", { name: "Pedidos", exact: true }).click();
+    await center.getByRole("button", { name: /Pendientes/ }).click();
+  };
+  await openAs(waiter, "274815");
+  await expect(center.getByRole("listitem")).toHaveCount(1);
+  await expect(center).toContainText("Mis mesas");
+  await expect(center).toContainText("Mesa 62");
+  await expect(center).not.toContainText("Mesa 61");
+  await page.screenshot({ path: info.outputPath("centro-mozo.png"), animations: "disabled" });
+  await openAs(cashier, "583194");
+  await expect(center.getByRole("listitem")).toHaveCount(2);
+  await expect(center).toContainText("Mesa 61");
+  await expect(center).toContainText("Mesa 62");
+  await page.screenshot({ path: info.outputPath("centro-caja.png"), animations: "disabled" });
+  expect(await sent()).toHaveLength(2);
+});
+
+test("centro de pendientes: filtra y abre el ticket o borrador correcto sin emitir ni cobrar", async ({}, info) => {
+  const orderId = await makeOrder();
+  await driver("fail");
+  await expect(page.evaluate(orderId =>
+    window.gastronomy.printOrder({ orderId, kind: "KITCHEN_ORDER" }), orderId,
+  )).rejects.toThrow(/Sin respuesta de la impresora QA/i);
+  const draft = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const row = await api.createOrder({ type: "TAKEAWAY", customerName: "Prueba espera", customerPhone: "1155550000" });
+    await api.updateOrderIntake({ orderId: row.id, revision: row.intake?.revision ?? 0,
+      action: "EDIT", state: "WAITING", channel: "PHONE" });
+    return { id: row.id, number: row.number, createdAt: row.createdAt };
+  });
+  // Advance only the renderer clock. The real order and cash session are not backdated.
+  await page.clock.setFixedTime(Date.parse(draft.createdAt) + 11 * 60_000);
+  await page.reload();
+  await page.getByRole("link", { name: "Pedidos", exact: true }).click();
+  const center = page.getByRole("region", { name: "Centro de pendientes" });
+  const toggle = center.getByRole("button", { name: /Pendientes/ });
+  await expect(toggle).toContainText("Pendientes 2");
+  await toggle.click();
+  const rows = center.getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(center).toContainText("Mesa 61");
+  await expect(center).toContainText("Teléfono · En espera");
+  await expect(center).toContainText("11 min");
+  for (const width of [1350, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(() => center.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: info.outputPath("centro-" + width + ".png"), animations: "disabled" });
+  }
+  await page.setViewportSize({ width: 1350, height: 800 });
+  await center.getByRole("button", { name: "Impresiones", exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await center.getByRole("button", { name: /Revisar impresión/ }).click();
+  const ticket = page.getByTestId("print-pending-KITCHEN_ORDER");
+  await expect(ticket).toBeVisible();
+  await expect(ticket).toBeFocused();
+  expect(await sent()).toHaveLength(1);
+  // The operator, not the center, explicitly confirms the ticket in the existing editor.
+  await ticket.getByRole("button", { name: "Ya salió" }).click();
+  await page.getByRole("button", { name: "Confirmar sin reenviar" }).click();
+  await expect(ticket).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(1);
+  await center.getByRole("button", { name: /Retomar carga/ }).click();
+  await expect(page.getByRole("dialog", { name: new RegExp("Pedido #" + draft.number) })).toBeVisible();
+  expect(await sent()).toHaveLength(1);
+  expect((await state(orderId)).order.payments).toHaveLength(0);
+  const resumed = await page.evaluate(orderId => window.gastronomy.getOrder({ orderId }), draft.id);
+  expect(resumed).toMatchObject({ lifecycleStatus: "DRAFT", intake: { state: "EDITING" }, paidMinor: 0 });
+});
+
 test("cola de cocina desconectada, cuenta independiente, reintento, cierre y ticket de caja", async ({}, info) => {
   test.skip(process.platform !== "win32", "Estado de cola de Windows");
   test.setTimeout(140000);

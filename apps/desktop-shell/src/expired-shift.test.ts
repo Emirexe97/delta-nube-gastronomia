@@ -35,7 +35,7 @@ function store() {
 test("el vencimiento sólo permite terminar el pedido preexistente y cerrar la caja, incluso si viene de otro turno", (t) => {
   const db = store(); t.after(() => db.close());
   const order = { orderId: "previo" };
-  for (const method of ["payOrder", "cancelOrder", "markOrderServed", "confirmOrder", "discardDraftOrder"]) {
+  for (const method of ["payOrder", "cancelOrder", "markOrderServed", "confirmOrder", "discardDraftOrder", "activeQr", "checkQr", "cancelQr"]) {
     assert.equal(canFinishExpiredShift(db, expired, method, order), true, method);
     for (const orderId of ["limite", "entregado", "cancelado", "inexistente"])
       assert.equal(canFinishExpiredShift(db, expired, method, { orderId, createdAt: before }), false);
@@ -47,7 +47,7 @@ test("el vencimiento sólo permite terminar el pedido preexistente y cerrar la c
   assert.equal(canFinishExpiredShift(db, expired, "printOrder", { orderId: "entregado", kind: "CUSTOMER_BILL" }), true);
   assert.equal(canFinishExpiredShift(db, expired, "closeCashSession", { cashSessionId: "turno" }), true);
   assert.equal(canFinishExpiredShift(db, expired, "closeCashSession", { cashSessionId: "anterior" }), false);
-  for (const method of ["createOrder", "openCashSession", "repeatOrder", "addOrderItem", "removeOrderItem",
+  for (const method of ["createOrder", "openCashSession", "repeatOrder", "addOrderItem", "removeOrderItem", "startQr", "configureQr", "importQrReleases",
     "registerCashMovement", "reopenOrder", "refundPayment", "confirmDelayedWaiterBatch", "updateSettings"]) {
     assert.equal(canFinishExpiredShift(db, expired, method, order), false, method);
   }

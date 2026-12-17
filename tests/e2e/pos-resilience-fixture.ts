@@ -234,11 +234,17 @@ export async function interruptCharge(pos: Pos, command: CompleteOrderInput, sta
 
 // Replace only the native file selection and confirmation. Use the actual
 // backup, validation, recovery copy, replacement and renderer reload paths.
-export async function selectCopy(pos: Pos, file: string, save: boolean) {
+export async function selectCopy(pos: Pos, file: string, save: boolean, mediaProfile?: string) {
+  checkProfile(pos.profile);
+  if (mediaProfile) checkProfile(mediaProfile);
   await pos.app.evaluate(
-    ({ app, dialog }, { profile, file, save }) => {
+    ({ app, dialog }, { profile, file, save, mediaProfile }) => {
       const path = process.getBuiltinModule("path");
-      if (app.getPath("userData") !== profile || path.dirname(file) !== profile)
+      const drive = mediaProfile && path.join(mediaProfile, "qa-usb");
+      const allowed = drive
+        ? !save && (path.resolve(file) === drive || path.dirname(path.resolve(file)) === drive)
+        : path.dirname(path.resolve(file)) === profile;
+      if (app.getPath("userData") !== profile || !allowed)
         throw Error("File outside QA profile");
       if (save) {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
@@ -251,7 +257,7 @@ export async function selectCopy(pos: Pos, file: string, save: boolean) {
         };
       }
     },
-    { profile: pos.profile, file, save },
+    { profile: pos.profile, file, save, mediaProfile },
   );
 }
 

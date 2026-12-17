@@ -1,0 +1,47 @@
+name: Validar POS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validar-pos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: America/Argentina/Buenos_Aires
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verificar tipos
+        run: pnpm typecheck
+      - name: Compilar sin empaquetar instaladores
+        run: pnpm build
+      - name: Reglas de negocio
+        run: pnpm --filter @gastronomy/domain test
+      - name: Ticket de modificaciones de cocina
+        run: pnpm --filter @gastronomy/domain exec tsx --test ../../apps/desktop-shell/src/kitchen-changes-ticket.test.ts
+      - name: Horarios y validación de pedidos web
+        run: node --test packages/web-orders/test/schedule.test.mjs apps/orders-service/test/storefront-rules.test.mjs apps/orders-service/test/storefront-hours.test.mjs
+      - name: Recepción y vigencia de la bandeja web
+        run: pnpm --filter @gastronomy/domain exec tsx --test ../../apps/desktop-shell/src/web-commerce-sync.test.ts
+      - name: Aplicación web y demo
+        run: pnpm --filter @gastronomy/web exec vitest run
+      - name: SQLite (caja, stock, impresión, migraciones y costos)
+        run: pnpm --filter @gastronomy/database exec tsx --test --test-concurrency=2 "src/**/*.test.ts"

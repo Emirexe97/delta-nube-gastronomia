@@ -1,3 +1,4 @@
+import { webScheduleStatus } from "@gastronomy/web-orders";
 import type {
   WebCatalogSnapshot,
   WebDeliveryPolicy,
@@ -103,13 +104,6 @@ export function deliveryQuote(
   };
 }
 
-const argentina = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Argentina/Buenos_Aires",
-  weekday: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 export function orderAcceptance(
   policy: WebStorePolicy | undefined,
   lastConnection: number,
@@ -125,25 +119,14 @@ export function orderAcceptance(
       accepting: false,
       reason: "El local no tiene conexión. Volvé a intentar en unos minutos.",
     };
-  if (policy?.weeklyHours.length) {
-    const parts = Object.fromEntries(
-      argentina.formatToParts(now).map((p) => [p.type, p.value]),
-    );
-    const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
-      parts.weekday!,
-    );
-    const time = parts.hour + ":" + parts.minute;
-    const open = policy.weeklyHours.some((h) =>
-      h.close > h.open
-        ? day === h.day && time >= h.open && time < h.close
-        : (day === h.day && time >= h.open) ||
-          (day === (h.day + 1) % 7 && time < h.close),
-    );
-    if (!open)
+  if (policy) {
+    const status = webScheduleStatus(policy, now);
+    if (!status.open)
       return {
         accepting: false,
-        reason:
-          "Estamos fuera del horario de pedidos. Podés seguir mirando la carta.",
+        reason: "Estamos fuera del horario de pedidos. " +
+          (status.next ? "Volvemos a abrir " + status.next + " (hora argentina). " : "") +
+          "Podés seguir mirando la carta.",
       };
   }
   return { accepting: true, reason: "" };

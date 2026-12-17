@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { operatorPermission } from "./operator-permissions";
+import { createArcaTest } from "./arca-homologation";
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, session, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -18,19 +19,24 @@ import type { WaiterDeskApi, WebSiteBrandingEdit, WebSitePreviewDraft } from "@g
 import { createWaiterRelay, waiterRelayConfig, WaiterRequestError } from "./waiter-relay";
 import { handleWaiterRequest } from "./waiter-rpc";
 import { createWebCommerceSync } from "./web-commerce-sync";
+import { kitchenChangesTicketHtml } from "./kitchen-changes-ticket";
 import { parseWebStorePolicy } from "@gastronomy/web-orders";
 import { formatMoney, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
 import { SqliteGastronomyRepository } from "@gastronomy/database";
 import { printHtml } from "./printer";
+import { fiscalCopyHtml } from "./fiscal-copy";
 import { paperInventory } from "./printer-inventory";
-import { printerProblem } from "./printer-routing";
+import { diagnosePrinter, printerProblem } from "./printer-routing";
+import { readShiftDiagnostics } from "./shift-diagnostics";
+import { MercadoPagoQr } from "./mercado-pago-qr";
+import { isQrLab, testLab } from "./qr-test-pos";
 import { createPrintDiagnostics, type PrintDiagnostics } from "./print-diagnostics";
 import { cashSessionReportHtml } from "./cash-session-ticket";
 import { scheduledOrderBadge } from "./scheduled-order-ticket.cjs";
 import { createValidatedBackup } from "./safe-backup.cjs";
 import { AutomaticBackups } from "./automatic-backups";
 import { comboComponentsHtml } from "./combo-ticket";
-import { restoreValidatedCopy } from "./safe-restore.cjs";
+import { restoreValidatedCopy, withStagedCopy } from "./safe-restore.cjs";
 import { isBackgroundTest } from "./e2e-background.cjs";
 import { DesktopLicensing } from "./licensing";
 import { canFinishExpiredShift } from "./expired-shift";
@@ -264,6 +270,7 @@ function orderTicketHtml(
   profile: AppSettingsDto["printing"]["kitchen"],
 ) {
   const isKitchen = kind === "KITCHEN_ORDER";
+  const isChanges = isKitchen && order.kitchenPrintScope === "CHANGES";
   const template = settings.printing.receiptTemplate;
   const paper = getPrinterPaperPreset(profile.paperWidth);
   const sheet = paper.kind === "sheet";
@@ -286,7 +293,7 @@ function orderTicketHtml(
         : "ENVÍO";
   const lineBreaks = (value: string) =>
     escapeHtml(value).replaceAll("\n", "<br>");
-  const itemRows = order.items
+  const itemRows = isChanges ? kitchenChangesTicketHtml(order.kitchenChanges) : order.items
     .map((item) => {
       const productName = item.halfAndHalfGroupNameSnapshot
         ? `${item.halfAndHalfGroupNameSnapshot} mitad y mitad`
@@ -325,13 +332,21 @@ function orderTicketHtml(
     order.deliveryFeeMinor > 0 ||
     order.depositMinor > 0;
   return `<!doctype html><html><head><meta charset="utf-8"><style>
+    .kitchen-heading{margin:4px 0;padding:4px 0;border:2px solid #000;break-after:avoid}
+    .kitchen-change{padding:4px 0;border-bottom:1px dashed #000;break-inside:avoid}
+    .kitchen-change .action{display:inline-block;font-size:1.12em;border:1px solid;padding:1px 3px}
+    .kitchen-change .previous{margin:3px 0}.kitchen-change .current{font-size:1.15em;font-weight:800}
+    ${isChanges && profile.paperWidth === "58mm" ? `
+      .kitchen-heading .title{font-size:15px}
+      .meta .meta-line+.meta-line{grid-template-columns:1fr;gap:1px}
+    ` : ""}
     @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.quantity{flex:0 0 auto;min-width:26px}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.halves{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}${sheet ? `.item,.scheduled-badge,.totals,.meta{break-inside:avoid;page-break-inside:avoid}.item{padding:5px 0}.detail{font-size:12px}.order-note{font-size:15px}.title{font-size:24px}.subtitle{font-size:16px}` : ""}
   </style></head><body><header class="center"><h1 class="title">${escapeHtml(isKitchen ? template.kitchenHeader || "COMANDA" : template.title || settings.businessName)}</h1>${!isKitchen && template.subtitle ? `<p class="subtitle">${escapeHtml(template.subtitle)}</p>` : ""}</header><section class="meta"><div class="meta-line">${isKitchen || template.showDate ? `<strong>${dateLabel} · ${timeLabel}</strong>` : "<span></span>"}${template.showOrderNumber || isKitchen ? `<strong>PEDIDO #${order.number}</strong>` : ""}</div><div class="meta-line">${template.showTable || isKitchen ? `<strong>${escapeHtml(typeLabel)}</strong>` : "<span></span>"}${template.showWaiter && order.waiterName ? `<span>Mozo: <strong>${escapeHtml(order.waiterName)}</strong></span>` : `<span>${escapeHtml(settings.printing.terminalLabel)}</span>`}</div>${isKitchen && order.kitchenPrintScope === "ADDED" && !(order as OrderDto & { isReprint?: boolean }).isReprint ? `<div class="center"><span class="reprint">AGREGADO</span></div>` : ((order as OrderDto & { isReprint?: boolean }).isReprint || ((order as OrderDto & { isReprint?: boolean }).isReprint === undefined && order.printCount > 0)) ? `<div class="center"><span class="reprint">REIMPRESIÓN</span></div>` : ""}</section>
   ${scheduledOrderBadge(order)}
   ${template.showCustomer && (order.customerNameSnapshot || order.customerPhoneSnapshot || order.deliveryAddressSnapshot) ? `<section class="info">${order.customerNameSnapshot ? `<strong>${escapeHtml(order.customerNameSnapshot)}</strong>` : ""}${order.customerPhoneSnapshot ? ` · ${escapeHtml(order.customerPhoneSnapshot)}` : ""}${order.deliveryAddressSnapshot ? `<br>${escapeHtml(order.deliveryAddressSnapshot)}` : ""}</section>` : ""}
   ${isKitchen && order.type === "DELIVERY" && order.deliveryAddressNotesSnapshot ? `<p class="order-note"><strong>Referencia:</strong> ${escapeHtml(order.deliveryAddressNotesSnapshot)}</p>` : ""}
-  <div class="columns"><strong>Cant. · Producto</strong>${isKitchen || !template.showItemTotal ? "" : "<strong>Total</strong>"}</div>${itemRows}
-  ${order.notes ? `<p class="order-note"><strong>OBS:</strong> ${lineBreaks(order.notes)}</p>` : ""}
+  ${isChanges ? "" : `<div class="columns"><strong>Cant. · Producto</strong>${isKitchen || !template.showItemTotal ? "" : "<strong>Total</strong>"}</div>`}${itemRows}
+  ${!isChanges && order.notes ? `<p class="order-note"><strong>OBS:</strong> ${lineBreaks(order.notes)}</p>` : ""}
   ${isKitchen ? "" : `<section class="totals">${showBreakdown ? `<div class="row"><span>Subtotal</span><strong>${escapeHtml(formatMoney(order.subtotalMinor))}</strong></div>` : ""}${order.discountMinor ? `<div class="row"><span>Descuento</span><strong>-${escapeHtml(formatMoney(order.discountMinor))}</strong></div>` : ""}${order.depositMinor ? `<div class="row"><span>Seña</span><strong>-${escapeHtml(formatMoney(order.depositMinor))}</strong></div>` : ""}${order.deliveryFeeMinor ? `<div class="row"><span>Delivery</span><strong>${escapeHtml(formatMoney(order.deliveryFeeMinor))}</strong></div>` : ""}<div class="row total"><span>TOTAL</span><span>${escapeHtml(formatMoney(order.totalMinor))}</span></div></section>`}
   ${
     !isKitchen && template.showPaymentSummary && order.payments.length
@@ -533,6 +548,8 @@ function registerIpcHandlers() {
     keyof DesktopApi,
     | keyof WaiterDeskApi
     | keyof WebCommerceApi
+    | keyof import("@gastronomy/contracts").QrPaymentsApi
+    | keyof import("@gastronomy/contracts").FiscalPreviewApi
     | "updateOrderIntake"
     | "printOrder"
     | "printCashSessionReport"
@@ -541,7 +558,11 @@ function registerIpcHandlers() {
     | "confirmPrintReceived"
     | "exportSalesCsv"
     | "createBackup"
+    | "inspectBackup"
     | "getAutomaticBackups"
+    | "getShiftDiagnostics"
+    | "getKitchenCircuit"
+    | "recordKitchenMilestone"
     | "onAutomaticBackupProblem"
     | "configureAutomaticBackups"
     | "chooseBackupDirectory"
@@ -942,6 +963,20 @@ function registerIpcHandlers() {
   };
   handleData("gastronomy:getWebSyncStatus", () => webCommerce.status());
   handleData("gastronomy:retryWebSync", () => webCommerce.run(true));
+  handleData("gastronomy:getWebInboxSnapshot", (_event, input: { includeEntries: boolean; includePending?: boolean }) => {
+    const storeId = webCommerce.getStoreId();
+    if (!storeId) return null;
+    const repo = services().localRepository;
+    const reception = webCommerce.inboxReception();
+    if (input?.includePending === true) {
+      const pending = repo.pendingWebReferences(storeId);
+      return { reception, pendingCount: pending.length, pending };
+    }
+    if (input?.includeEntries !== true)
+      return { reception, pendingCount: repo.countPendingWebOrders(storeId) };
+    const entries = repo.listWebOrders(storeId);
+    return { reception, pendingCount: entries.filter(row => row.status === "PENDING").length, entries };
+  });
   handleData("gastronomy:getWebStorePolicy", () => services().localRepository.getWebStorePolicy());
   handleData("gastronomy:saveWebStorePolicy", (_event, input) => {
     services().localRepository.saveWebStorePolicy(parseWebStorePolicy(input));
@@ -1206,6 +1241,119 @@ function registerIpcHandlers() {
     if (!currentUserHasPermission(services().localRepository, "settings.manage"))
       throw new Error("No tenés permiso para administrar copias de seguridad.");
   };
+  const qrLedger = () => services().localRepository.qrPayments;
+  const lab = isQrLab(process.env.GASTRONOMY_QR_LAB, app.isPackaged, app.getPath("userData"), tmpdir());
+  const qr = new MercadoPagoQr(qrLedger, electronSafeStorage,
+    data => QRCode.toDataURL(data, { margin: 4, width: 360, errorCorrectionLevel: "M" }), undefined,
+    lab ? testLab(async detail => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: "question", title: "Piloto QR · Solo pruebas",
+        message: "¿Crear la caja de prueba en Mercado Pago?", detail,
+        buttons: ["Cancelar", "Crear caja de prueba"], defaultId: 0, cancelId: 0,
+      });
+      return response === 1;
+    }) : undefined);
+  handleData("gastronomy:qrPanel", () => qrLedger().panel());
+  handleData("gastronomy:getFiscalProfile", () => services().localRepository.getFiscalProfile());
+  handleData("gastronomy:getFiscalVatRules", () => services().localRepository.getFiscalVatRules());
+  handleData("gastronomy:saveFiscalVatRules", (_event, changes) => services().localRepository.saveFiscalVatRules(changes));
+  const arcaTest = createArcaTest({
+    profile: () => services().localRepository.getFiscalProfile(),
+    directory: join(app.getPath("userData"), "arca-homologacion"),
+    storage: {
+      ...electronSafeStorage,
+      isAvailable: () => safeStorage.isEncryptionAvailable() &&
+        (process.platform !== "linux" || !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
+    },
+    saveCsrPath: async () => {
+      const result = await dialog.showSaveDialog(mainWindow!, {
+        title: "Guardar solicitud pública para WSASS · Homologación",
+        defaultPath: "Gastronomia-homologacion.csr",
+        filters: [{ name: "Solicitud de certificado", extensions: ["csr"] }],
+      });
+      return result.canceled ? undefined : result.filePath;
+    },
+    selectCertPath: async () => {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: "Elegir certificado público de prueba y verificar en ARCA",
+        filters: [{ name: "Certificado WSASS en formato PEM", extensions: ["crt", "pem", "cer"] }],
+        properties: ["openFile"],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+  });
+  handleData("gastronomy:arcaHomologation", (_event, input) => arcaTest(input));
+  handleData("gastronomy:saveFiscalProfile", (_event, input) => services().localRepository.saveFiscalProfile(input));
+  handleData("gastronomy:reviewFiscalOrder", (_event, input) => services().localRepository.reviewFiscalOrder(input));
+  handleData("gastronomy:fiscalSimulation", (_event, input) => services().localRepository.fiscalSimulation(input));
+  handleData("gastronomy:fiscalHistory", (_event, input) => services().localRepository.fiscalHistory(input));
+  handleData("gastronomy:fiscalCredit", (_event, input) => services().localRepository.fiscalCredit(input));
+  let previewingFiscalCopy = false;
+  handleData("gastronomy:reprintFiscal", async (_event, input) => {
+    if (previewingFiscalCopy) throw Error("Ya hay una copia abierta.");
+    const repo = services().localRepository;
+    const copy = repo.beginFiscalCopy(input.id);
+    previewingFiscalCopy = true;
+    let status: "PRINTED" | "CANCELED" | "FAILED" = "FAILED";
+    try {
+      const outcome = await printHtml(() => fiscalCopyHtml(copy), {
+        ...repo.getSettings().printing.bill, mode: "SYSTEM_DIALOG", copies: 1,
+      }, { parent: mainWindow, forcePreview: true });
+      status = outcome === "PRINTED" ? "PRINTED" : "CANCELED";
+      return { printed: outcome === "PRINTED" };
+    } finally {
+      previewingFiscalCopy = false;
+      repo.finishFiscalCopy(copy.copyId, status);
+    }
+  });
+  handleData("gastronomy:configureQr", (_event, input) => qr.configure(input));
+  handleData("gastronomy:activeQr", (_event, input) => qr.active(input));
+  handleData("gastronomy:startQr", (_event, input) => qr.start(input));
+  handleData("gastronomy:checkQr", (_event, input) => qr.check(input));
+  handleData("gastronomy:cancelQr", (_event, input) => qr.check(input, true));
+  handleData("gastronomy:importQrReleases", (_event, input) =>
+    qrLedger().importReleases(input?.report, input?.confirmFingerprint));
+  handleData("gastronomy:getKitchenCircuit", (_event, input) =>
+    services().localRepository.getKitchenCircuit(input));
+  handleData("gastronomy:recordKitchenMilestone", (_event, input) =>
+    services().localRepository.recordKitchenMilestone(input));
+  handleData("gastronomy:getShiftDiagnostics", () => {
+    const repo = services().localRepository;
+    return readShiftDiagnostics({
+      printing: async () => {
+        if (!mainWindow) return null;
+        const { kitchen, bill } = repo.getSettings().printing;
+        const devices = await mainWindow.webContents.getPrintersAsync();
+        return {
+          kitchen: diagnosePrinter(kitchen, devices, true),
+          bill: diagnosePrinter(bill, devices, false),
+        };
+      },
+      mobile: () => ({
+        ...waiterRelay.diagnostics(),
+        waiterDevices: repo.listWaiterDevices("WAITER").length,
+        cashierDevices: repo.listWaiterDevices("CASHIER").length,
+      }),
+      store: () => {
+        const { state, lastSyncedAt } = webCommerce.status();
+        return {
+          registration: webSite!.status().state,
+          sync: { state, lastSyncedAt },
+          linked: !!webCommerce.getStoreId(),
+        };
+      },
+      inbox: () => {
+        const storeId = webCommerce.getStoreId();
+        if (!storeId) return null;
+        return {
+          reception: webCommerce.inboxReception(),
+          pendingCount: repo.countPendingWebOrders(storeId),
+        };
+      },
+      backup: () => automaticBackups.status(),
+    });
+  });
   handleData("gastronomy:getAutomaticBackups", () => {
     requireBackupAccess();
     return automaticBackups.status();
@@ -1255,6 +1403,37 @@ function registerIpcHandlers() {
     });
     return { path: result.filePath };
   });
+  const chooseBackupFile = async (title: string) => {
+    const selection = await dialog.showOpenDialog(mainWindow!, {
+      title,
+      properties: ["openFile"],
+      filters: [{ name: "Copia de seguridad", extensions: ["sqlite", "db"] }],
+    });
+    return selection.canceled ? null : selection.filePaths[0] ?? null;
+  };
+  // Never send raw SQLite diagnostics from a file chosen outside the POS to the renderer.
+  const readCopy = <T>(path: string, read: (file: string) => T): T => {
+    try { return read(path); }
+    catch (error) {
+      if (error instanceof Error && (error.name === "SqliteError" || error.message.includes("integrity_check")))
+        throw new Error("No se pudo leer una copia íntegra de Gastronomía. Revisá la unidad o elegí otra copia.");
+      throw error;
+    }
+  };
+  const validateCopy = (path: string) => readCopy(path, SqliteGastronomyRepository.validateDatabase);
+  const copyContents = (path: string) => readCopy(path, SqliteGastronomyRepository.readBackupContents);
+  handleData("gastronomy:inspectBackup", async () => {
+    requireBackupAccess();
+    const source = await chooseBackupFile("Verificar copia sin restaurar");
+    requireBackupAccess();
+    if (!source) return null;
+    return withStagedCopy({
+      source, databasePath, validate: validateCopy,
+    }, ({ stagedSource, fileName, modifiedAt, sizeBytes }) => ({
+      fileName, modifiedAt: modifiedAt.toISOString(), sizeBytes,
+      ...copyContents(stagedSource),
+    }));
+  });
   ipcMain.handle("gastronomy:restoreBackup", async (_event, input: unknown) => {
     const preUpdate = typeof input === "object" && input !== null &&
       "source" in input && input.source === "BEFORE_UPDATE" && "pin" in input;
@@ -1283,25 +1462,33 @@ function registerIpcHandlers() {
         if (!updateRecovery) throw new Error("La copia previa no está disponible.");
         source = await updateRecovery.restoreSource();
       } else {
-        const selection = await dialog.showOpenDialog(mainWindow!, {
-          title: "Restaurar copia de seguridad",
-          properties: ["openFile"],
-          filters: [{ name: "Copia de seguridad", extensions: ["sqlite", "db"] }],
-        });
-        if (selection.canceled || !selection.filePaths[0]) return { path: null, restored: false };
-        source = selection.filePaths[0];
+        const file = await chooseBackupFile("Restaurar copia de seguridad");
+        if (!file) return { path: null, restored: false };
+        source = file;
       }
       const result = await restoreValidatedCopy({
         source,
         databasePath,
         backupTo: (path) => localRepository.backupTo(path),
-        validate: (path) => SqliteGastronomyRepository.validateDatabase(path),
-        confirm: async ({ fileName, modifiedAt }) => {
+        validate: validateCopy,
+        // Keep diagnostics from our own safety snapshot distinct from a bad selected file.
+        validateRecovery: (path) => SqliteGastronomyRepository.validateDatabase(path),
+        confirm: async ({ stagedSource, fileName, modifiedAt }) => {
+          const contents = copyContents(stagedSource);
+          const date = (iso: string | null) => iso ? new Date(iso).toLocaleString("es-AR") : "sin registros";
           const choice = await dialog.showMessageBox(mainWindow!, {
             type: "warning",
             title: "Restaurar copia de seguridad",
             message: preUpdate ? "¿Volver a los datos anteriores a la actualización?" : "¿Restaurar esta copia?",
-            detail: `Archivo: ${fileName}\nÚltima modificación del archivo: ${modifiedAt.toLocaleString("es-AR")}\n\nSe reemplazará la información actual por los datos de esta copia. No se combinarán. Se guardará una copia de los datos actuales para poder recuperarlos.`,
+            detail: [
+              `Archivo: ${fileName}`,
+              `Última modificación del archivo: ${modifiedAt.toLocaleString("es-AR")}`,
+              `Último cobro registrado: ${date(contents.lastPaymentAt)}`,
+              `Último cierre: ${date(contents.lastClosedAt)}`,
+              ...(contents.cashOpen ? ["Esta copia tiene una caja abierta. Revisá el turno antes de volver a cobrar."] : []),
+              "",
+              "Se reemplazará la información actual por los datos de esta copia. No se combinarán. Se guardará una copia de los datos actuales para poder recuperarlos.",
+            ].join("\n"),
             buttons: ["Cancelar", "Restaurar copia"],
             defaultId: 0,
             cancelId: 0,
@@ -1317,9 +1504,8 @@ function registerIpcHandlers() {
         open: () => {
           repository = new SqliteGastronomyRepository(databasePath, {
             seedStarterCatalog: shouldSeedStarterCatalog(),
+            restoringBackup: true,
           });
-          // A restored snapshot must never resurrect a previously revoked phone.
-          repository.resetWaiterAccess();
           application = new GastronomyApplication(repository);
           waiterRelay.reset();
           waiterRelay.wake();
@@ -1333,7 +1519,7 @@ function registerIpcHandlers() {
           type: "info",
           title: "Copia restaurada",
           message: "Los datos de la copia ya están restaurados.",
-          detail: `Los datos anteriores quedaron guardados en:\n${result.recoveryPath}\n\nPodés elegir ese archivo desde Restaurar copia si necesitás recuperarlos.`,
+          detail: `Antes de vender, revisá caja, últimos cobros y pedidos pendientes. No repitas cobros sin cotejar los comprobantes. Comprobá las impresoras y la carpeta de copias en esta PC.\n\nLos datos anteriores quedaron guardados en:\n${result.recoveryPath}\n\nPodés elegir ese archivo desde Restaurar copia si necesitás recuperarlos.`,
           buttons: ["Aceptar"],
           noLink: true,
         });

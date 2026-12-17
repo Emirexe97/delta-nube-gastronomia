@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import type { WebOrderRecord } from "@gastronomy/contracts";
 import { SqliteGastronomyRepository } from "./sqlite-repository";
+import { configuredTestRepository } from "./configured-test-repository";
 
 const record = (
   id: string,
@@ -40,6 +41,29 @@ const record = (
   },
 });
 
+test("pending center requires both a desk role and the ability to edit orders", async () => {
+  const repo = configuredTestRepository(":memory:", { seedStarterCatalog: true });
+  try {
+    const waiter = repo.createUser({
+      fullName: "Mozo de prueba", roleCode: "WAITER", pin: "1357", authorizerPin: "2468",
+    });
+    const cashier = repo.createUser({
+      fullName: "Caja de prueba", roleCode: "CASHIER", pin: "5791", authorizerPin: "2468",
+    });
+    repo.ingestWebOrder("store-1", record(randomUUID(), 1));
+    await repo.switchOperator({ userId: waiter.id, pin: "1357" });
+    assert.ok(repo.currentUser().permissions.includes("orders.edit"));
+    assert.throws(() => repo.pendingWebReferences("store-1"), /permiso/);
+    await repo.switchOperator({ userId: cashier.id, pin: "5791" });
+    assert.equal(repo.pendingWebReferences("store-1").length, 1);
+    repo.db.prepare(`DELETE FROM role_permissions
+      WHERE role_id=(SELECT role_id FROM users WHERE id=?) AND permission_code='orders.edit'`).run(cashier.id);
+    assert.throws(() => repo.pendingWebReferences("store-1"), /permiso/);
+  } finally {
+    repo.close();
+  }
+});
+
 test("web publication is independent from active and durable inbox preserves originals and cursor", () => {
   const path = join(tmpdir(), `web-commerce-${randomUUID()}.sqlite`);
   let repo = new SqliteGastronomyRepository(path, { seedStarterCatalog: true });
@@ -64,7 +88,14 @@ test("web publication is independent from active and durable inbox preserves ori
     repo.db.prepare("UPDATE products SET active=1 WHERE id=?").run(product);
 
     const incoming = record(randomUUID(), 1);
+    assert.equal(repo.countPendingWebOrders("store-1"), 0);
     repo.ingestWebOrder("store-1", incoming);
+    assert.equal(repo.countPendingWebOrders("store-1"), 1);
+    assert.equal(repo.countPendingWebOrders("other-store"), 0);
+    assert.deepEqual(repo.pendingWebReferences("other-store"), []);
+    assert.deepEqual(repo.pendingWebReferences("store-1"), [
+      { id: incoming.id, reference: incoming.reference, createdAt: incoming.createdAt },
+    ]);
     assert.equal(repo.getWebOrderCursor("store-1"), 1);
     assert.deepEqual(repo.listWebPendingAcks("store-1"), [incoming.id]);
     const initial = repo.listWebOrders("store-1")[0]!;
@@ -178,6 +209,7 @@ test("web order draft refuses unresolved option selection and never creates paym
 
     const plain = record(randomUUID(), 2);
     repo.ingestWebOrder("store-1", plain);
+    assert.equal(repo.countPendingWebOrders("store-1"), 2);
     const plainEntry = repo
       .listWebOrders("store-1")
       .find((row) => row.original.id === plain.id)!;
@@ -194,6 +226,7 @@ test("web order draft refuses unresolved option selection and never creates paym
       expectedTotalMinor: actualPrice,
     });
     assert.equal(result.created, true);
+    assert.equal(repo.countPendingWebOrders("store-1"), 1);
     assert.equal(result.order.totalMinor, actualPrice);
     assert.equal(result.order.paymentStatus, "UNPAID");
     assert.deepEqual(repo.getWebOrderUpdates("store-1"), [{ id: plain.id, status: "CONFIRMED", totalMinor: actualPrice }]);
@@ -219,6 +252,8 @@ test("web order draft refuses unresolved option selection and never creates paym
     repo.ingestWebOrder("store-1", rejected);
     const rejectedEntry = repo.listWebOrders("store-1").find(row => row.original.id === rejected.id)!;
     repo.rejectWebOrder("store-1", { id: rejected.id, revision: rejectedEntry.revision, reason: "Sin disponibilidad" });
+    assert.equal(repo.countPendingWebOrders("store-1"), 1);
+    assert.deepEqual(repo.pendingWebReferences("store-1").map(row => row.id), [incoming.id]);
     assert.deepEqual(repo.getWebOrderUpdates("store-1"), [{ id: rejected.id, status: "REJECTED" }]);
   } finally {
     repo.close();

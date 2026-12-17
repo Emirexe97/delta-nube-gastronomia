@@ -10,6 +10,63 @@ export function rewindPurchaseTestSchema(
   db: InstanceType<typeof Database>,
   targetVersion: number,
 ) {
+  if (targetVersion < 70) {
+    db.exec(`
+      ALTER TABLE order_items DROP COLUMN fiscal_parts_json;
+      DROP INDEX fiscal_sim_one_per_order;
+      DROP INDEX fiscal_sim_remote_order;
+      ALTER TABLE fiscal_sim_attempts DROP COLUMN stage;
+      ALTER TABLE fiscal_sim_attempts DROP COLUMN deposit_minor;
+      ALTER TABLE fiscal_sim_attempts DROP COLUMN deposit_origin;
+      ALTER TABLE fiscal_sim_attempts DROP COLUMN deposit_tag;
+      ALTER TABLE fiscal_sim_responses DROP COLUMN stage;
+      CREATE UNIQUE INDEX fiscal_sim_one_per_order ON fiscal_sim_attempts(order_id)
+        WHERE state IN ('PENDING','AUTHORIZED','MISMATCH');
+      CREATE UNIQUE INDEX fiscal_sim_remote_order ON fiscal_sim_responses(order_id) WHERE result='AUTHORIZED';
+    `);
+  }
+  if (targetVersion < 69) {
+    db.exec("DROP TABLE IF EXISTS fiscal_sim_copies; DROP TABLE IF EXISTS fiscal_sim_credits; DROP TABLE IF EXISTS fiscal_sim_snapshots; DROP TABLE IF EXISTS fiscal_user_permissions;");
+    db.exec("DROP INDEX IF EXISTS fiscal_invoice_date; DROP INDEX IF EXISTS fiscal_invoice_number;");
+  }
+  if (targetVersion < 68) {
+    db.exec("DROP TABLE IF EXISTS fiscal_sim_responses; DROP TABLE IF EXISTS fiscal_sim_attempts;");
+  }
+  if (targetVersion < 67) {
+    db.exec(`DROP TRIGGER IF EXISTS fiscal_vat_remove_product;
+      DROP TRIGGER IF EXISTS fiscal_vat_remove_modifier;
+      DROP TABLE IF EXISTS fiscal_vat_rules;`);
+    for (const [table, column] of [
+      ["order_items", "fiscal_vat_snapshot"],
+      ["order_item_modifiers", "fiscal_vat_snapshot"],
+      ["orders", "delivery_vat_snapshot"],
+    ] as const) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (columns.some(({ name }) => name === column))
+        db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    }
+  }
+  if (targetVersion < 66) {
+    db.exec(`DROP TRIGGER IF EXISTS mp_qr_order_guard; DROP TRIGGER IF EXISTS mp_qr_cash_guard;
+      DROP TRIGGER IF EXISTS mp_qr_refund_guard; DROP TRIGGER IF EXISTS mp_qr_void_guard;
+      DROP TABLE IF EXISTS mp_qr_intents;`);
+  }
+  if (targetVersion < 65) {
+    // Live repository connections also have TEMP triggers that read order_intakes.
+    const guards = db.prepare(
+      "SELECT name FROM temp.sqlite_master WHERE type = 'trigger' AND name GLOB 'guard_intake_*'",
+    ).all() as Array<{ name: string }>;
+    for (const { name } of guards)
+      db.exec(`DROP TRIGGER temp."${name.replaceAll('"', '""')}"`);
+
+    db.exec(`DROP TRIGGER IF EXISTS release_cashier_drafts;
+      DROP TABLE IF EXISTS order_intakes;`);
+    for (const table of ["waiter_sessions", "waiter_challenges"]) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (columns.some(({ name }) => name === "mode"))
+        db.exec(`ALTER TABLE ${table} DROP COLUMN mode`);
+    }
+  }
   if (targetVersion < 64) {
     db.exec(`DROP TRIGGER IF EXISTS web_catalog_revision_half_groups_update;
       DROP TRIGGER IF EXISTS web_catalog_revision_half_settings_update;

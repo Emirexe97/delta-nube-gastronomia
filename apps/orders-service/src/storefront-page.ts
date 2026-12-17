@@ -637,7 +637,11 @@ ${storefrontLayoutCss}
           if (snapshot.policy !== undefined) {
             const policy = snapshot.policy;
             if (!policy || typeof policy.paused !== "boolean" || typeof policy.pauseOffline !== "boolean" || !Array.isArray(policy.weeklyHours) || !Array.isArray(policy.upsells)) throw Error("La carta recibida no es válida.");
-            if (policy.weeklyHours.some(hour => !hour || !Number.isInteger(hour.day) || hour.day < 0 || hour.day > 6 || typeof hour.open !== "string" || typeof hour.close !== "string")) throw Error("La carta recibida no es válida.");
+            const invalidHours = hour => !hour || typeof hour.open !== "string" || typeof hour.close !== "string";
+            if (policy.weeklyHours.some(hour => invalidHours(hour) || !Number.isInteger(hour.day) || hour.day < 0 || hour.day > 6)) throw Error("La carta recibida no es válida.");
+            if (policy.dateExceptions !== undefined && (!Array.isArray(policy.dateExceptions) ||
+                policy.dateExceptions.some(entry => !entry || typeof entry.date !== "string" || !Array.isArray(entry.hours) || entry.hours.some(invalidHours))))
+              throw Error("La carta recibida no es válida.");
             if (policy.upsells.some(group => !group || typeof group.category !== "string" || !Array.isArray(group.productRefs) || group.productRefs.some(ref => typeof ref !== "string"))) throw Error("La carta recibida no es válida.");
             const delivery = policy.delivery;
             if (delivery !== null && (!delivery || ![delivery.latitude,delivery.longitude,delivery.radiusMeters,delivery.baseFeeMinor,delivery.includedMeters,delivery.perKmMinor,delivery.minimumMinor].every(Number.isFinite) || (delivery.freeFromMinor !== null && !Number.isFinite(delivery.freeFromMinor)))) throw Error("La carta recibida no es válida.");
@@ -768,6 +772,29 @@ ${storefrontLayoutCss}
           const latest = latestResult.snapshot;
           state.accepting = latestResult.accepting;
           state.catalogReason = latestResult.reason;
+          // A shift can end between loading the cart and submitting it. If the
+          // quote hasn't changed, don't demand price approval or stop polling.
+          if (!latestResult.accepting && state.catalog &&
+              JSON.stringify(latest.products) === JSON.stringify(state.catalog.products) &&
+              JSON.stringify(latest.policy?.delivery ?? null) === JSON.stringify(state.catalog.policy?.delivery ?? null)) {
+            state.catalog = latest;
+            state.catalogTag = latestResult.tag;
+            state.productPhotos = latestResult.productPhotos;
+            state.catalogMismatch = false;
+            state.priceApproval = true;
+            els.recovery.classList.add("hidden");
+            els.notice.replaceChildren(
+              make("h2", "", "Tu pedido no se envió"),
+              make("p", "", state.catalogReason || "El comercio no está tomando pedidos."),
+              make("p", "", "Guardamos tu selección en esta página. Cuando el local vuelva a abrir, revisala y enviá el pedido."),
+            );
+            els.notice.classList.remove("hidden");
+            els.notice.scrollIntoView({block:"center"});
+            renderMenu();
+            renderCart();
+            announce("El pedido no se envió. Tu selección se conserva.");
+            return;
+          }
           const available = new Map(
             latest.products.map((product) => [product.productRef, product]),
           );
@@ -797,7 +824,6 @@ ${storefrontLayoutCss}
           state.catalog = originalCatalog;
           if (state.channel === "DELIVERY" && JSON.stringify(state.catalog?.policy?.delivery) !== JSON.stringify(latest.policy?.delivery)) changes.push("Cambió la tarifa o la zona de envío. Revisá la ubicación y el total.");
           if (Boolean(state.catalog?.policy?.paused) !== Boolean(latest.policy?.paused)) changes.push(latest.policy?.paused ? "El comercio pausó temporalmente los pedidos." : "El comercio reanudó los pedidos.");
-          if (!latestResult.accepting) changes.push(latestResult.reason || "El comercio no está tomando pedidos.");
           els.notice.replaceChildren(
             make("h2", "", "La carta cambió"),
             make(

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,6 +76,7 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
   test.setTimeout(180_000);
   const source = await mkdtemp(join(tmpdir(), prefix));
   const target = await mkdtemp(join(tmpdir(), prefix));
+  const media = await mkdtemp(join(tmpdir(), prefix + "media-"));
   const local = await localTrial(source, target);
   let pos: Pos | undefined;
   try {
@@ -94,11 +95,13 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
     await page.getByTestId("auto-backup-retention").fill("2");
     await page.getByTestId("auto-backup-save").click();
     await expect(page.getByTestId("auto-backup-save")).toBeDisabled();
-    const drive = join(source, "qa-usb");
+    // A third disposable root represents removable media, outside either POS profile.
+    const drive = join(media, "qa-usb");
     await mkdir(drive);
-    await selectCopy(pos, drive, false);
+    await selectCopy(pos, drive, false, media);
     await page.getByTestId("auto-backup-choose-directory").click();
     await expect(page.getByTestId("auto-backup-directory")).toHaveValue(drive);
+    await expect(page.getByTestId("auto-backup-last-status")).toContainText("Sin copias registradas");
     const sale = await page.evaluate(async () => {
       const api = window.gastronomy;
       const category = await api.createCategory({ name: "Tostados QA" });
@@ -110,15 +113,27 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
       await api.confirmOrder({ orderId: order.id });
       await api.completeOrder({ orderId: order.id, finalStatus: "DELIVERED", payments: [{ methodCode: "CASH", amountMinor: 400000 }] });
       const closed = await api.closeCashSession({ countedAmountMinor: 1400000, closingFloatAmountMinor: 1000000 });
-      return { session, daily, closed, snapshot: await api.getAutomaticBackups!(), history: await api.listCashSessionHistory() };
+      return { session, daily, closed, productId: product.id, snapshot: await api.getAutomaticBackups!(), history: await api.listCashSessionHistory() };
     });
     expect(sale.daily).toMatchObject({ lastTrigger: "daily", lastError: null, directory: drive, keep: 2 });
     expect(sale.closed).toMatchObject({ expectedAmountMinor: 1400000, differenceMinor: 0, salesTotalMinor: 400000 });
     expect(sale.snapshot).toMatchObject({ lastTrigger: "close", lastError: null });
     expect((await readdir(drive)).length).toBe(2);
-    await copyFile(sale.snapshot.lastFile!, join(target, "traslado.sqlite"));
     await page.reload();
     await backupTab(page);
+    const check = page.getByRole("button", { name: "Verificar sin restaurar" });
+    const preview = page.getByTestId("backup-inspection");
+    await selectCopy(pos, sale.daily.lastFile!, false, media);
+    await check.click();
+    await expect(preview).toContainText("Abierta");
+    await expect(preview).toContainText("Revisá los pedidos y cobros");
+    await selectCopy(pos, sale.snapshot.lastFile!, false, media);
+    await check.click();
+    await expect(preview).toContainText("Sin turno abierto");
+    await expect(preview).not.toContainText("Sin registros");
+    await page.getByText("Cómo volver a operar en otra PC").click();
+    await page.screenshot({ path: info.outputPath("guia-recuperacion.png") });
+    await page.getByText("Cómo volver a operar en otra PC").click();
     await expect(page.getByTestId("auto-backup-last-status")).toContainText("cierre de caja");
     await page.getByTestId("auto-backup-last-status").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("copias.png") });
@@ -143,7 +158,12 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
     await expect(page.getByText("Copia creada correctamente.")).toBeVisible();
     await expect(page.getByTestId("automatic-backup-warning")).toHaveCount(0);
     expect(await readdir(drive)).toHaveLength(2);
+    const latest = await page.evaluate(() => window.gastronomy.getAutomaticBackups!());
+    expect(latest).toMatchObject({ lastTrigger: "manual", lastError: null, directory: drive });
+    const original = await readFile(latest.lastFile!);
+    const backedUpAt = Date.parse(latest.lastSuccessAt!);
     await stop(pos);
+    const startedAt = Date.now();
     pos = await launch(target, local.origin, false, true);
     await local.login(pos.page);
     await expect(pos.page.getByRole("alert")).toContainText("pendiente de aprobación");
@@ -185,15 +205,21 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
     await local.login(restored);
     await setPin(restored, "695841");
     await restored.screenshot({ path: info.outputPath("recuperar.png") });
-    await selectCopy(pos, join(target, "traslado.sqlite"), false);
+    await selectCopy(pos, latest.lastFile!, false, media);
+    await restored.getByRole("button", { name: "Verificar sin restaurar" }).click();
+    await expect(restored.getByTestId("backup-inspection")).toContainText("Sin turno abierto");
+    await expect(restored.getByTestId("first-run-restore-pin")).toBeInViewport({ ratio: 1 });
+    expect(await restored.evaluate(() => window.gastronomy.listCashSessionHistory())).toEqual([]);
+    await restored.screenshot({ path: info.outputPath("verificacion.png") });
     await restored.getByTestId("first-run-restore-pin").fill("749328");
     await restored.getByTestId("first-run-restore-submit").click();
     await expect(restored.getByTestId("first-run-restore-error")).toContainText(/PIN/);
     await restored.getByTestId("first-run-restore-pin").fill("695841");
+    const restoreAt = Date.now();
     await restored.getByTestId("first-run-restore-submit").click();
     await expect(restored.getByTestId("first-run-restore-status")).toContainText("Copia restaurada");
     await expect(restored.getByRole("link", { name: "Caja", exact: true })).toBeVisible();
-    expect(await restored.evaluate(() => window.gastronomy.listCashSessionHistory())).toEqual(sale.history);
+    expect(await restored.evaluate(() => window.gastronomy.listCashSessionHistory())).toEqual(failure.history);
     expect(await restored.evaluate(() => window.gastronomy.getLicenseStatus())).toMatchObject({
       installationId: destination, paidThrough: initial.paidThrough, trial: initial.trial, canOperate: true,
     });
@@ -201,20 +227,40 @@ test("traslado de PC: respaldo al cierre, autorización, desconexión y recupera
     pos = await launch(target, local.origin, false, true);
     await expect(pos.page.getByRole("link", { name: "Caja", exact: true })).toBeVisible();
     await expect(pos.page.getByTestId("first-run-restore-choice")).toHaveCount(0);
-    const next = await pos.page.evaluate(async () => {
+    const next = await pos.page.evaluate(async (productId) => {
       const api = window.gastronomy;
       const session = await api.openCashSession({ openingAmountMinor: 1000000 });
-      const closed = await api.closeCashSession({ countedAmountMinor: 1000000, closingFloatAmountMinor: 1000000 });
-      return { session, closed, backup: await api.getAutomaticBackups!() };
-    });
-    expect(next.session.number).toBe(sale.session.number + 1);
-    expect(next.closed.differenceMinor).toBe(0);
+      const order = await api.createOrder({ type: "TAKEAWAY", customerName: "Vuelta a operar QA", customerPhone: "1155550425" });
+      await api.addOrderItem({ orderId: order.id, productId });
+      await api.confirmOrder({ orderId: order.id });
+      const receipt = await api.completeOrder({ orderId: order.id, finalStatus: "DELIVERED", payments: [{ methodCode: "CASH", amountMinor: 400000 }] });
+      const soldAt = Date.now();
+      const closed = await api.closeCashSession({ countedAmountMinor: 1400000, closingFloatAmountMinor: 1000000 });
+      return { session, closed, soldAt, payments: receipt.payments.length, backup: await api.getAutomaticBackups!() };
+    }, sale.productId);
+    expect(next.session.number).toBe(failure.closed.number + 1);
+    expect(next.closed).toMatchObject({ salesTotalMinor: 400000, differenceMinor: 0 });
+    expect(next.payments).toBe(1);
+    expect((await readFile(latest.lastFile!)).equals(original)).toBe(true);
     expect(next.backup).toMatchObject({ directory: join(target, "automatic-backups"), keep: 10, lastTrigger: "close", lastError: null });
+    expect(restoreAt - backedUpAt).toBeGreaterThanOrEqual(0);
+    expect(next.soldAt).toBeGreaterThan(restoreAt);
+    await writeFile(info.outputPath("vuelta-a-operar.json"), JSON.stringify({
+      scenario: "Dos perfiles en una PC, unidad simulada y cambio de licencia autorizado en servidor local. Sin instalación física ni tiempos humanos.",
+      backupAgeAtRestoreMs: restoreAt - backedUpAt,
+      destinationStartToFirstSaleMs: next.soldAt - startedAt,
+      restoreToFirstSaleMs: next.soldAt - restoreAt,
+      restoredShifts: failure.history.length,
+      backupUnchanged: true,
+      firstSaleARS: next.closed.salesTotalMinor! / 100,
+      payments: next.payments,
+      cashDifferenceARS: next.closed.differenceMinor! / 100,
+    }, null, 2));
   } finally {
     try { if (pos) await stop(pos); }
     finally {
       local.close();
-      for (const dir of [source, target]) {
+      for (const dir of [source, target, media]) {
         checkProfile(dir);
         await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
       }

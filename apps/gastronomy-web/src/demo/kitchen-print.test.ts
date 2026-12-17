@@ -35,6 +35,34 @@ async function setup() {
 }
 
 describe("demo kitchen print snapshots", () => {
+  it("conserva cambios de cocina independientes de la cuenta y continúa la revisión al recargar", async () => {
+    const { api, orderId, itemId, storage } = await setup();
+    const print = { orderId, kind: "KITCHEN_ORDER", kitchenScope: "CHANGES" } as const;
+    await expect(api.printOrder(print)).rejects.toThrow(/No hay modificaciones/);
+    await api.updateOrderItemQuantity({ orderId, itemId, quantity: 1 });
+    await api.updateOrderItemNotes({ orderId, itemId, notes: "Sin ajo" });
+    await api.printOrder({ orderId, kind: "CUSTOMER_BILL" });
+    await expect(api.printOrder({ ...print, kitchenScope: "ADDED" })).rejects.toThrow(
+      /modificaciones/,
+    );
+    const job = await api.printOrder(print);
+    const { ticket } = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!).printSnapshots[job.jobId];
+    expect(ticket.kitchenChanges).toMatchObject({
+      revision: 1,
+      lines: [
+        { action: "REMOVE", item: { quantity: 1, notes: null } },
+        { action: "CHANGE", previous: { notes: null }, item: { quantity: 1, notes: "Sin ajo" } },
+      ],
+    });
+    const reopened = createDemoApi(storage);
+    await expect(reopened.printOrder(print)).rejects.toThrow(/No hay modificaciones/);
+    await reopened.updateOrderItemNotes({ orderId, itemId, notes: null });
+    expect((await reopened.getOrder({ orderId })).kitchenChanges).toMatchObject({
+      revision: 2,
+      lines: [{ action: "CHANGE", previous: { notes: "Sin ajo" }, item: { notes: null } }],
+    });
+  });
+
   it("prints differences, keeps bills separate and persists the baseline", async () => {
     const { storage, api, orderId, itemId } = await setup();
     await api.updateOrderItemQuantity({ orderId, itemId, quantity: 3 });

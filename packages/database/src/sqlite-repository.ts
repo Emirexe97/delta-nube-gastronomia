@@ -6,6 +6,17 @@ import { checkIntake, guardOrderIntake, readIntake, updateDesktopIntake, validat
 import { executeCashierCommand, searchCashierCustomers } from "./cashier-commands";
 import type { OrderIntake, UpdateOrderIntakeInput } from "@gastronomy/contracts";
 import { readOwnerPace } from "./owner-pace";
+import { kitchenAction, readKitchenCircuit } from "./kitchen-circuit";
+import { QrLedger } from "./qr-payments";
+import type { FiscalProfile, FiscalReviewInput, FiscalVatChange, FiscalSimulationRequest } from "@gastronomy/contracts";
+import { bindFiscalPreview, findPriorDeposit, simulateFiscal } from "./fiscal-simulation";
+import type { FiscalAccess, FiscalCreditInput, FiscalHistoryInput } from "@gastronomy/contracts";
+import { effectivePermissionsSql, setFiscalAccess } from "./fiscal-access";
+import { beginFiscalCopy, finishFiscalCopy, fiscalCredit, fiscalHistory } from "./fiscal-documents";
+import { applyVatChanges, readVatSnapshots, sharedVat, vatRules } from "./fiscal-vat";
+import { sharedPriceParts } from "@gastronomy/domain";
+import { normalizeFiscalProfile, reviewFiscalOrder } from "@gastronomy/domain";
+import type { KitchenMarkInput } from "@gastronomy/contracts";
 import { readOwnerExceptions } from "./owner-exceptions";
 import { applyFinanceScheduleChange, readFinanceBookEvents, readFinanceBookSources, saveFinanceBookEvent } from "./finance-book-storage";
 import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses } from "@gastronomy/domain";
@@ -15,9 +26,10 @@ import { mkdirSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
 import bcrypt from "bcryptjs";
 import type { GastronomyRepository } from "@gastronomy/application";
-import { AUDIT_FILTER_ACTIONS, assertTutorialProgressInput, isPriceBookRoundingIncrementMinor, normalizeImportProductsInput } from "@gastronomy/contracts";
+import { AUDIT_FILTER_ACTIONS, assertTutorialProgressInput, isPriceBookRoundingIncrementMinor, normalizeImportProductsInput, validateWebSchedule } from "@gastronomy/contracts";
 import type {
   AddHalfAndHalfItemInput,
+  BackupContents,
   CreateCategoryInput,
   UpdateCategoryInput,
   CreateProductInput,
@@ -125,6 +137,7 @@ import type {
   WebOrderRecord,
   WebOrderDraft,
   WebInboxEntry,
+  WebPendingReference,
   WebCatalogSnapshot,
   WebStorePolicy,
   SaveTutorialProgressInput,
@@ -145,6 +158,8 @@ import {
   assertAppSettings,
   assertMoneyMinor,
   assertOrderAction,
+  formatMoney,
+  stockShortages,
   assertOrderItemPrice,
   assertOrderTransition,
   assertPaymentAllocation,
@@ -167,13 +182,19 @@ import {
   calculateComboPrice,
   assertComboLineAmount,
   assertIngredientValues, calculateIngredientRecipeCost,
-  getKitchenAdditions,
+  captureKitchenPrint,
+  getKitchenChanges,
+  readKitchenBaseline,
+  sameKitchenPreparation,
+  type KitchenSnapshot,
   applyBookAdjustment,
   calculateBookPrice,
   planLegacyChannelPrices,
   resolveCustomerAccountAdjustments,
 } from "@gastronomy/domain";
 import { migrations } from "./migrations";
+import { readIngredients, readProductCosts, validateAffectedRecipes } from "./product-costs";
+import { snapshotOrderCosts } from "./order-costs";
 import { populateRepeatedOrder } from "./repeat-order";
 import { captureShiftOrders, readShiftAudit, readShiftOrderAudit } from "./shift-audit";
 import { getDeliveryShipments } from "./delivery-shipments";
@@ -373,6 +394,8 @@ function requireRow<T>(value: T | undefined | null, message: string): T {
 export interface SqliteRepositoryOptions {
   adminPin?: string;
   seedStarterCatalog?: boolean;
+  /** Reopening after an authorized restore must invalidate every paired phone. */
+  restoringBackup?: boolean;
 }
 
 /** Never include the human credential in receipts, events or audit snapshots. */
@@ -382,6 +405,7 @@ function withoutAuthorizerPin<T extends { authorizerPin?: string }>({authorizerP
 
 export class SqliteGastronomyRepository implements GastronomyRepository {
   readonly db: SqliteDatabase;
+  readonly qrPayments: QrLedger;
   private readonly adminUserId = "user-admin";
   // The legacy single-operator desktop is NOT a verified PIN session.
   // Only the shared-mode marker survives a process restart.
@@ -923,7 +947,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           quantities[item.id] = Math.max(quantities[item.id] ?? 0, last.quantities[item.id] ?? item.quantity);
         isReprint = Boolean(this.db.prepare("SELECT 1 FROM print_jobs WHERE order_id=? AND kind='KITCHEN_ORDER' AND status='PRINTED' AND created_at>=? LIMIT 1").get(input.orderId,latest.created_at));
       }
-      const snapshot = JSON.stringify({order: {...dto, kitchenPrintScope: input.scope, isReprint}, quantities});
+      const snapshot = JSON.stringify(input.scope === "FULL"
+        ? captureKitchenPrint(current, "FULL", isReprint)
+        : this.waiterAdditionSnapshot(dto, quantities, isReprint));
       const jobId=randomUUID();
       this.db.prepare("INSERT INTO print_jobs(id,order_id,kind,status,printer_name,copies,created_at,kitchen_snapshot_json) VALUES(?,?,'KITCHEN_ORDER','QUEUED',?,?,?,?)").run(jobId,input.orderId,kitchen.deviceName,kitchen.copies,nowIso(),snapshot);
       this.db.prepare("INSERT INTO waiter_reprints(request_id,order_id,table_id,scope,print_job_id,status,created_at) VALUES(?,?,?,?,?,'QUEUED',?)").run(input.requestId,input.orderId,input.tableId,input.scope,jobId,nowIso());
@@ -1008,6 +1034,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const unresolvedMobilePrint = existingOrder && this.db.prepare(`SELECT 1 FROM waiter_batches b JOIN print_jobs j ON j.id=b.print_job_id
         WHERE b.order_id=? AND j.status='FAILED' LIMIT 1`).get(existingOrder.id);
       if (unresolvedMobilePrint) throw new Error("Hay una comanda móvil fallida. Reintentala o resolvela desde la caja antes de enviar otra tanda.");
+      if (existingOrder && printMode !== "NONE") this.assertNoFailedKitchenChanges(String(existingOrder.id));
       const pendingPrint = existingOrder ? this.db.prepare("SELECT id FROM print_jobs WHERE order_id=? AND kind='KITCHEN_ORDER' AND status IN ('QUEUED','RECOVERING') LIMIT 1").get(existingOrder.id) : undefined;
       if (pendingPrint) throw new Error("La comanda anterior todavía se está imprimiendo. Esperá y volvé a enviar la tanda.");
       this.db.prepare(`INSERT INTO waiter_batches(request_id,session_token_hash,expected_order_id,payload_hash,accepted_line_ids_json,status,created_at,print_mode) VALUES(?,?,?,?,?,'RECEIVING',?,?)`)
@@ -1036,7 +1063,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       });
       const quantities = printMode === "FULL" ? Object.fromEntries(orderNow.items.map(item => [item.id,item.quantity])) : { ...(orderNow.kitchenPrintedQuantities ?? {}) };
       if (printMode !== "FULL") for (const addition of additions) quantities[addition.id] = (quantities[addition.id] ?? 0) + addition.quantity;
-      const batchSnapshot = JSON.stringify({ order: { ...orderNow, items: additions, kitchenPrintScope: "ADDED", isReprint: false }, quantities });
+      const batchOrder = { ...orderNow, items: additions, kitchenChanges: undefined };
+      const batchSnapshot = JSON.stringify({ order: { ...batchOrder, kitchenPrintScope: "ADDED", isReprint: false }, quantities });
       this.db.prepare("UPDATE waiter_batches SET kitchen_snapshot_json=? WHERE request_id=?").run(batchSnapshot,input.requestId);
       if (!additions.length) throw new Error("No se detectaron líneas nuevas para imprimir.");
       if (!canPrint || printMode === "NONE") {
@@ -1044,8 +1072,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         return { requestId: input.requestId, orderId, acceptedLineIds: lineIds, printJobId: null, status: "RECORDED", created: true };
       }
       const jobId = randomUUID();
-      const ticketItems = printMode === "FULL" ? orderNow.items : additions;
-      const snapshot = JSON.stringify({ order: { ...orderNow, items: ticketItems, kitchenPrintScope: printMode, isReprint: false }, quantities });
+      const snapshot = JSON.stringify(printMode === "FULL"
+        ? captureKitchenPrint(orderNow, "FULL")
+        : this.waiterAdditionSnapshot(batchOrder, quantities, false));
       this.db.prepare(`INSERT INTO print_jobs(id,order_id,kind,status,printer_name,copies,created_at,kitchen_snapshot_json)
         VALUES(?,?,'KITCHEN_ORDER','QUEUED',?,?,?,?)`).run(jobId, orderId, kitchen.deviceName, kitchen.copies, nowIso(), snapshot);
       this.db.prepare("UPDATE waiter_batches SET order_id=?,print_job_id=?,status='QUEUED' WHERE request_id=?").run(orderId, jobId, input.requestId);
@@ -1205,6 +1234,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   constructor(path: string, options: SqliteRepositoryOptions = {}) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
+    this.qrPayments = new QrLedger(this.db, () => this.currentUser(), input => this.postOrderPayment(input, true));
     try {
       this.db.pragma("journal_mode = WAL");
       this.db.pragma("foreign_keys = ON");
@@ -1246,11 +1276,14 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       this.migrate();
       guardOrderIntake(this.db, () => this.activeCashierHash);
       this.backfillCustomerSearchColumns();
-      // Preserve only new cash-bound credentials for the same still-open shift.
-      // Legacy timed sessions never gain new lifetime through an upgrade.
-      this.db.prepare(`UPDATE waiter_sessions SET revoked_at=? WHERE revoked_at IS NULL
-        AND (expires_on_cash_close=0 OR cash_session_id NOT IN (SELECT id FROM cash_sessions WHERE status='OPEN'))`).run(nowIso());
-      this.db.prepare("DELETE FROM waiter_challenges").run();
+      // Only a normal restart may preserve devices paired to the open shift.
+      // On restore no operator is signed in yet; keep shared terminals locked.
+      this.db.transaction(() => {
+        this.db.prepare(`UPDATE waiter_sessions SET revoked_at=? WHERE revoked_at IS NULL
+          AND (?=1 OR expires_on_cash_close=0 OR cash_session_id NOT IN (SELECT id FROM cash_sessions WHERE status='OPEN'))`)
+          .run(nowIso(), options.restoringBackup ? 1 : 0);
+        this.db.prepare("DELETE FROM waiter_challenges").run();
+      })();
       this.recoverInterruptedPrintClaims();
       // Distinguish a real legacy catalog from the optional development seed.
       const hasExistingCatalog = Boolean(this.db.prepare("SELECT 1 FROM products LIMIT 1").get());
@@ -1388,6 +1421,34 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         if (!names.has(required))
           throw new Error("El archivo no es una copia válida de Gastronomía.");
       }
+    } finally {
+      candidate.close();
+    }
+  }
+
+  /** Only called on a private, integrity-checked staging file. Never seed or migrate it. */
+  static readBackupContents(path: string): BackupContents {
+    const candidate = new Database(path, { readonly: true, fileMustExist: true });
+    try {
+      const version = candidate.prepare("SELECT MAX(version) FROM schema_migrations").pluck().get();
+      if (typeof version !== "number" || !Number.isInteger(version) || version < 1)
+        throw new Error("La copia no tiene una versión de datos válida.");
+      if (version > Math.max(...migrations.map((migration) => migration.version)))
+        throw new Error("Esta copia requiere una versión más reciente del POS. Actualizá el programa antes de restaurar.");
+      if (candidate.prepare("PRAGMA foreign_key_check").get())
+        throw new Error("La copia contiene registros sin sus datos relacionados. Elegí otra copia.");
+
+      const date = (value: unknown) => {
+        if (value === null) return null;
+        if (typeof value !== "string" || !Number.isFinite(Date.parse(value)))
+          throw new Error("No se pudieron verificar las fechas de la copia.");
+        return new Date(value).toISOString();
+      };
+      return {
+        cashOpen: !!candidate.prepare("SELECT 1 FROM cash_sessions WHERE status = 'OPEN' LIMIT 1").get(),
+        lastClosedAt: date(candidate.prepare("SELECT MAX(closed_at) FROM cash_sessions WHERE status = 'CLOSED'").pluck().get()),
+        lastPaymentAt: date(candidate.prepare("SELECT MAX(created_at) FROM payments").pluck().get()),
+      };
     } finally {
       candidate.close();
     }
@@ -1714,8 +1775,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     ).get(staffNumber) as { id: string; role_id: string; pin_hash: string } | undefined;
     if (!user || !bcrypt.compareSync(pin, user.pin_hash)) return null;
     const permissions = this.db.prepare(
-      "SELECT permission_code FROM role_permissions WHERE role_id=?",
-    ).all(user.role_id) as { permission_code: string }[];
+      effectivePermissionsSql,
+    ).all(user.id, user.id) as { permission_code: string }[];
     return { id: user.id, permissions: permissions.map((row) => row.permission_code) };
   }
 
@@ -1732,11 +1793,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     );
     const permissions = (
       this.db
-        .prepare(
-          `SELECT rp.permission_code FROM role_permissions rp
-           JOIN users u ON u.role_id = rp.role_id WHERE u.id = ? ORDER BY rp.permission_code`,
-        )
-        .all(this.actorUserId) as Row[]
+        .prepare(effectivePermissionsSql)
+        .all(this.actorUserId, this.actorUserId) as Row[]
     ).map((permission) => String(permission.permission_code));
     return {
       id: String(row.id),
@@ -2169,9 +2227,17 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           expectedAmountMinor: 0, countedAmountMinor: null, differenceMinor: null,
         };
     const operationalDelivery = options?.deliveryScope === "OPERATIONAL";
+    const canViewHistory = currentUser.permissions.includes("fiscal.history");
+    const canCollect = currentUser.permissions.includes("payments.collect");
+    const fiscalEnabled = (canViewHistory || canCollect) && this.fiscalProfile()?.enabled;
     return {
       hasRecordedSale: Boolean(this.db.prepare("SELECT 1 FROM payments LIMIT 1").get()),
       canOfferFirstRunRestore: this.canOfferFirstRunRestore(),
+      qrMode: this.qrPayments.mode(),
+      ...(canViewHistory && (fiscalEnabled || this.db.prepare("SELECT 1 FROM fiscal_sim_attempts LIMIT 1").get())
+        ? { fiscalHistoryAvailable: true } : {}),
+      ...(canCollect && fiscalEnabled
+        ? { fiscalPreviewEnabled: true } : {}),
       settings: this.getSettings(),
       currentUser,
       operatorIdentified: !!this.operator,
@@ -2247,6 +2313,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   saveWebStorePolicy(policy: WebStorePolicy): void {
     assertPermission(this.currentUser().permissions, "settings.manage");
     if (!policy || typeof policy !== "object") throw new Error("La configuración de la tienda no es válida.");
+    const scheduleError = validateWebSchedule(policy);
+    if (scheduleError) throw new Error(scheduleError);
     this.db.prepare(`INSERT INTO web_store_policy(id,policy_json,updated_at) VALUES (1,?,?)
       ON CONFLICT(id) DO UPDATE SET policy_json=excluded.policy_json,updated_at=excluded.updated_at`)
       .run(json(policy), nowIso());
@@ -2500,6 +2568,22 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     return (this.db.prepare(`SELECT * FROM web_order_inbox WHERE store_id=? AND status='PENDING'
       UNION ALL SELECT * FROM (SELECT * FROM web_order_inbox WHERE store_id=? AND status!='PENDING' ORDER BY sequence DESC LIMIT 100)
       ORDER BY sequence DESC`).all(storeId, storeId) as Row[]).map(webInboxEntry);
+  }
+  countPendingWebOrders(storeId: string): number {
+    assertPermission(this.currentUser().permissions, "orders.edit");
+    const row = this.db.prepare("SELECT COUNT(*) AS count FROM web_order_inbox WHERE store_id=? AND status='PENDING'").get(storeId) as Row;
+    return Number(row.count);
+  }
+  pendingWebReferences(storeId: string): WebPendingReference[] {
+    const actor = this.currentUser();
+    assertPermission(actor.permissions, "orders.edit");
+    if (!["ADMIN", "MANAGER", "CASHIER"].includes(actor.roleCode))
+      throw new Error("No tenés permiso para revisar pendientes web de caja.");
+    // The customer's original submission time includes time spent waiting while the POS was offline.
+    return this.db.prepare(`SELECT id, json_extract(original_json, '$.reference') AS reference,
+      json_extract(original_json, '$.createdAt') AS createdAt
+      FROM web_order_inbox WHERE store_id=? AND status='PENDING' ORDER BY sequence`)
+      .all(storeId) as WebPendingReference[];
   }
   saveWebOrderDraft(storeId: string, input: { id: string; revision: number; draft: WebOrderDraft }): WebInboxEntry {
     assertPermission(this.currentUser().permissions, "orders.edit");
@@ -3368,7 +3452,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   private listPaymentMethods(): PaymentMethodDto[] {
     return (
       this.db
-        .prepare("SELECT * FROM payment_methods ORDER BY sort_order, name")
+        .prepare("SELECT * FROM payment_methods WHERE code<>'MP_QR' ORDER BY sort_order, name")
         .all() as Row[]
     ).map((row) => ({
       id: String(row.id),
@@ -3407,15 +3491,14 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       )
       .all() as Row[];
     const permissions = this.db
-      .prepare(`SELECT rp.permission_code FROM role_permissions rp
-      JOIN users u ON u.role_id = rp.role_id WHERE u.id = ? ORDER BY rp.permission_code`);
+      .prepare(effectivePermissionsSql);
     return rows.map((row) => ({
       id: String(row.id),
       staffNumber: Number(row.staff_number),
       fullName: String(row.full_name),
       roleCode: String(row.role_code) as UserDto["roleCode"],
       roleName: ROLE_LABELS[String(row.role_code)] ?? String(row.role_name),
-      permissions: (permissions.all(row.id) as Row[]).map((value) =>
+      permissions: (permissions.all(row.id, row.id) as Row[]).map((value) =>
         String(value.permission_code),
       ),
       active: flag(row.active),
@@ -3906,7 +3989,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           reference: payment.reference == null ? null : String(payment.reference),
           createdAt: String(payment.created_at),
           refundedMinor,
-          refundableMinor,
+          // This field drives LOCAL refund actions. A QR refund would also
+          // require a confirmed operation at the provider.
+          refundableMinor: payment.method_code === "MP_QR" ? 0 : refundableMinor,
           status:
             refundableMinor === 0
               ? ("REFUNDED" as const)
@@ -3916,13 +4001,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         };
       });
       const kitchenBaseline = kitchenByOrder.get(String(row.id));
-      let kitchenPrintedQuantities: Record<string, number> | null = {};
-      if (kitchenBaseline) {
-        const snapshotJson = kitchenBaseline.kitchen_snapshot_json;
-        kitchenPrintedQuantities = snapshotJson == null
-          ? null
-          : (JSON.parse(String(snapshotJson)) as { quantities: Record<string, number> }).quantities;
-      }
+      const snapshot = kitchenBaseline?.kitchen_snapshot_json == null
+        ? null : JSON.parse(String(kitchenBaseline.kitchen_snapshot_json)) as KitchenSnapshot;
+      const kitchenPrintedQuantities = kitchenBaseline ? snapshot?.quantities ?? null : {};
+      const notes = row.notes == null ? null : String(row.notes);
+      const kitchenChanges = kitchenBaseline
+        ? getKitchenChanges({ items, notes }, snapshot && readKitchenBaseline(snapshot))
+        : undefined;
       return {
         id: String(row.id),
         number: Number(row.shift_number ?? row.number),
@@ -3981,7 +4066,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           row.driver_user_id == null ? null : String(row.driver_user_id),
         driverName: row.driver_name == null ? null : String(row.driver_name),
         collectedByDriver: flag(row.collected_by_driver),
-        notes: row.notes == null ? null : String(row.notes),
+        notes,
         subtotalMinor: Number(row.subtotal_minor),
         discountMinor: Number(row.discount_minor),
         depositMinor: Number(row.deposit_minor ?? 0),
@@ -4001,6 +4086,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         printCount: Number(row.print_count),
         printAttemptCount: Number(row.print_attempt_count ?? 0),
         kitchenPrintedQuantities,
+        ...(kitchenBaseline ? { kitchenChanges } : {}),
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at),
         servicePendingSince:
@@ -4151,167 +4237,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         orderId,
       );
     if (String(order.lifecycle_status) === "CONFIRMED")
-      this.snapshotOrderCosts(orderId);
-  }
-
-  private currentProductCost(productId: string): {
-    unitCostMinor: number | null;
-    source: "MANUAL" | "PURCHASE" | "UNKNOWN" | "RECIPE";
-  } {
-    const recipe = this.db.prepare("SELECT enabled,items_json FROM product_cost_recipes WHERE product_id=?").get(productId) as Row | undefined;
-    if (recipe?.enabled) {
-      const items = JSON.parse(String(recipe.items_json)) as Array<{ingredientId:string;quantityMicros:number}>;
-      const ingredients = this.listIngredientRows(items.map((item) => item.ingredientId));
-      return { unitCostMinor: calculateIngredientRecipeCost(items, ingredients), source: "RECIPE" };
-    }
-    const manual = this.db
-      .prepare(
-        "SELECT unit_cost_minor FROM finance_product_costs WHERE product_id = ?",
-      )
-      .get(productId) as Row | undefined;
-    if (manual)
-      return {
-        unitCostMinor: Number(manual.unit_cost_minor),
-        source: "MANUAL",
-      };
-    const purchase = this.db
-      .prepare(
-        `SELECT COALESCE((SELECT c.corrected_unit_cost_minor FROM purchase_item_cost_corrections c
-          WHERE c.purchase_item_id = pi.id ORDER BY c.purchase_revision DESC LIMIT 1), pi.unit_cost_minor) AS unit_cost_minor
-         FROM purchase_items pi JOIN purchases p ON p.id = pi.purchase_id
-         LEFT JOIN (SELECT purchase_item_id,corrected_product_id FROM purchase_item_product_corrections c
-           WHERE purchase_revision=(SELECT MAX(c2.purchase_revision) FROM purchase_item_product_corrections c2 WHERE c2.purchase_item_id=c.purchase_item_id)) pc ON pc.purchase_item_id=pi.id
-      WHERE COALESCE(pc.corrected_product_id,pi.product_id) = ? AND p.cancelled_at IS NULL
-      ORDER BY p.created_at DESC, pi.rowid DESC LIMIT 1`,
-      )
-      .get(productId) as Row | undefined;
-    return purchase
-      ? { unitCostMinor: Number(purchase.unit_cost_minor), source: "PURCHASE" }
-      : { unitCostMinor: null, source: "UNKNOWN" };
-  }
-
-  private batchProductCosts(
-    products?: Array<{ id: string; name: string }>,
-  ): FinanceReportDto["productCosts"] {
-    const targetProducts =
-      products ??
-      (
-        this.db
-          .prepare("SELECT id, name FROM products ORDER BY name COLLATE NOCASE")
-          .all() as Row[]
-      ).map((row) => ({ id: String(row.id), name: String(row.name) }));
-    if (targetProducts.length === 0) return [];
-    const targetIds = new Set(targetProducts.map((product) => product.id));
-
-    const recipeRows = this.db
-      .prepare("SELECT product_id, items_json FROM product_cost_recipes WHERE enabled = 1")
-      .all() as Row[];
-    const recipes = new Map<string, Array<{ ingredientId: string; quantityMicros: number }>>();
-    for (const row of recipeRows) {
-      const productId = String(row.product_id);
-      if (!targetIds.has(productId)) continue;
-      recipes.set(
-        productId,
-        JSON.parse(String(row.items_json)) as Array<{ ingredientId: string; quantityMicros: number }>,
-      );
-    }
-    const ingredients = recipes.size > 0 ? this.listIngredientRows() : [];
-
-    const manualRows = this.db
-      .prepare("SELECT product_id, unit_cost_minor FROM finance_product_costs")
-      .all() as Row[];
-    const manualCosts = new Map<string, number>();
-    for (const row of manualRows) {
-      manualCosts.set(String(row.product_id), Number(row.unit_cost_minor));
-    }
-
-    const purchaseRows = this.db
-      .prepare(
-        `WITH latest_pc AS (
-          SELECT purchase_item_id, corrected_product_id
-          FROM (
-            SELECT purchase_item_id, corrected_product_id,
-              ROW_NUMBER() OVER (PARTITION BY purchase_item_id ORDER BY purchase_revision DESC) AS rn
-            FROM purchase_item_product_corrections
-          )
-          WHERE rn = 1
-        ),
-        latest_cc AS (
-          SELECT purchase_item_id, corrected_unit_cost_minor
-          FROM (
-            SELECT purchase_item_id, corrected_unit_cost_minor,
-              ROW_NUMBER() OVER (PARTITION BY purchase_item_id ORDER BY purchase_revision DESC) AS rn
-            FROM purchase_item_cost_corrections
-          )
-          WHERE rn = 1
-        ),
-        ranked AS (
-          SELECT COALESCE(pc.corrected_product_id, pi.product_id) AS product_id,
-            COALESCE(cc.corrected_unit_cost_minor, pi.unit_cost_minor) AS unit_cost_minor,
-            ROW_NUMBER() OVER (
-              PARTITION BY COALESCE(pc.corrected_product_id, pi.product_id)
-              ORDER BY p.created_at DESC, pi.rowid DESC
-            ) AS rn
-          FROM purchase_items pi
-          JOIN purchases p ON p.id = pi.purchase_id
-          LEFT JOIN latest_pc pc ON pc.purchase_item_id = pi.id
-          LEFT JOIN latest_cc cc ON cc.purchase_item_id = pi.id
-          WHERE p.cancelled_at IS NULL
-        )
-        SELECT product_id, unit_cost_minor FROM ranked WHERE rn = 1`,
-      )
-      .all() as Row[];
-    const purchaseCosts = new Map<string, number>();
-    for (const row of purchaseRows) {
-      purchaseCosts.set(String(row.product_id), Number(row.unit_cost_minor));
-    }
-
-    return targetProducts.map((product) => {
-      const recipeItems = recipes.get(product.id);
-      if (recipeItems) {
-        return {
-          productId: product.id,
-          productName: product.name,
-          unitCostMinor: calculateIngredientRecipeCost(recipeItems, ingredients),
-          source: "RECIPE" as const,
-        };
-      }
-      const manualCost = manualCosts.get(product.id);
-      if (manualCost !== undefined) {
-        return {
-          productId: product.id,
-          productName: product.name,
-          unitCostMinor: manualCost,
-          source: "MANUAL" as const,
-        };
-      }
-      const purchaseCost = purchaseCosts.get(product.id);
-      if (purchaseCost !== undefined) {
-        return {
-          productId: product.id,
-          productName: product.name,
-          unitCostMinor: purchaseCost,
-          source: "PURCHASE" as const,
-        };
-      }
-      return {
-        productId: product.id,
-        productName: product.name,
-        unitCostMinor: null,
-        source: "UNKNOWN" as const,
-      };
-    });
-  }
-
-  private listIngredientRows(ids?: string[]): IngredientDto[] {
-    const rows = ids?.length ? this.db.prepare(`SELECT * FROM ingredients WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids) as Row[] : this.db.prepare("SELECT * FROM ingredients ORDER BY name COLLATE NOCASE,id").all() as Row[];
-    return rows.map((r) => ({ id:String(r.id), name:String(r.name), presentation:String(r.presentation), baseUnit:r.base_unit as IngredientDto["baseUnit"], presentationQuantityMicros:Number(r.presentation_quantity_micros), presentationCostMinor:Number(r.presentation_cost_minor) }));
+      snapshotOrderCosts(this.db, orderId, nowIso());
   }
 
   listIngredients(): IngredientDto[] {
     const permissions=this.currentUser().permissions;
     if(!permissions.includes("finance.view")&&!permissions.includes("finance.manage")&&!permissions.includes("*")) throw new Error("No tenés permiso para consultar costos.");
-    return this.listIngredientRows();
+    return readIngredients(this.db);
   }
 
   saveIngredient(input: SaveIngredientInput): IngredientDto {
@@ -4328,11 +4260,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       this.db.prepare(`INSERT INTO ingredients(id,name,presentation,base_unit,presentation_quantity_micros,presentation_cost_minor,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,presentation=excluded.presentation,base_unit=excluded.base_unit,presentation_quantity_micros=excluded.presentation_quantity_micros,presentation_cost_minor=excluded.presentation_cost_minor,updated_at=excluded.updated_at`)
         .run(id,input.name.trim(),input.presentation.trim(),input.baseUnit,input.presentationQuantityMicros,input.presentationCostMinor,now,now);
-      const affected=this.db.prepare("SELECT items_json FROM product_cost_recipes WHERE enabled=1 AND EXISTS (SELECT 1 FROM json_each(items_json) WHERE json_extract(value,'$.ingredientId')=?)").all(id) as Row[];
-      for(const recipe of affected) {
-        const items=JSON.parse(String(recipe.items_json)) as Array<{ingredientId:string;quantityMicros:number}>;
-        calculateIngredientRecipeCost(items,this.listIngredientRows(items.map((item)=>item.ingredientId)));
-      }
+      validateAffectedRecipes(this.db, id);
       const after = { ...input, ingredientId:id, name:input.name.trim(), presentation:input.presentation.trim() };
       this.audit({ entityType:"INGREDIENT",entityId:id,action:existing?"INGREDIENT_UPDATED":"INGREDIENT_CREATED",permission:"finance.manage",after });
       return { id,name:after.name,presentation:after.presentation,baseUnit:input.baseUnit,presentationQuantityMicros:input.presentationQuantityMicros,presentationCostMinor:input.presentationCostMinor };
@@ -4351,15 +4279,14 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
 
   setProductCostConfiguration(input: SetProductCostConfigurationInput): ProductCostConfigurationDto {
     assertPermission(this.currentUser().permissions,"finance.manage");
-    requireRow(this.db.prepare("SELECT id,combo_definition_json FROM products WHERE id=?").get(input.productId) as Row|undefined,"El producto no existe.");
+    const row = requireRow(this.db.prepare("SELECT combo_definition_json FROM products WHERE id=?").get(input.productId) as Row|undefined,"El producto no existe.");
     if (input.manualUnitCostMinor!==null) nonNegativeMoney(input.manualUnitCostMinor,"costo unitario");
     if (typeof input.recipeEnabled !== "boolean" || !Array.isArray(input.recipeItems) || input.recipeItems.length>100) throw new Error("La configuración de receta no es válida.");
     if (input.recipeEnabled && input.recipeItems.length===0) throw new Error("La receta debe incluir al menos un ingrediente.");
     if (input.recipeItems.length>0) {
-      const ingredients=this.listIngredientRows(input.recipeItems.map((i)=>i.ingredientId));
+      const ingredients = readIngredients(this.db, input.recipeItems.map((i) => i.ingredientId));
       calculateIngredientRecipeCost(input.recipeItems,ingredients);
     }
-    const row=this.db.prepare("SELECT combo_definition_json FROM products WHERE id=?").get(input.productId) as Row;
     if (input.recipeEnabled && row.combo_definition_json != null) throw new Error("Los combos no admiten recetas directas.");
     const run=this.db.transaction(()=>{
       const now=nowIso();
@@ -4390,61 +4317,6 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       SELECT purchase_item_id,effective_line_total_minor AS line_total_minor,purchase_revision FROM purchase_item_quantity_corrections
     ) WHERE purchase_item_id=? ORDER BY purchase_revision DESC LIMIT 1`).get(itemId) as Row | undefined;
     return Number(row?.line_total_minor ?? fallback);
-  }
-
-  private snapshotOrderCosts(orderId: string) {
-    const items = this.db
-      .prepare(
-        "SELECT id, product_id, quantity, combo_components_json FROM order_items WHERE order_id = ?",
-      )
-      .all(orderId) as Row[];
-    const halves = this.db.prepare(
-      "SELECT product_id FROM order_item_halves WHERE order_item_id = ?",
-    );
-    const insert = this.db
-      .prepare(`INSERT OR IGNORE INTO finance_order_item_costs(order_item_id, order_id, unit_cost_minor, quantity, total_cost_minor, source, captured_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`);
-    const updateQuantity = this.db
-      .prepare(`UPDATE finance_order_item_costs SET quantity = ?,
-      total_cost_minor = CASE WHEN unit_cost_minor IS NULL THEN NULL ELSE unit_cost_minor * ? END
-      WHERE order_item_id = ?`);
-    for (const item of items) {
-      const quantity = Number(item.quantity);
-      let cost: {
-        unitCostMinor: number | null;
-        source: "MANUAL" | "PURCHASE" | "UNKNOWN" | "RECIPE" | "HALVES";
-      };
-      const combo = item.combo_components_json == null ? null : JSON.parse(String(item.combo_components_json)) as Array<{productId:string;quantity:number}>;
-      if (combo) {
-        const costs = combo.map((part) => ({ cost: this.currentProductCost(part.productId).unitCostMinor, quantity: part.quantity }));
-        cost = { unitCostMinor: costs.every((part) => part.cost != null) ? costs.reduce((sum, part) => sum + part.cost! * part.quantity, 0) : null, source: "MANUAL" };
-      } else if (item.product_id)
-        cost = this.currentProductCost(String(item.product_id));
-      else {
-        const parts = halves.all(item.id) as Row[];
-        const costs = parts.map(
-          (part) =>
-            this.currentProductCost(String(part.product_id)).unitCostMinor,
-        );
-        cost = {
-          unitCostMinor:
-            costs.length === 2 && costs.every((value) => value != null)
-              ? Math.round((costs[0]! + costs[1]!) / 2)
-              : null,
-          source: "HALVES",
-        };
-      }
-      insert.run(
-        item.id,
-        orderId,
-        cost.unitCostMinor,
-        quantity,
-        cost.unitCostMinor == null ? null : cost.unitCostMinor * quantity,
-        cost.source,
-        nowIso(),
-      );
-      updateQuantity.run(quantity, quantity, item.id);
-    }
   }
 
   private resolveOrderCustomer(input: CreateOrderInput, updateSavedFee = true) {
@@ -4591,8 +4463,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             .prepare(
               `INSERT INTO orders(id, number, shift_number, type, operational_status, payment_status, lifecycle_status, cash_session_created_id,
             table_id, customer_id, customer_name_snapshot, customer_phone_snapshot, delivery_address_snapshot, delivery_address_notes_snapshot,
-            delivery_fee_minor, promised_at, scheduled, waiter_user_id, driver_user_id, notes, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'PENDING', 'UNPAID', 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            delivery_fee_minor, promised_at, scheduled, waiter_user_id, driver_user_id, notes, created_at, updated_at, delivery_vat_snapshot)
+           VALUES (?, ?, ?, ?, 'PENDING', 'UNPAID', 'DRAFT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            CASE WHEN ? > 0 THEN (SELECT code FROM fiscal_vat_rules WHERE kind='DELIVERY' AND subject_id='store') END)`,
             )
             .run(
               id,
@@ -4614,6 +4487,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               input.notes ?? null,
               timestamp,
               timestamp,
+              input.deliveryFeeMinor ?? 0,
             );
           if (input.type !== "DINE_IN") {
             const name = this.db.prepare("SELECT full_name FROM users WHERE id=?").get(this.mobileActorId ?? this.actorUserId) as Row;
@@ -4883,7 +4757,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           this.db
             .prepare(
               `UPDATE orders SET customer_id = ?, customer_name_snapshot = ?, customer_phone_snapshot = ?,
-             type = ?, delivery_address_snapshot = ?, delivery_address_notes_snapshot = ?, delivery_fee_minor = ?, promised_at = ?, scheduled = ?,
+             type = ?, delivery_address_snapshot = ?, delivery_address_notes_snapshot = ?, delivery_fee_minor = ?,
+             delivery_vat_snapshot = CASE WHEN delivery_fee_minor = ? THEN delivery_vat_snapshot
+               WHEN ? > 0 THEN (SELECT code FROM fiscal_vat_rules WHERE kind='DELIVERY' AND subject_id='store') END,
+             promised_at = ?, scheduled = ?,
              driver_user_id = ?, driver_remuneration_minor = CASE WHEN ? = 'TAKEAWAY' THEN NULL ELSE driver_remuneration_minor END, collected_by_driver = CASE WHEN ? = 'TAKEAWAY' THEN 0 ELSE collected_by_driver END,
              delivery_fee_belongs_to_driver = CASE WHEN ? = 'DELIVERY' AND (paid_minor > 0 OR (total_minor = 0 AND deposit_minor > 0)) THEN COALESCE(delivery_fee_belongs_to_driver, ?) ELSE delivery_fee_belongs_to_driver END,
              notes = ?, operational_status = CASE WHEN type = 'DELIVERY' AND ? = 'TAKEAWAY' AND operational_status = 'OUT_FOR_DELIVERY' THEN 'READY' ELSE operational_status END,
@@ -4897,6 +4774,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               input.type,
               input.type === "DELIVERY" ? deliveryAddress : null,
               input.type === "DELIVERY" ? deliveryAddressNotes : null,
+              newDeliveryFee,
+              newDeliveryFee,
               newDeliveryFee,
               effectiveInput.promisedAt ?? null,
               effectiveInput.scheduled ? 1 : 0,
@@ -4988,6 +4867,24 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     );
   }
 
+  private stockShortageMessage(order: OrderDto, productId: string, name: string): string {
+    const message = `Stock insuficiente para ${name}.`;
+    // Mobile receives a short rejection, not the desktop catalog. Only advise
+    // for a single simple line: earlier deductions in this transaction may
+    // otherwise distort the alternatives until the transaction rolls back.
+    if (!this.mobileActorId || order.items.length !== 1) return message;
+    const ids = this.db.prepare(`
+      SELECT p.id FROM products p JOIN categories c ON c.id=p.category_id
+      WHERE p.category_id=(SELECT category_id FROM products WHERE id=?)
+        AND p.active=1 AND c.active=1 AND p.combo_definition_json IS NULL AND p.stock_minor IS NOT NULL
+    `).pluck().all(productId) as string[];
+    const suggestion = stockShortages(order, this.listProducts(ids))[0]?.options[0];
+    if (!suggestion) return message;
+    const label = `${suggestion.product.name} (${formatMoney(suggestion.unitPriceMinor)} por unidad)`;
+    const detail = `${message} Podés ofrecer ${label}. Consultá antes de cambiar.`;
+    return detail.length <= 160 ? detail : message;
+  }
+
   confirmOrder(input: ConfirmOrderInput): OrderDto {
     return this.idempotentTransaction(
       input.idempotencyKey,
@@ -5041,7 +4938,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
                   Number(product.stock_minor) < required
                 )
                   throw new Error(
-                    `Stock insuficiente para ${String(product.name)}.`,
+                    this.stockShortageMessage(order, String(item.product_id), String(product.name)),
                   );
                 this.db
                   .prepare(
@@ -5085,7 +4982,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               timestamp,
               orderId,
             );
-          this.snapshotOrderCosts(orderId);
+          snapshotOrderCosts(this.db, orderId, timestamp);
           this.audit({
             entityType: "ORDER",
             entityId: orderId,
@@ -5232,20 +5129,36 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const priceCode = this.priceListCodeForOrder(String(order.type) as OrderDto["type"]);
       const price = requireRow(this.db.prepare("SELECT pp.amount_minor, pp.price_list_id FROM product_prices pp JOIN price_lists pl ON pl.id=pp.price_list_id WHERE pp.product_id=? AND pl.code=?").get(input.comboProductId, priceCode) as Row | undefined, "El combo no tiene precio para esta lista.");
       const components: import("@gastronomy/contracts").OrderComboComponentDto[] = [];
+      const componentVat: unknown[] = [];
+      const bases: Parameters<typeof sharedPriceParts>[1] = [];
+      const extras: NonNullable<Parameters<typeof sharedPriceParts>[2]> = [];
       for (const slot of definition.slots) {
         const selection = input.selections.find((s) => s.slotId === slot.id);
         if (!selection || !slot.productIds.includes(selection.productId)) throw new Error(`Selección inválida para ${slot.name}.`);
-        const p = requireRow(this.db.prepare("SELECT id,name,active,parent_product_id,combo_definition_json FROM products WHERE id=?").get(selection.productId) as Row | undefined, "El componente no existe.");
+        const p = requireRow(this.db.prepare(`SELECT id,name,active,parent_product_id,combo_definition_json,
+          (SELECT amount_minor FROM product_prices pp WHERE pp.product_id=products.id AND pp.price_list_id=?) AS reference_price,
+          (SELECT code FROM fiscal_vat_rules WHERE kind='PRODUCT' AND subject_id=products.id) AS vat
+          FROM products WHERE id=?`).get(price.price_list_id,selection.productId) as Row | undefined, "El componente no existe.");
+        componentVat.push(p.vat);
+        bases.push({name:String(p.name),code:p.vat,weight:Number(p.reference_price)*slot.quantity});
         if (!p.active || p.combo_definition_json) throw new Error("Solo se pueden elegir productos activos que no sean combos.");
         const modifiers: import("@gastronomy/contracts").OrderComboComponentDto["modifiers"] = [];
         for (const modId of selection.modifierIds ?? []) {
           if (new Set(selection.modifierIds ?? []).size !== (selection.modifierIds ?? []).length) throw new Error("No se pueden repetir adicionales.");
-          const mod = requireRow(this.db.prepare("SELECT m.id,m.name,m.price_minor FROM modifiers m WHERE m.id=? AND m.active=1").get(modId) as Row | undefined, "El adicional no existe o está inactivo.");
+          const mod = requireRow(this.db.prepare(`SELECT m.id,m.name,m.price_minor,
+            (SELECT code FROM fiscal_vat_rules WHERE kind='MODIFIER' AND subject_id=m.id) AS vat
+            FROM modifiers m WHERE m.id=? AND m.active=1`).get(modId) as Row | undefined, "El adicional no existe o está inactivo.");
+          if (Number(mod.price_minor) > 0) {
+            componentVat.push(mod.vat);
+            extras.push({name:p.name+" · "+mod.name,code:mod.vat,amountMinor:Number(mod.price_minor)*slot.quantity});
+          }
           modifiers.push({ modifierId: String(mod.id), nameSnapshot: String(mod.name), unitPriceMinorSnapshot: Number(mod.price_minor) });
         }
         components.push({ slotId: slot.id, slotName: slot.name, productId: String(p.id), nameSnapshot: String(p.name), quantity: slot.quantity, modifiers });
       }
       const unitPrice = calculateComboPrice(Number(price.amount_minor), components);
+      const vat = sharedVat(componentVat);
+      const parts = vat==="MIXED" ? sharedPriceParts(Number(price.amount_minor),bases,extras) : null;
       assertComboLineAmount(unitPrice, quantity, Number(order.subtotal_minor), Number(order.delivery_fee_minor));
       if (String(order.lifecycle_status) === "CONFIRMED" && this.getSettings().stockEnabled) {
         for (const component of components) {
@@ -5257,9 +5170,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       }
       const timestamp=nowIso(), itemId=randomUUID();
       const sortOrder=Number((this.db.prepare("SELECT COALESCE(MAX(sort_order),0)+1 AS next FROM order_items WHERE order_id=?").get(input.orderId) as Row).next);
-      this.db.prepare(`INSERT INTO order_items(id,order_id,product_id,product_name_snapshot,category_name_snapshot,quantity,unit_price_minor_snapshot,price_list_id,notes,sort_order,combo_components_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,input.orderId,input.comboProductId,combo.name,combo.category_name,quantity,unitPrice,price.price_list_id,input.notes?.trim()||null,sortOrder,JSON.stringify(components),timestamp,timestamp);
+      this.db.prepare(`INSERT INTO order_items(id,order_id,product_id,product_name_snapshot,category_name_snapshot,quantity,unit_price_minor_snapshot,price_list_id,notes,sort_order,combo_components_json,created_at,updated_at,fiscal_vat_snapshot,fiscal_parts_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,input.orderId,input.comboProductId,combo.name,combo.category_name,quantity,unitPrice,price.price_list_id,input.notes?.trim()||null,sortOrder,JSON.stringify(components),timestamp,timestamp,vat,parts ? JSON.stringify(parts) : null);
       this.recalculateOrder(input.orderId);
-      if (String(order.lifecycle_status) === "CONFIRMED") this.snapshotOrderCosts(input.orderId);
       this.audit({ entityType: "ORDER", entityId: input.orderId, action: "ORDER_COMBO_ADDED", after: { itemId, comboProductId: input.comboProductId, quantity } });
       this.event("Order", input.orderId, "ComboAdded", { itemId, productId: input.comboProductId, quantity });
       return this.getOrder(input.orderId);
@@ -5272,7 +5184,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const product = requireRow(
         this.db
           .prepare(
-            `SELECT p.*, c.name AS category_name FROM products p JOIN categories c ON c.id = p.category_id
+            `SELECT p.*, c.name AS category_name,
+             (SELECT code FROM fiscal_vat_rules WHERE kind='PRODUCT' AND subject_id=p.id) AS vat
+             FROM products p JOIN categories c ON c.id = p.category_id
           WHERE p.id = ? AND p.active = 1`,
           )
           .get(input.productId) as Row | undefined,
@@ -5313,6 +5227,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
            WHERE order_id = ?
              AND product_id = ?
              AND unit_price_minor_snapshot = ?
+             AND fiscal_vat_snapshot IS ? AND combo_components_json IS NULL
              AND (SELECT COUNT(*) FROM order_item_modifiers WHERE order_item_id = order_items.id) = 0
              AND (SELECT COUNT(*) FROM order_item_halves WHERE order_item_id = order_items.id) = 0
              AND ((notes IS NULL AND ? IS NULL) OR notes = ?)
@@ -5323,6 +5238,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           input.orderId,
           input.productId,
           unitPriceMinor,
+          product.vat,
           normalizedNotes,
           normalizedNotes,
         ) as Row | undefined;
@@ -5366,8 +5282,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         this.db
           .prepare(
             `INSERT INTO order_items(id, order_id, product_id, product_name_snapshot, category_name_snapshot, quantity,
-              unit_price_minor_snapshot, price_list_id, notes, sort_order, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              unit_price_minor_snapshot, price_list_id, notes, sort_order, created_at, updated_at, fiscal_vat_snapshot)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             itemId,
@@ -5382,6 +5298,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             nextSort,
             timestamp,
             timestamp,
+            product.vat,
           );
       }
 
@@ -5657,7 +5574,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       if (comboFlags.some((row) => row.combo_definition_json != null)) throw new Error("Los combos no pueden agregarse como mitad y mitad.");
       const productStatement = this.db.prepare(
         `SELECT p.id, p.category_id, p.name, c.name AS category_name, pp.amount_minor, pp.price_list_id,
-                hg.value AS half_and_half_group
+                hg.value AS half_and_half_group,
+                (SELECT code FROM fiscal_vat_rules WHERE kind='PRODUCT' AND subject_id=p.id) AS vat
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN product_prices pp ON pp.product_id = p.id
@@ -5678,6 +5596,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         throw new Error("Elegí dos variedades distintas que pertenezcan al mismo grupo de mitades.");
       const mode = group.pricingMode ?? settings.halfAndHalfPricingMode;
       const basePrice = calculateHalfAndHalfBase(Number(first.amount_minor), Number(second.amount_minor), mode);
+      const vat = sharedVat([first.vat, second.vat]);
+      const parts = vat==="MIXED" ? sharedPriceParts(basePrice,[first,second].map(p=>({
+        name:String(p.name),code:p.vat,weight:Number(p.amount_minor),
+      }))) : null;
       const itemId = randomUUID();
       const timestamp = nowIso();
       const nextSort = Number(
@@ -5692,8 +5614,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       this.db
         .prepare(
           `INSERT INTO order_items(id, order_id, product_id, product_name_snapshot, category_name_snapshot, quantity,
-            unit_price_minor_snapshot, price_list_id, notes, sort_order, created_at, updated_at, half_and_half_group_name_snapshot)
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            unit_price_minor_snapshot, price_list_id, notes, sort_order, created_at, updated_at, half_and_half_group_name_snapshot, fiscal_vat_snapshot, fiscal_parts_json)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           itemId,
@@ -5708,6 +5630,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           timestamp,
           timestamp,
           group.name,
+          vat,
+          parts ? JSON.stringify(parts) : null,
         );
       const insertHalf = this.db.prepare(
         `INSERT INTO order_item_halves(id, order_item_id, product_id, position, product_name_snapshot, price_minor_snapshot)
@@ -5869,8 +5793,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const id = randomUUID();
       this.db
         .prepare(
-          `INSERT INTO order_item_modifiers(id, order_item_id, modifier_id, name_snapshot, unit_price_minor_snapshot, scope)
-        VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO order_item_modifiers(id, order_item_id, modifier_id, name_snapshot, unit_price_minor_snapshot, scope, fiscal_vat_snapshot)
+        VALUES (?, ?, ?, ?, ?, ?, (SELECT code FROM fiscal_vat_rules WHERE kind='MODIFIER' AND subject_id=?))`,
         )
         .run(
           id,
@@ -5879,6 +5803,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           modifier.name,
           charged,
           input.scope,
+          input.modifierId,
         );
       this.recalculateOrder(input.orderId);
       this.audit({
@@ -6134,6 +6059,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   payOrder(input: PayOrderInput): OrderDto {
+    return this.postOrderPayment(input, false);
+  }
+
+  private postOrderPayment(input: PayOrderInput, verifiedQr: boolean): OrderDto {
     assertPermission(this.currentUser().permissions, "payments.collect");
     return this.idempotentTransaction(
       input.idempotencyKey,
@@ -6254,9 +6183,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             allocation,
             changeAmountMinor,
           );
-          const methodStatement = this.db.prepare(
-            "SELECT * FROM payment_methods WHERE code = ? AND active = 1",
-          );
+          const methodStatement = this.db.prepare(verifiedQr
+            ? "SELECT * FROM payment_methods WHERE code = ? AND code='MP_QR' AND active=0 AND affects_cash=0"
+            : "SELECT * FROM payment_methods WHERE code = ? AND active=1 AND code<>'MP_QR'");
           let changeMethod: Row | null = null;
           let incomingCash = 0;
           for (const payment of input.payments) {
@@ -7248,6 +7177,44 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     ).get(orderId, kind);
   }
 
+  private assertNoFailedKitchenChanges(orderId: string) {
+    const failed = this.db.prepare(`
+      SELECT 1 FROM print_jobs
+      WHERE order_id=? AND kind='KITCHEN_ORDER' AND status='FAILED'
+        AND json_extract(kitchen_snapshot_json, '$.order.kitchenPrintScope')='CHANGES'
+      LIMIT 1`).get(orderId);
+    if (failed)
+      throw new Error("Hay una modificación pendiente. Reintentala o confirmá que salió desde caja antes de imprimir otra comanda.");
+  }
+
+  // A mobile batch sends only its own lines. Preserve other preparations, even
+  // if the cashier has since removed or edited them without notifying kitchen.
+  private waiterAdditionSnapshot(
+    batch: OrderDto, quantities: Record<string, number>, isReprint: boolean,
+  ): KitchenSnapshot {
+    const prior = this.db.prepare(
+      "SELECT kitchen_snapshot_json FROM print_jobs WHERE order_id=? AND kind='KITCHEN_ORDER' AND status='PRINTED' ORDER BY rowid DESC LIMIT 1",
+    ).get(batch.id) as Row | undefined;
+    const snapshot = prior?.kitchen_snapshot_json == null
+      ? null : JSON.parse(String(prior.kitchen_snapshot_json)) as KitchenSnapshot;
+    const previous = snapshot && readKitchenBaseline(snapshot);
+    const order = { ...batch, kitchenChanges: undefined, kitchenPrintScope: "ADDED" as const, isReprint };
+    if (prior && !previous) return { order, quantities, baseline: null };
+    if (isReprint && previous && snapshot)
+      return { order, quantities: snapshot.quantities, baseline: previous };
+    const items = new Map(previous?.items.map(item => [item.id, item]));
+    for (const item of batch.items) {
+      const old = items.get(item.id);
+      const quantity = quantities[item.id] ?? item.quantity;
+      if (old && quantity > old.quantity && !sameKitchenPreparation(old, item))
+        throw new Error("Hay una preparación pendiente de modificación. Imprimila desde caja antes de sumar otra tanda.");
+      items.set(item.id, { ...(old ?? item), quantity });
+    }
+    return { order, quantities, baseline: {
+      revision: previous?.revision ?? 0, items: [...items.values()], notes: previous ? previous.notes : batch.notes,
+    } };
+  }
+
   queuePrint(
     orderId: Id,
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
@@ -7276,22 +7243,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       const jobId = randomUUID();
       if (kind === "CUSTOMER_BILL" && kitchenScope !== "FULL")
         throw new Error("La cuenta del cliente sólo admite impresión completa.");
-      if (kind === "KITCHEN_ORDER" && !["FULL", "ADDED"].includes(kitchenScope))
-        throw new Error("El alcance de impresión de cocina no es válido.");
+      if (kind === "KITCHEN_ORDER") this.assertNoFailedKitchenChanges(orderId);
       const isReprint = kitchenScope === "FULL" && this.hasPrintedDocument(orderId, kind);
-      const ticketOrder = { ...order, kitchenPrintScope: kitchenScope, isReprint };
-      if (kind === "KITCHEN_ORDER" && kitchenScope === "ADDED") {
-        if (order.kitchenPrintedQuantities == null)
-          throw new Error("Imprimí la comanda completa una vez para habilitar la impresión parcial.");
-        ticketOrder.items = getKitchenAdditions(order);
-        if (ticketOrder.items.length === 0)
-          throw new Error("No hay productos nuevos o aumentos de cantidad para imprimir.");
-      }
       const kitchenSnapshot = kind === "KITCHEN_ORDER"
-        ? JSON.stringify({
-            order: ticketOrder,
-            quantities: Object.fromEntries(order.items.map((item) => [item.id, item.quantity])),
-          })
+        ? JSON.stringify(captureKitchenPrint(order, kitchenScope, isReprint))
         : null;
       const settings = this.getSettings();
       const profile =
@@ -7321,6 +7276,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           jobId,
           kind,
           ...(kind === "KITCHEN_ORDER" ? { kitchenScope } : {}),
+          ...(kitchenScope === "CHANGES" ? { kitchenRevision: order.kitchenChanges?.revision } : {}),
           successfulPrintsBefore: order.printCount,
           attemptNumber: (order.printAttemptCount ?? 0) + 1,
           printerName: profile.deviceName || null,
@@ -7406,6 +7362,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         orderId: job.order_id,
         status,
         attempt,
+        ...(job.status === "RECOVERING" ? { recovered: true } : {}),
         ...(manual ? { confirmedByOperator: true } : {}),
       });
     });
@@ -7444,10 +7401,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       if (job.kind === "KITCHEN_ORDER" && job.kitchen_snapshot_json == null) {
         const order = this.getOrder(String(job.order_id));
         this.db.prepare("UPDATE print_jobs SET kitchen_snapshot_json = ? WHERE id = ?")
-          .run(JSON.stringify({
-            order: { ...order, kitchenPrintScope: "FULL" as const },
-            quantities: Object.fromEntries(order.items.map((item) => [item.id, item.quantity])),
-          }), jobId);
+          .run(JSON.stringify(captureKitchenPrint(order, "FULL", this.hasPrintedDocument(order.id, "KITCHEN_ORDER"))), jobId);
       }
       const claimed = this.db
         .prepare(
@@ -9846,7 +9800,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
 
   getFinanceProductCosts(): FinanceReportDto["productCosts"] {
     assertPermission(this.currentUser().permissions, "finance.view");
-    return this.batchProductCosts();
+    return readProductCosts(this.db, "all");
   }
 
   getFinanceReport(input: { from: string; to: string; readOnly?: boolean }): FinanceReportDto {
@@ -10353,11 +10307,6 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     for (const item of activeExpenses)
       monthRow(item.incurredOn.slice(0, 7)).expensesMinor += item.amountMinor;
     for (const item of returns) monthRow(String(item.received_on).slice(0,7)).expenseReturnsMinor += Number(item.amount_minor);
-    const products = this.db
-      .prepare(
-        "SELECT id, name FROM products WHERE active = 1 ORDER BY name COLLATE NOCASE",
-      )
-      .all() as Row[];
     const report: FinanceReportDto = {
       ...financeInsights,
       from: input.from,
@@ -10391,12 +10340,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         salesMinor - cogsMinor - deliveryCostsMinor - expensesMinor + expenseReturnsMinor,
       expenses,
       recurring,
-      productCosts: this.batchProductCosts(
-        products.map((product) => ({
-          id: String(product.id),
-          name: String(product.name),
-        })),
-      ),
+      productCosts: readProductCosts(this.db, "active"),
       monthly: [...monthlyMap.values()].sort((a, b) =>
         a.month.localeCompare(b.month),
       ).map(({expenseReturnsMinor, ...row}) => expenseReturnsMinor > 0
@@ -11583,6 +11527,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   createUser(input: {
+    fiscalAccess?: FiscalAccess[];
     staffNumber?: number;
     fullName: string;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";
@@ -11616,12 +11561,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           timestamp,
           timestamp,
         );
+      setFiscalAccess(this.db, id, input.roleCode, input.fiscalAccess);
       this.audit({
         entityType: "USER",
         entityId: id,
         action: "USER_CREATED",
         permission: "users.manage",
-        after: { roleCode: input.roleCode, staffNumber },
+        after: { roleCode: input.roleCode, staffNumber, fiscalAccess: input.fiscalAccess },
         authorizerUserId: String(authorizer.id),
       });
       return requireRow(
@@ -11686,6 +11632,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   updateUser(input: {
+    fiscalAccess?: FiscalAccess[];
     userId: Id;
     staffNumber?: number;
     roleCode: "ADMIN" | "MANAGER" | "CASHIER" | "WAITER" | "DELIVERY_DRIVER";
@@ -11766,6 +11713,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
             input.userId,
           );
       }
+      setFiscalAccess(this.db, input.userId, input.roleCode, input.fiscalAccess, input.roleCode !== before.roleCode);
       const after = requireRow(
         this.listUsers().find((user) => user.id === input.userId),
         "No se pudo leer el usuario.",
@@ -11779,11 +11727,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         before: {
           staffNumber: before.staffNumber,
           roleCode: before.roleCode,
+          fiscalAccess: before.permissions.filter(p => p.startsWith("fiscal.")),
           active: before.active,
         },
         after: {
           staffNumber: after.staffNumber,
           roleCode: after.roleCode,
+          fiscalAccess: after.permissions.filter(p => p.startsWith("fiscal.")),
           active: after.active,
           pinChanged: Boolean(input.newPin),
         },
@@ -13110,6 +13060,25 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     if (!permissions.includes("*")) assertPermission(permissions, "reports.view");
     return readOwnerExceptions(this.db, input);
   }
+  getKitchenCircuit(input?: { cashSessionId?: Id }) {
+    const permissions = this.currentUser().permissions;
+    if (!permissions.includes("*")) assertPermission(permissions, "reports.view");
+    return this.db.transaction(() => readKitchenCircuit(this.db, input?.cashSessionId))();
+  }
+
+  recordKitchenMilestone(input: KitchenMarkInput) {
+    this.db.transaction(() => {
+      const permissions = this.currentUser().permissions;
+      if (!permissions.includes("*")) {
+        assertPermission(permissions, "reports.view");
+        assertPermission(permissions, "orders.reprint");
+      }
+      const sessionId = String(this.requireOpenCashSessionRow().id);
+      const action = kitchenAction(this.db, input, sessionId);
+      if (action) this.event("PrintJob", input.jobId, action, {});
+    }).immediate();
+  }
+
   getDiningPerformance(input: DiningPerformanceInput): DiningPerformanceDto {
     const permissions = this.currentUser().permissions;
     if (!permissions.includes("*")) assertPermission(permissions,"reports.view");
@@ -13486,6 +13455,106 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       beforeJson: row.before_json == null ? null : String(row.before_json),
       afterJson: row.after_json == null ? null : String(row.after_json),
     }));
+  }
+
+  // Separate from settings.app: do not broadcast the issuer's tax data to
+  // every terminal, mobile client or SettingsUpdated event.
+  private fiscalProfile(): FiscalProfile | null {
+    const value = this.db.prepare("SELECT value_json FROM settings WHERE key='fiscal_preview'").pluck().get();
+    if (typeof value !== "string") return null;
+    try {
+      return normalizeFiscalProfile(JSON.parse(value));
+    } catch {
+      // Invalid optional configuration must never block opening the POS.
+      return null;
+    }
+  }
+
+  getFiscalProfile() {
+    assertPermission(this.currentUser().permissions, "settings.manage");
+    return this.fiscalProfile();
+  }
+
+  saveFiscalProfile(input: FiscalProfile) {
+    assertPermission(this.currentUser().permissions, "settings.manage");
+    const profile = normalizeFiscalProfile(input);
+    return this.db.transaction(() => {
+      const before = this.fiscalProfile();
+      this.db.prepare(`INSERT INTO settings(key,value_json,updated_at) VALUES ('fiscal_preview',?,?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`)
+        .run(json(profile), nowIso());
+      const summary = (p: FiscalProfile | null) => p && ({
+        enabled: p.enabled, issuerTaxCondition: p.issuerTaxCondition, pointOfSaleNumber: p.pointOfSaleNumber,
+      });
+      this.audit({
+        entityType: "SETTINGS", entityId: "fiscal_preview", action: "SETTINGS_UPDATED",
+        permission: "settings.manage", before: summary(before), after: summary(profile),
+      });
+      return profile;
+    }).immediate();
+  }
+
+  getFiscalVatRules() {
+    assertPermission(this.currentUser().permissions, "settings.manage");
+    return vatRules(this.db);
+  }
+
+  saveFiscalVatRules(changes: FiscalVatChange[]) {
+    assertPermission(this.currentUser().permissions, "settings.manage");
+    return this.db.transaction(() => {
+      const applied = applyVatChanges(this.db, changes);
+      if (applied.length) this.audit({
+        entityType: "SETTINGS", entityId: "fiscal_vat_rules", action: "SETTINGS_UPDATED",
+        permission: "settings.manage", after: { changes: applied },
+      });
+      return vatRules(this.db);
+    }).immediate();
+  }
+
+  private prepareFiscalReview(input: FiscalReviewInput) {
+    assertPermission(this.currentUser().permissions, "payments.collect");
+    if (typeof input?.orderId !== "string" || !input.orderId) throw Error("Elegí un pedido.");
+    const profile = this.fiscalProfile();
+    if (!profile?.enabled) throw Error("La preparación fiscal está desactivada.");
+    const order = this.getOrder(input.orderId);
+    const snapshots = readVatSnapshots(this.db, input.orderId);
+    const priorDeposit = findPriorDeposit(this.db, profile, order, input, snapshots);
+    const review = reviewFiscalOrder(profile, order, input, snapshots, priorDeposit);
+    return { profile, order, priorDeposit, snapshots, review: bindFiscalPreview(profile, order, input, review, this.currentUser().id) };
+  }
+
+  reviewFiscalOrder(input: FiscalReviewInput) {
+    return this.db.transaction(() => this.prepareFiscalReview(input).review).deferred();
+  }
+
+  fiscalSimulation(request: FiscalSimulationRequest) {
+    const user = this.currentUser();
+    assertPermission(user.permissions, "fiscal.history");
+    assertPermission(user.permissions, "fiscal.simulate");
+    return simulateFiscal(this.db, user.id, request, input => this.prepareFiscalReview(input), id=>this.getOrder(id));
+  }
+
+  fiscalHistory(input: FiscalHistoryInput) {
+    assertPermission(this.currentUser().permissions, "fiscal.history");
+    return fiscalHistory(this.db, input);
+  }
+
+  fiscalCredit(input: FiscalCreditInput) {
+    const user = this.currentUser();
+    assertPermission(user.permissions, "fiscal.history");
+    assertPermission(user.permissions, "fiscal.credit");
+    return fiscalCredit(this.db, user.id, input);
+  }
+
+  beginFiscalCopy(id: string) {
+    const user = this.currentUser();
+    assertPermission(user.permissions, "fiscal.history");
+    assertPermission(user.permissions, "fiscal.reprint");
+    return beginFiscalCopy(this.db, user.id, id);
+  }
+
+  finishFiscalCopy(id: string, status: "PRINTED" | "CANCELED" | "FAILED") {
+    finishFiscalCopy(this.db, id, status);
   }
 
   saveSettings(settings: AppSettingsDto): AppSettingsDto {

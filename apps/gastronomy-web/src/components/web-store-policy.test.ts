@@ -20,7 +20,7 @@ describe("web store policy validation", () => {
       }),
     ).toBeNull();
   });
-  it("limits one interval per valid weekday", () => {
+  it("allows lunch and dinner but rejects overlaps and invalid weekdays", () => {
     expect(
       validateWebStorePolicy({
         ...base,
@@ -29,13 +29,45 @@ describe("web store policy validation", () => {
           { day: 1, open: "19:00", close: "22:00" },
         ],
       }),
-    ).toContain("un solo horario");
+    ).toBeNull();
+    expect(
+      validateWebStorePolicy({
+        ...base,
+        weeklyHours: [
+          { day: 1, open: "12:00", close: "16:00" },
+          { day: 1, open: "15:00", close: "17:00" },
+        ],
+      }),
+    ).toContain("superponen");
     expect(
       validateWebStorePolicy({
         ...base,
         weeklyHours: [{ day: 7, open: "09:00", close: "17:00" }],
       }),
-    ).toContain("un solo horario");
+    ).toContain("día");
+  });
+  it("allows closures and custom dates but not duplicate or incomplete dates", () => {
+    const closed = { date: "2026-12-25", hours: [] };
+    expect(
+      validateWebStorePolicy({ ...base, dateExceptions: [closed] }),
+    ).toBeNull();
+    expect(
+      validateWebStorePolicy({ ...base, dateExceptions: [closed, closed] }),
+    ).toContain("Ya hay");
+    expect(
+      validateWebStorePolicy({
+        ...base,
+        dateExceptions: [{ date: "", hours: [] }],
+      }),
+    ).toContain("fecha");
+    expect(
+      validateWebStorePolicy({
+        ...base,
+        dateExceptions: [
+          { date: closed.date, hours: [{ open: "12:00", close: "12:00" }] },
+        ],
+      }),
+    ).toContain("diferentes");
   });
   it("enforces rule, item and delivery limits", () => {
     expect(

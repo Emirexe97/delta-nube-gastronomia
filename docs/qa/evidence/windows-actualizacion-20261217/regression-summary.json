@@ -1,0 +1,234 @@
+{
+  "date": "2026-12-17",
+  "platform": "Windows",
+  "scope": "Archived app bundles, checkout Electron, new temporary profiles and local QA authority. No installed POS, physical devices or installer execution.",
+  "distributionApproved": false,
+  "tests": {
+    "electron": {
+      "passed": 34,
+      "groups": {
+        "profileUpgrade": 2,
+        "updateRecovery": 1,
+        "interruptedPayment": 1,
+        "pcMigration": 1,
+        "backupSafety": 8,
+        "restoreSafety": 21
+      }
+    },
+    "database": {
+      "passed": 38
+    },
+    "desktopSupport": {
+      "passed": 42,
+      "skipped": 1,
+      "reason": "Windows file symlink privilege unavailable"
+    },
+    "total": {
+      "passed": 114,
+      "failed": 0,
+      "skipped": 1
+    },
+    "typecheck": "11/11",
+    "build": "11/11"
+  },
+  "archive0150": {
+    "business": "Café Jacarandá · QA",
+    "from": "0.1.50",
+    "fromMainSha256": "ea67d4142de3fdf6ddef0556a86c2600a6ef893942ad24ad13f3a011ef811f59",
+    "toMainSha256": "5e834a7fb2cd54a8b658cbaf99e9bcb2b275b55fe978f0652f0cb282c102ae87",
+    "to": "0.1.50",
+    "archiveSha256": "f358ea4704cb33aabf0ac2d6644f326c8227b5144e4143bcc64db67336bc826e",
+    "mode": "application bundles, native setup excluded",
+    "freshProfile": true,
+    "isolatedProfiles": true,
+    "migrationsBefore": 64,
+    "migrationsAfter": 70,
+    "manualPreUpdateBackupIntact": true,
+    "forcedMigrationFailure": 70,
+    "rollbackAndRetryVerified": true,
+    "restoredNonSharedOnPreviousBuild": true,
+    "sharedPreUpdateBackup": {
+      "archivedWizard": "rejected; original destination preserved",
+      "archivedColdStartInEmptyQaProfile": "sale and closing verified",
+      "candidateWizard": "restored, migrated and locked"
+    },
+    "saleOnPreviousAfterRestore": {
+      "number": 2,
+      "sales": 450000,
+      "difference": 0,
+      "stock": 16000
+    },
+    "restoredOnCandidateFromAutomaticClose": true,
+    "rescueCopiesVerified": true,
+    "wrongPinRejected": true,
+    "cashMovementsPreserved": true,
+    "legacySale": {
+      "subtotal": 450000,
+      "discount": 50000,
+      "deposit": 100000,
+      "paid": 300000,
+      "otherOrderCancelled": true,
+      "cashierPinPreservedAndRestoreDenied": true
+    },
+    "oldDataWithoutInventedFiscalValues": true,
+    "qrAndFiscalPreviewOff": true,
+    "verifiedBeforeByMethod": {
+      "CASH": 600000,
+      "DEBIT": 600000
+    },
+    "pendingMigrationsApplied": [
+      65,
+      66,
+      67,
+      68,
+      69,
+      70
+    ],
+    "foreignKeyErrors": 0,
+    "backupDidNotTransferSession": true,
+    "offlineBusinessSessionPreserved": true,
+    "sameInstallation": true,
+    "operatorPinPreserved": true,
+    "sharedTerminalRelocked": true,
+    "explicitLogoutPreserved": true,
+    "compared": [
+      "extra",
+      "settings",
+      "admin",
+      "tutorial",
+      "client",
+      "table",
+      "product",
+      "order",
+      "shift"
+    ],
+    "firstShift": 1200000,
+    "secondShift": 450000,
+    "amountUnit": "ARS cents",
+    "differences": [
+      0,
+      0
+    ],
+    "payments": {
+      "count": 4,
+      "total": 1650000
+    },
+    "stockUnits": 16,
+    "integrity": "ok"
+  },
+  "archive0147": {
+    "business": "Café Jacarandá · QA",
+    "from": "0.1.47",
+    "fromMainSha256": "3756c0db272e3b4327b416f5c6478f51dbcca78a5f557d261bc39f446a671e92",
+    "toMainSha256": "5e834a7fb2cd54a8b658cbaf99e9bcb2b275b55fe978f0652f0cb282c102ae87",
+    "to": "0.1.50",
+    "archiveSha256": "4b58cb492275324bf17eb52f69de6b604acfe75f91d6397823a24de55a35f28c",
+    "mode": "application bundles, native setup excluded",
+    "freshProfile": true,
+    "isolatedProfiles": true,
+    "migrationsBefore": 61,
+    "migrationsAfter": 70,
+    "manualPreUpdateBackupIntact": true,
+    "forcedMigrationFailure": 63,
+    "rollbackAndRetryVerified": true,
+    "restoredNonSharedOnPreviousBuild": true,
+    "sharedPreUpdateBackup": null,
+    "saleOnPreviousAfterRestore": {
+      "number": 2,
+      "sales": 450000,
+      "difference": 0,
+      "stock": 17000
+    },
+    "restoredOnCandidateFromAutomaticClose": true,
+    "rescueCopiesVerified": true,
+    "wrongPinRejected": true,
+    "cashMovementsPreserved": true,
+    "legacySale": null,
+    "oldDataWithoutInventedFiscalValues": true,
+    "qrAndFiscalPreviewOff": true,
+    "verifiedBeforeByMethod": {
+      "CASH": 600000,
+      "DEBIT": 300000
+    },
+    "pendingMigrationsApplied": [
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70
+    ],
+    "foreignKeyErrors": 0,
+    "backupDidNotTransferSession": true,
+    "offlineBusinessSessionPreserved": true,
+    "sameInstallation": true,
+    "operatorPinPreserved": true,
+    "sharedTerminalRelocked": true,
+    "explicitLogoutPreserved": true,
+    "compared": [
+      "extra",
+      "settings",
+      "admin",
+      "tutorial",
+      "client",
+      "table",
+      "product",
+      "order",
+      "shift"
+    ],
+    "firstShift": 900000,
+    "secondShift": 450000,
+    "amountUnit": "ARS cents",
+    "differences": [
+      0,
+      0
+    ],
+    "payments": {
+      "count": 3,
+      "total": 1350000
+    },
+    "stockUnits": 17,
+    "integrity": "ok"
+  },
+  "crashRecovery": {
+    "business": "Café Jacarandá · QA",
+    "currency": "ARS",
+    "offline": true,
+    "interruptedCharges": [
+      "before-commit",
+      "after-commit-before-reply"
+    ],
+    "paymentsForTable": 1,
+    "source": {
+      "sales": 24200,
+      "orders": 3,
+      "drawer": 21800,
+      "difference": 0
+    },
+    "verifiedBackupBytes": 1363968,
+    "differentInstallations": true,
+    "restoredDataIdentical": true,
+    "damagedCopyRejected": true,
+    "priorDataRecoverable": true,
+    "destination": {
+      "sales": 4000,
+      "drawer": 14000,
+      "difference": 0,
+      "finalStock": 14
+    }
+  },
+  "pcMigration": {
+    "scenario": "Dos perfiles en una PC, unidad simulada y cambio de licencia autorizado en servidor local. Sin instalación física ni tiempos humanos.",
+    "backupAgeAtRestoreMs": 11415,
+    "destinationStartToFirstSaleMs": 15346,
+    "restoreToFirstSaleMs": 4114,
+    "restoredShifts": 2,
+    "backupUnchanged": true,
+    "firstSaleARS": 4000,
+    "payments": 1,
+    "cashDifferenceARS": 0
+  }
+}

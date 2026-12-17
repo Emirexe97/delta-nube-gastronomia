@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AutomaticBackupStatus } from "@gastronomy/contracts";
 
 const CONFIG_FILE = "automatic-backups.json";
@@ -21,6 +21,14 @@ function argentinaDate(date: Date): string {
 }
 function looksLikeConfig(value: unknown): value is Partial<Config> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function resetDestinationStatus(config: Config) {
+  config.lastSuccessAt = null;
+  config.lastFile = null;
+  config.lastError = null;
+  config.lastTrigger = null;
+  config.completedDailyDate = null;
 }
 
 /** Local, serialized backup coordinator. The callback must produce a validated SQLite snapshot. */
@@ -53,7 +61,7 @@ export class AutomaticBackups {
     }
     const parsed = looksLikeConfig(raw) ? raw : {};
     const safeDir = typeof parsed.directory === "string" && isAbsolute(parsed.directory) ? resolve(parsed.directory) : this.defaultDirectory;
-    return {
+    const config: Config = {
       version: 1, installationId: typeof parsed.installationId === "string" && /^[a-f0-9-]{36}$/i.test(parsed.installationId) ? parsed.installationId : randomUUID(),
       daily: typeof parsed.daily === "boolean" ? parsed.daily : true, onClose: typeof parsed.onClose === "boolean" ? parsed.onClose : true,
       keep: validKeep(parsed.keep) ? parsed.keep : DEFAULT_KEEP, directory: safeDir,
@@ -64,6 +72,13 @@ export class AutomaticBackups {
       completedDailyDate: typeof parsed.completedDailyDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.completedDailyDate) ? parsed.completedDailyDate : null,
       completedSessions: Array.isArray(parsed.completedSessions) ? parsed.completedSessions.filter((x): x is string => typeof x === "string" && x.length <= 200) : [],
     };
+    // Older versions kept the previous folder's success and daily receipt.
+    if (config.lastFile && relative(config.directory, dirname(config.lastFile)) !== "") {
+      const error = config.lastError;
+      resetDestinationStatus(config);
+      config.lastError = error;
+    }
+    return config;
   }
 
   private async writeConfig(config: Config): Promise<void> {
@@ -78,6 +93,7 @@ export class AutomaticBackups {
 
   private statusOf(c: Config): AutomaticBackupStatus {
     return { daily: c.daily, onClose: c.onClose, keep: c.keep, directory: c.directory,
+      defaultDirectory: relative(this.defaultDirectory, c.directory) === "",
       lastSuccessAt: c.lastSuccessAt, lastFile: c.lastFile, lastError: c.lastError, lastTrigger: c.lastTrigger };
   }
 
@@ -91,7 +107,9 @@ export class AutomaticBackups {
       if (typeof options.daily !== "boolean" || typeof options.onClose !== "boolean" || !validKeep(options.keep)) throw new Error("Configuración de copias inválida.");
       if (options.directory !== undefined) {
         if (typeof options.directory !== "string" || !isAbsolute(options.directory)) throw new Error("La carpeta de copias debe ser una ruta absoluta.");
-        c.directory = resolve(options.directory);
+        const directory = resolve(options.directory);
+        if (relative(c.directory, directory) !== "") resetDestinationStatus(c);
+        c.directory = directory;
       }
       c.daily = options.daily; c.onClose = options.onClose; c.keep = options.keep;
       await this.writeConfig(c); return this.statusOf(c);

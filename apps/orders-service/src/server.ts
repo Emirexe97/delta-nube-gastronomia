@@ -191,6 +191,11 @@ export function createOrdersServer(options: OrdersServerOptions): {
         "localhost",
         "gastronomia",
         "pedidos",
+        // These explicit platform hosts take precedence over the shop wildcard.
+        // Never issue a store URL that would route to a different application.
+        ...(options.provisioning?.baseDomain.toLowerCase() === "deltanubeweb.com"
+          ? ["actualizaciones", "pos", "almacen-piloto", "autodiscover", "autoconfig", "send"]
+          : []),
         ...(options.provisioning?.reservedSlugs ?? []),
         ...stores.flatMap((s) => [s.id, ...s.sites.map((site) => site.id)]),
       ].map((s) => s.toLowerCase()),

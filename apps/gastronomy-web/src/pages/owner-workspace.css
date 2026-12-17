@@ -10,39 +10,6 @@
 .owner-dining {
   margin-top: 14px;
 }
-.owner-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  background: white;
-  border: 1px solid #d1dce1;
-  border-radius: 9px;
-}
-.owner-tabs button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1 0 auto;
-  gap: 8px;
-  min-height: 34px;
-  padding: 5px 8px;
-  border-bottom: 2px solid transparent;
-  border-radius: 5px;
-  color: #405968;
-  font-size: 13px;
-  font-weight: 590;
-  cursor: pointer;
-}
-.owner-tabs button:hover {
-  background: #f4f7f8;
-}
-.owner-tabs button[aria-selected="true"] {
-  background: #fbf1e8;
-  border-bottom-color: #a54925;
-  color: #8c3b1d;
-  font-weight: 700;
-}
 .owner-workspace :is(button, input, summary, [role="tabpanel"]):focus-visible {
   outline: 2px solid #176a88;
   outline-offset: 2px;
@@ -374,13 +341,5 @@
   .owner-hero .owner-metric + .owner-metric {
     border-left: 0;
     padding-left: 0;
-  }
-}
-@container summary (max-width:760px) {
-  .owner-tabs button {
-    min-width: 21%;
-    gap: 5px;
-    padding-inline: 5px;
-    font-size: 12px;
   }
 }

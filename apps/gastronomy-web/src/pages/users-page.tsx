@@ -1,11 +1,19 @@
 import { useEffect, useState } from "react";
-import type { BootstrapDto, UserDto } from "@gastronomy/contracts";
+import type { BootstrapDto, FiscalAccess, UserDto } from "@gastronomy/contracts";
 import { Trash, UsersThree } from "@phosphor-icons/react";
 import { Button, Field, Input, Select } from "@gastronomy/ui";
 import { OperationDialog, OperationFooter, OperationGrid, OperationNote, OperationSection } from "../components/operation-dialog";
 import { useApiMutation } from "../api";
 import { humanError } from "../lib";
 import { UsersDirectory } from "./users-directory";
+import { defaultFiscalAccess, FiscalAccessFields } from "./fiscal-access-fields";
+
+function canConfigureFiscal(role: string) {
+  return role !== "ADMIN" && role !== "DELIVERY_DRIVER" && typeof window !== "undefined" && typeof window.gastronomy?.fiscalHistory === "function";
+}
+function fiscalPermissions(permissions: readonly string[] = []): FiscalAccess[] {
+  return permissions.filter((permission) => permission.startsWith("fiscal.")) as FiscalAccess[];
+}
 
 const roles = [
   ["ADMIN", "Administrador"],
@@ -58,7 +66,14 @@ function CreateUserModal({
   const [roleCode, setRoleCode] = useState<RoleCode>("WAITER");
   const [pin, setPin] = useState("");
   const [authorizerPin, setAuthorizerPin] = useState("");
+  const [fiscalAccess, setFiscalAccess] = useState<FiscalAccess[]>([]);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setRoleCode("WAITER");
+      setFiscalAccess([]);
+    }
+  }, [open]);
   useEffect(() => {
     if (open) {
       setStaffNumber(String(firstAvailableStaffNumber(users)));
@@ -76,6 +91,7 @@ function CreateUserModal({
       roleCode: RoleCode;
       pin: string;
       authorizerPin: string;
+      fiscalAccess?: FiscalAccess[];
     }) => {
       if (input.roleCode === "DELIVERY_DRIVER" && !input.pin) {
         return window.gastronomy.createDriver({
@@ -90,6 +106,7 @@ function CreateUserModal({
         roleCode: input.roleCode,
         pin: input.pin,
         authorizerPin: input.authorizerPin,
+        ...(input.fiscalAccess ? { fiscalAccess: input.fiscalAccess } : {}),
       });
     },
     {
@@ -138,7 +155,11 @@ function CreateUserModal({
             <Field label="Rol">
               <Select
                 value={roleCode}
-                onChange={(event) => setRoleCode(event.target.value as RoleCode)}
+                onChange={(event) => {
+                  const next = event.target.value as RoleCode;
+                  setRoleCode(next);
+                  setFiscalAccess(defaultFiscalAccess(next));
+                }}
               >
                 {roles.map(([code, label]) => (
                   <option key={code} value={code}>
@@ -149,6 +170,7 @@ function CreateUserModal({
             </Field>
           </OperationGrid>
         </OperationSection>
+        {canConfigureFiscal(roleCode) ? <FiscalAccessFields role={roleCode} value={fiscalAccess} onChange={setFiscalAccess} /> : null}
         <OperationSection title="Credencial personal">
           <OperationGrid>
             <Field label={isDriver ? "PIN del usuario (opcional)" : "PIN del usuario"}>
@@ -208,6 +230,7 @@ function CreateUserModal({
                 roleCode,
                 pin,
                 authorizerPin,
+                ...(canConfigureFiscal(roleCode) ? { fiscalAccess } : {}),
               })
             }
           >
@@ -235,10 +258,14 @@ function EditUserModal({
   const [authorizerPin, setAuthorizerPin] = useState("");
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [fiscalAccess, setFiscalAccess] = useState<FiscalAccess[]>([]);
+  const [fiscalChanged, setFiscalChanged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (user) {
       setRoleCode(user.roleCode as RoleCode);
+      setFiscalAccess(fiscalPermissions(user.permissions));
+      setFiscalChanged(false);
       setStaffNumber(String(user.staffNumber));
       setActive(user.active);
       setNewPin("");
@@ -289,7 +316,13 @@ function EditUserModal({
             <Field label="Rol">
               <Select
                 value={roleCode}
-                onChange={(event) => setRoleCode(event.target.value as RoleCode)}
+                onChange={(event) => {
+                  const next = event.target.value as RoleCode;
+                  setRoleCode(next);
+                  const original = user?.roleCode === next;
+                  setFiscalAccess(original ? fiscalPermissions(user.permissions) : defaultFiscalAccess(next));
+                  setFiscalChanged(!original);
+                }}
               >
                 {roles.map(([code, label]) => (
                   <option key={code} value={code}>
@@ -309,6 +342,7 @@ function EditUserModal({
             Usuario activo
           </label>
         </OperationSection>
+        {canConfigureFiscal(roleCode) ? <FiscalAccessFields role={roleCode} value={fiscalAccess} onChange={(value) => { setFiscalAccess(value); setFiscalChanged(true); }} /> : null}
         <OperationSection title="Seguridad y motivo">
           <OperationGrid columns={2}>
             <Field
@@ -433,6 +467,7 @@ function EditUserModal({
                 newPin: newPin || null,
                 reason,
                 authorizerPin,
+                ...(canConfigureFiscal(roleCode) && fiscalChanged ? { fiscalAccess } : {}),
               })
             }
           >

@@ -5,6 +5,7 @@ import symbol from "../assets/brand/simbolo.png";
 import wordmark from "../assets/brand/marca.png";
 import "./first-run-restore.css";
 import { humanError } from "../lib";
+import { BackupInspectionResult, useBackupInspection } from "./backup-inspection";
 
 export function firstRunRestoreKey(installationId: string) {
   return `gastronomy.first-run-restore.v1.${installationId}`;
@@ -30,20 +31,24 @@ export function FirstRunRestore({
   onChooseNewBusiness(): void;
 }) {
   const [pin, setPin] = useState("");
-  const [busy, setBusy] = useState(false);
+  const inspection = useBackupInspection();
+  const [restoring, setRestoring] = useState(false);
+  const busy = restoring || inspection.busy;
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
 
   const restore = async () => {
+    if (busy) return;
+    inspection.reset();
     setError("");
     setStatus("");
-    setBusy(true);
+    setRestoring(true);
     try {
       const result = await window.gastronomy.restoreBackup(pin);
       setPin("");
       if (!result.restored) {
         setStatus("No se eligió una copia. No hicimos cambios; podés intentarlo de nuevo.");
-        setBusy(false);
+        setRestoring(false);
         return;
       }
       try { localStorage.setItem(firstRunRestoreKey(installationId), "1"); } catch { /* optional guard */ }
@@ -52,7 +57,7 @@ export function FirstRunRestore({
     } catch (reason) {
       setPin("");
       setError(humanError(reason, "No se pudo recuperar la copia. Revisá el PIN e intentá nuevamente."));
-      setBusy(false);
+      setRestoring(false);
     }
   };
 
@@ -73,9 +78,16 @@ export function FirstRunRestore({
       <form onSubmit={event => { event.preventDefault(); void restore(); }}>
         <label htmlFor="first-run-restore-pin">Recuperar mi negocio desde una copia</label>
         <p className="first-run-restore-note">Ingresá el PIN que acabás de configurar en esta PC. La copia reemplaza los datos del equipo; la licencia no se transfiere. Después vas a usar el PIN que tenía el negocio en esa copia.</p>
+        {inspection.available && (
+          <button type="button" className="backup-verify" disabled={busy}
+            onClick={() => { setError(""); setStatus(""); setPin(""); void inspection.check(); }}>
+            {inspection.busy ? "Verificando…" : "Verificar sin restaurar"}
+          </button>
+        )}
+        <BackupInspectionResult result={inspection.result} />
         <div className="first-run-restore-controls">
           <input id="first-run-restore-pin" data-testid="first-run-restore-pin" type="password" inputMode="numeric" maxLength={8} placeholder="PIN de administrador" autoComplete="off" disabled={busy} required value={pin} onChange={event => setPin(event.target.value)} aria-describedby="first-run-restore-message" />
-          <button type="submit" data-testid="first-run-restore-submit" disabled={busy || !pin}>{busy ? "Abriendo…" : <><ArrowCounterClockwise size={16} aria-hidden="true" /> Elegir copia</>}</button>
+          <button type="submit" data-testid="first-run-restore-submit" disabled={busy || !pin}>{restoring ? "Abriendo…" : <><ArrowCounterClockwise size={16} aria-hidden="true" /> Elegir copia</>}</button>
         </div>
       </form>
       <div id="first-run-restore-message" aria-live="polite">

@@ -100,3 +100,224 @@ test("costos de catálogo conservan finance.view y no amplían permisos", () =>
     assert.throws(() => repo.getFinanceProductCosts(), /permiso/i);
     assert.ok(repo.bootstrap().products.length > 0);
   }));
+
+const cheese = {
+  name: "Mozzarella",
+  presentation: "Bolsa de 1 kg",
+  baseUnit: "KG",
+  presentationQuantityMicros: 1_000_000,
+  presentationCostMinor: 1000,
+} as const;
+
+test("el lote combina recetas, costos manuales, compras y productos sin costo", () =>
+  fixture((repo, db) => {
+    const first = "starter-muzza-grande";
+    const second = "starter-napo-grande";
+    const manual = "starter-especial-grande";
+    const purchase = "starter-emp-carne";
+    const unknown = "starter-gaseosa";
+    const { id: ingredientId } = repo.saveIngredient(cheese);
+    repo.createPurchase({
+      supplierName: "Proveedor",
+      authorizerPin: "2468",
+      items: [first, manual, purchase].map((productId) => ({
+        productId,
+        quantityMinor: 1000,
+        unitCostMinor: 45000,
+      })),
+    });
+    for (const productId of [first, second]) {
+      repo.setProductCostConfiguration({
+        productId,
+        recipeEnabled: true,
+        recipeItems: [
+          {
+            ingredientId,
+            quantityMicros: productId === first ? 500_000 : 250_000,
+          },
+        ],
+        manualUnitCostMinor: 99_999,
+      });
+    }
+    repo.setFinanceProductCost({ productId: manual, unitCostMinor: 0 });
+    const read = () => {
+      const costs = repo.getFinanceProductCosts();
+      return [first, second, manual, purchase, unknown].map((id) => {
+        const row = costs.find((cost) => cost.productId === id)!;
+        return [row.source, row.unitCostMinor];
+      });
+    };
+    assert.deepEqual(read(), [
+      ["RECIPE", 500],
+      ["RECIPE", 250],
+      ["MANUAL", 0],
+      ["PURCHASE", 45000],
+      ["UNKNOWN", null],
+    ]);
+    repo.saveIngredient({
+      ...cheese,
+      ingredientId,
+      presentationCostMinor: 2000,
+    });
+    assert.deepEqual(read().slice(0, 2), [
+      ["RECIPE", 1000],
+      ["RECIPE", 500],
+    ]);
+
+    db.prepare("UPDATE products SET active = 0 WHERE id = ?").run(second);
+    const report = repo.getFinanceReport({
+      from: "2026-12-01",
+      to: "2026-12-01",
+      readOnly: true,
+    });
+    assert.deepEqual(
+      report.productCosts,
+      repo.getFinanceProductCosts().filter((cost) => cost.productId !== second),
+    );
+  }));
+
+test("editar cantidad conserva el costo al confirmar; una línea nueva toma el costo vigente", () =>
+  fixture((repo, db) => {
+    const productId = "starter-muzza-grande";
+    const { id: ingredientId } = repo.saveIngredient(cheese);
+    repo.setProductCostConfiguration({
+      productId,
+      recipeEnabled: true,
+      manualUnitCostMinor: null,
+      recipeItems: [{ ingredientId, quantityMicros: 500_000 }],
+    });
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: orderId } = repo.createOrder({
+      type: "DINE_IN",
+      tableId: repo.ensureTable(12).id,
+    });
+    repo.addOrderItem({ orderId, productId });
+    const itemId = repo.confirmOrder({ orderId }).items[0]!.id;
+    const read = db.prepare(
+      "SELECT unit_cost_minor, total_cost_minor, quantity, captured_at FROM finance_order_item_costs WHERE order_item_id=?",
+    );
+    const { captured_at, ...amounts } = read.get(itemId) as {
+      captured_at: string;
+      unit_cost_minor: number;
+      total_cost_minor: number;
+      quantity: number;
+    };
+    assert.ok(captured_at);
+    assert.deepEqual(amounts, {
+      unit_cost_minor: 500,
+      total_cost_minor: 500,
+      quantity: 1,
+    });
+    repo.saveIngredient({
+      ...cheese,
+      ingredientId,
+      presentationCostMinor: 3000,
+    });
+    repo.updateOrderItemQuantity({ orderId, itemId, quantity: 2 });
+    const order = repo.addOrderItem({
+      orderId,
+      productId,
+      notes: "Otra tanda",
+    });
+    assert.deepEqual(read.get(itemId), {
+      captured_at,
+      unit_cost_minor: 500,
+      quantity: 2,
+      total_cost_minor: 1000,
+    });
+    const next = order.items.find((line) => line.id !== itemId)!;
+    assert.equal(
+      (read.get(next.id) as { unit_cost_minor: number }).unit_cost_minor,
+      1500,
+    );
+  }));
+
+test("una mitad conserva su costo y el combo agregado después toma el costo actualizado", () =>
+  fixture((repo, db) => {
+    const first = "starter-muzza-grande";
+    const second = "starter-napo-grande";
+    repo.setFinanceProductCost({ productId: first, unitCostMinor: 501 });
+    repo.setFinanceProductCost({ productId: second, unitCostMinor: 0 });
+    const combo = repo.createCombo({
+      categoryId: "category-1",
+      name: "Dos pizzas",
+      prices: (["SALON", "TAKEAWAY", "DELIVERY"] as const).map(
+        (priceListCode) => ({
+          priceListCode,
+          amountMinor: 12000,
+        }),
+      ),
+      definition: {
+        slots: [
+          { id: "pizza", name: "Pizzas", quantity: 2, productIds: [first] },
+        ],
+      },
+      reason: "Prueba costos",
+      authorizerPin: "2468",
+      idempotencyKey: "cost-combo",
+    });
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: orderId } = repo.createOrder({
+      type: "DINE_IN",
+      tableId: repo.ensureTable(12).id,
+    });
+    repo.addHalfAndHalfItem({
+      orderId,
+      firstProductId: first,
+      secondProductId: second,
+      quantity: 1,
+    });
+    repo.confirmOrder({ orderId });
+    repo.setFinanceProductCost({ productId: first, unitCostMinor: 700 });
+    repo.addComboItem({
+      orderId,
+      comboProductId: combo.id,
+      selections: [{ slotId: "pizza", productId: first }],
+      idempotencyKey: "add-cost-combo",
+    });
+    const rows = db
+      .prepare(
+        "SELECT source, unit_cost_minor FROM finance_order_item_costs WHERE order_id = ? ORDER BY source",
+      )
+      .all(orderId);
+    assert.deepEqual(rows, [
+      { source: "HALVES", unit_cost_minor: 251 },
+      { source: "MANUAL", unit_cost_minor: 1400 },
+    ]);
+  }));
+
+test("editar un ingrediente compartido no consulta ingredientes por cada receta", () =>
+  fixture((repo) => {
+    const { id: ingredientId } = repo.saveIngredient(cheese);
+    for (const { id: productId } of repo.bootstrap().products) {
+      repo.setProductCostConfiguration({
+        productId,
+        recipeEnabled: true,
+        manualUnitCostMinor: null,
+        recipeItems: [{ ingredientId, quantityMicros: 500_000 }],
+      });
+    }
+    const { db } = repo;
+    const prepare = db.prepare;
+    let reads = 0;
+    db.prepare = ((sql: string) => {
+      const stmt = prepare.call(db, sql);
+      if (!/FROM ingredients\b/i.test(sql)) return stmt;
+      const all = stmt.all;
+      stmt.all = (...args: unknown[]) => {
+        reads++;
+        return Reflect.apply(all, stmt, args);
+      };
+      return stmt;
+    }) as typeof prepare;
+    try {
+      repo.saveIngredient({
+        ...cheese,
+        ingredientId,
+        presentationCostMinor: 2000,
+      });
+      assert.equal(reads, 1);
+    } finally {
+      db.prepare = prepare;
+    }
+  }));

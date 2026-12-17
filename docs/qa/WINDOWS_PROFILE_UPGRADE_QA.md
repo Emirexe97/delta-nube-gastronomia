@@ -1,5 +1,7 @@
 # Windows: primera instalación y actualización del POS · 12/12/2026
 
+> **Actualización del 17/12:** [ensayo desde 0.1.50, restauración y límites de la vuelta atrás](ACTUALIZACION_0_1_50_RECUPERACION.md). El informe histórico de abajo corresponde al salto anterior.
+
 **Resultado de la simulación:** aprobado para el cambio de aplicación y de esquema de datos. No es una aprobación de distribución. La actualización automática de la versión de trabajo continúa desactivada (`apps/desktop-shell/updates-config.json`).
 
 ## Qué se probó

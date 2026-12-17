@@ -1,4 +1,5 @@
 import { SortHeader, useTableSort } from "../components/table-sort";
+import { StockAlternatives } from "../components/stock-alternatives";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   BootstrapDto,
@@ -12,6 +13,7 @@ import { bootstrapKey } from "../api";
 import { orderPrintCoordinator } from "../order-print";
 import { formatMoney as money, humanError, normalizeSearch } from "../lib";
 import { InboxQueue, ReviewHeader, paymentLabel } from "./web-inbox-headings";
+import type { WebInbox } from "./use-web-inbox";
 import "./web-orders-inbox.css";
 import {
   currentPosUnitPrice as itemPrice,
@@ -182,28 +184,43 @@ const WebOrderDraftItemRow = memo(function WebOrderDraftItemRow({
 
 export function WebOrdersInbox({
   data,
-  active,
+  inbox,
+  initialEntryId,
 }: {
   data: BootstrapDto;
-  active: boolean;
+  inbox: WebInbox;
+  initialEntryId?: string | null;
 }) {
-  const [entries, setEntries] = useState<WebInboxEntry[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Keep the revision being edited, even if a poll replaces or prunes the row.
+  const [selected, setSelected] = useState<WebInboxEntry | null>(null);
+  const selectedId = selected?.original.id ?? null;
+  const entries = useMemo(() => {
+    const fresh = inbox.snapshot?.entries ?? [];
+    if (!selected) return fresh;
+    return fresh.some((entry) => entry.original.id === selected.original.id)
+      ? fresh.map((entry) => entry.original.id === selected.original.id ? selected : entry)
+      : [selected, ...fresh];
+  }, [inbox.snapshot?.entries, selected]);
   const [draft, setDraft] = useState<WebOrderDraft | null>(null);
   const [sourceRows, setSourceRows] = useState<(number | null)[]>([]);
   const [productFilter, setProductFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [targetId, setTargetId] = useState(initialEntryId);
+  useEffect(() => {
+    // Open the fresh entry, never a counter snapshot or an already processed request.
+    if (!targetId || !inbox.snapshot?.entries) return;
+    const target = inbox.snapshot.entries.find((row) => row.original.id === targetId);
+    if (target?.status === "PENDING") setSelected(target);
+    else setNotice("La solicitud ya no está pendiente. Revisá la bandeja actualizada.");
+    setTargetId(null);
+  }, [targetId, inbox.snapshot?.entries]);
   const [printOrderId, setPrintOrderId] = useState<string | null>(null);
   const [printOrderNumber, setPrintOrderNumber] = useState<number | null>(null);
   const [printJobId, setPrintJobId] = useState<string | null>(null);
   const itemSort = useTableSort();
   const [rejectReason, setRejectReason] = useState("");
-  const canReview =
-    data.currentUser.permissions.includes("*") ||
-    data.currentUser.permissions.includes("orders.edit") ||
-    data.currentUser.permissions.includes("orders.create");
   const canEdit =
     data.currentUser.permissions.includes("*") ||
     data.currentUser.permissions.includes("orders.edit");
@@ -212,44 +229,6 @@ export function WebOrdersInbox({
       data.currentUser.permissions.includes("orders.create")) &&
     data.cashSession?.status === "OPEN";
   const queryClient = useQueryClient();
-  const mergeInbox = (fresh: WebInboxEntry[]) =>
-    setEntries((current) => {
-      const freshIds = new Set(fresh.map((entry) => entry.original.id));
-      const rows = fresh.map((entry) =>
-        entry.original.id === selectedId
-          ? (current.find((row) => row.original.id === selectedId) ?? entry)
-          : entry,
-      );
-      const selectedSnapshot = current.find(
-        (entry) => entry.original.id === selectedId,
-      );
-      return selectedSnapshot && !freshIds.has(selectedSnapshot.original.id)
-        ? [selectedSnapshot, ...rows]
-        : rows;
-    });
-  const reload = async () => {
-    try {
-      mergeInbox(await window.gastronomy.listWebOrders());
-      setError(null);
-    } catch (e) {
-      setError(humanError(e));
-    }
-  };
-  useEffect(() => {
-    if (!active || !canReview) return;
-    void reload();
-    const timer = window.setInterval(() => {
-      if (!selectedId) void reload();
-      else
-        void window.gastronomy
-          .listWebOrders()
-          .then(mergeInbox)
-          .catch(() => undefined);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [active, canReview, selectedId]);
-  const selected =
-    entries.find((entry) => entry.original.id === selectedId) ?? null;
   useEffect(() => {
     setDraft(selected ? draftFrom(selected) : null);
     setSourceRows(selected ? originalRowIndices(selected) : []);
@@ -322,9 +301,6 @@ export function WebOrdersInbox({
         : current,
     );
   }, []);
-  const pendingCount = entries.filter(
-    (entry) => entry.status === "PENDING",
-  ).length;
   const estimatedTotal = useMemo(
     () => (draft ? reviewableWebTotal(data, draft) : null),
     [data.products, draft],
@@ -345,6 +321,14 @@ export function WebOrdersInbox({
     draft &&
     JSON.stringify(draft) !== JSON.stringify(selected.draft),
   );
+  const reportDraftError = (error: unknown) => {
+    const message = humanError(error);
+    setError(message);
+    // Another channel may have confirmed since the inbox opened. Refresh
+    // inventory, not the edited draft, and never repeat the rejected write.
+    if (/stock insuficiente/i.test(message))
+      void queryClient.invalidateQueries({ queryKey: bootstrapKey });
+  };
   const saveDraft = async () => {
     if (
       !selected ||
@@ -363,14 +347,11 @@ export function WebOrdersInbox({
         revision: selected.revision,
         draft,
       });
-      setEntries((prev) =>
-        prev.map((entry) =>
-          entry.original.id === updated.original.id ? updated : entry,
-        ),
-      );
+      setSelected(updated);
+      inbox.updateEntry(updated);
       setNotice("Borrador guardado. El pedido todavía no está confirmado.");
     } catch (e) {
-      setError(humanError(e));
+      reportDraftError(e);
     } finally {
       setBusy(false);
     }
@@ -442,30 +423,24 @@ export function WebOrdersInbox({
             draft,
           })
         : selected;
-      if (draftChanged)
-        setEntries((prev) =>
-          prev.map((entry) =>
-            entry.original.id === saved.original.id ? saved : entry,
-          ),
-        );
+      if (draftChanged) {
+        setSelected(saved);
+        inbox.updateEntry(saved);
+      }
       const result = await window.gastronomy.confirmWebOrder({
         id: saved.original.id,
         revision: saved.revision,
         expectedTotalMinor: estimatedTotal,
       });
-      setEntries((prev) =>
-        prev.map((entry) =>
-          entry.original.id === saved.original.id
-            ? { ...entry, status: "CONFIRMED", orderId: result.order.id }
-            : entry,
-        ),
-      );
+      const confirmed = { ...saved, status: "CONFIRMED" as const, orderId: result.order.id };
+      setSelected(confirmed);
+      inbox.updateEntry(confirmed);
       if (result.created) {
         await queryClient.invalidateQueries({ queryKey: bootstrapKey });
         await printKitchen(result.order.id, result.order.number);
       } else setNotice("El pedido POS ya estaba creado; no se duplicó.");
     } catch (e) {
-      setError(humanError(e));
+      reportDraftError(e);
     } finally {
       setBusy(false);
     }
@@ -487,14 +462,8 @@ export function WebOrdersInbox({
         revision: selected.revision,
         reason: rejectReason.trim(),
       });
-      setEntries((prev) =>
-        prev.map((entry) =>
-          entry.original.id === selected.original.id
-            ? { ...entry, status: "REJECTED" }
-            : entry,
-        ),
-      );
-      setSelectedId(null);
+      inbox.updateEntry({ ...selected, status: "REJECTED" });
+      setSelected(null);
       setRejectReason("");
       setNotice("Pedido rechazado.");
     } catch (e) {
@@ -503,10 +472,6 @@ export function WebOrdersInbox({
       setBusy(false);
     }
   };
-  if (!canReview)
-    return (
-      <p className="p-4">No tenés autorización para revisar pedidos web.</p>
-    );
   const pending = selected?.status === "PENDING";
   const delivery = draft?.type === "DELIVERY";
   const closed = data.cashSession?.status !== "OPEN";
@@ -532,10 +497,13 @@ export function WebOrdersInbox({
           entries={entries}
           selectedId={selectedId}
           busy={busy}
-          onReload={() => void reload()}
+          status={inbox.status}
+          loading={inbox.retrying || (!inbox.snapshot?.entries && inbox.status.current)}
+          onReload={() => void inbox.retry()}
           onSelect={(id) => {
             if (busy || id === selectedId) return;
-            setSelectedId(id);
+            setTargetId(null);
+            setSelected(entries.find((entry) => entry.original.id === id) ?? null);
             setError(null);
             setNotice(null);
           }}
@@ -613,6 +581,14 @@ export function WebOrdersInbox({
                 <h4 className="wb-band">
                   <span className="wb-num">02</span>Revisión de productos
                 </h4>
+                {selected.status === "PENDING" && canEdit && data.settings.stockEnabled && (
+                  <StockAlternatives mode="web" data={data} draft={draft} busy={busy}
+                    onChange={(index, product) => {
+                      updateDraftItem(index, { productRef: product.id });
+                      setError(null);
+                      setNotice("Cambio en el borrador. Revisá el precio y la nota antes de confirmar.");
+                    }} />
+                )}
                 {needsProductFilter && (
                   <label>
                     <span className="wb-lab">
@@ -877,8 +853,11 @@ export function WebOrdersInbox({
           </article>
         ) : (
           <div className="wb-empty">
-            Elegí una solicitud para revisar · {pendingCount}{" "}
-            {pendingCount === 1 ? "pendiente" : "pendientes"}
+            {entries.length
+              ? "Elegí una solicitud para revisar."
+              : inbox.status.warning
+                ? "Si esperás un pedido, reintentá antes de cargarlo a mano."
+                : "Las solicitudes recibidas se muestran acá."}
           </div>
         )}
       </div>

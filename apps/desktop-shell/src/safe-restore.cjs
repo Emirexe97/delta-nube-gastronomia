@@ -15,15 +15,9 @@ async function cleanOwnedDirectory(directory, parent, prefix) {
   }
 }
 
-async function restoreValidatedCopy({
-  source,
-  databasePath,
-  backupTo,
-  validate,
-  confirm,
-  close,
-  open,
-}) {
+// Both preview and restore inspect private bytes, never the operator's original.
+// A restore always stages again: a previous successful preview is not authority.
+async function withStagedCopy({ source, databasePath, validate }, review) {
   const parent = dirname(resolve(databasePath));
   const normalize = (path) =>
     process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
@@ -37,28 +31,57 @@ async function restoreValidatedCopy({
     join(parent, ".gastronomy-restore-"),
   );
   const stagedSource = join(stagingDirectory, "selected.sqlite");
+  try {
+    const sourceStat = await fs.lstat(source);
+    if (!sourceStat.isFile() || sourceStat.isSymbolicLink())
+      throw new Error("Elegí un archivo de copia de seguridad, no un enlace ni una carpeta.");
+    const wal = await fs.stat(`${source}-wal`).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (wal?.size)
+      throw new Error("Hay datos pendientes junto al archivo. Creá una copia desde el POS de origen.");
+    await fs.copyFile(source, stagedSource);
+    const after = await fs.lstat(source);
+    if (sourceStat.size !== after.size || sourceStat.mtimeMs !== after.mtimeMs || sourceStat.ino !== after.ino)
+      throw new Error("El archivo cambió durante la lectura. Volvé a elegir la copia.");
+    await validate(stagedSource);
+    return await review({
+      stagedSource,
+      stagingDirectory,
+      fileName: basename(source),
+      modifiedAt: sourceStat.mtime,
+      sizeBytes: sourceStat.size,
+    });
+  } finally {
+    await cleanOwnedDirectory(stagingDirectory, parent, ".gastronomy-restore-");
+  }
+}
+
+async function restoreValidatedCopy(operations) {
+  return withStagedCopy(operations, async (staged) => {
+    if (!(await operations.confirm(staged)))
+      return { restored: false, recoveryPath: null };
+    return replaceFromStagedCopy(operations, staged);
+  });
+}
+
+async function replaceFromStagedCopy(
+  { databasePath, backupTo, validate, validateRecovery = validate, close, open },
+  { stagingDirectory, stagedSource },
+) {
+  const parent = dirname(resolve(databasePath));
   let recoveryDirectory;
   let recoveryPath;
   let recoveryReady = false;
   try {
-    const sourceStat = await fs.stat(source);
-    await fs.copyFile(source, stagedSource);
-    await validate(stagedSource);
-    if (
-      !(await confirm({
-        fileName: basename(source),
-        modifiedAt: sourceStat.mtime,
-      }))
-    )
-      return { restored: false, recoveryPath: null };
-
     const recoveryParent = join(parent, "recovery");
     await fs.mkdir(recoveryParent, { recursive: true });
     recoveryDirectory = await fs.mkdtemp(
       join(recoveryParent, "before-restore-"),
     );
     recoveryPath = join(recoveryDirectory, "current.sqlite");
-    await createValidatedBackup(recoveryPath, { backupTo, validate });
+    await createValidatedBackup(recoveryPath, { backupTo, validate: validateRecovery });
     recoveryReady = true;
     // Do not close or replace the live database before its recovery copy is validated.
     await close();
@@ -108,8 +131,7 @@ async function restoreValidatedCopy({
         join(parent, "recovery"),
         "before-restore-",
       );
-    await cleanOwnedDirectory(stagingDirectory, parent, ".gastronomy-restore-");
   }
 }
 
-module.exports = { restoreValidatedCopy };
+module.exports = { restoreValidatedCopy, withStagedCopy };

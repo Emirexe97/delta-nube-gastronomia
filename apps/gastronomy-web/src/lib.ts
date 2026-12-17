@@ -153,6 +153,8 @@ export function humanErrorMessage(
     .replace(/^(?:Error:\s*)+/, "")
     .trim();
   if (!message) return fallback;
+  if (message.includes("integrity_check:"))
+    return "No se pudo verificar la integridad de los datos. Conservá los archivos y consultá a soporte.";
   if (/\bCUPS\b|^No se pudo iniciar lp:/.test(message))
     return "No se pudo imprimir. Revisá la impresora seleccionada y su conexión.";
   if (/\b(?:ENOSPC|SQLITE_FULL)\b|database or disk is full/i.test(message))

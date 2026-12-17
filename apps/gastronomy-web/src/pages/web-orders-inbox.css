@@ -34,6 +34,9 @@
 #orders-panel-web .wb-qhead h3 { margin-top: 4px; }
 #orders-panel-web .wb-refresh { color: #3e6271; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #cddbe0; border-radius: 6px; padding: 6px 7px; background: white; }
 #orders-panel-web .wb-qsub { padding: 8px 16px; background: #f5f7f7; color: #536a74; font-size: 12px; border-bottom: 1px solid var(--wb-line); }
+#orders-panel-web .wb-qsub[data-warning="true"] { background: #fff3d9; color: #80400e; }
+#orders-panel-web .wb-qsub[data-warning="true"] div { font-weight: 650; }
+#orders-panel-web .wb-qhead:has(+ .wb-qsub[data-warning="true"]) { flex-wrap: wrap; }
 #orders-panel-web .wb-qrow { appearance: none; display: block; width: 100%; text-align: left; padding: 14px 16px 13px; border: 0; border-bottom: 1px solid #dfe6e8; position: relative; color: var(--wb-ink); background: #fff; }
 #orders-panel-web .wb-qrow:last-child { border-bottom: 0; }
 #orders-panel-web .wb-qrow:hover { background: #f7fafb; }

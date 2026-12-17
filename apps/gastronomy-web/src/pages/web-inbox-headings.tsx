@@ -7,11 +7,14 @@ import {
   Truck,
 } from "@phosphor-icons/react";
 import { formatMoney } from "../lib";
+import type { WebInbox } from "./use-web-inbox";
 
 type InboxQueueProps = {
   entries: readonly WebInboxEntry[];
   selectedId: string | null;
   busy: boolean;
+  status: WebInbox["status"];
+  loading: boolean;
   onSelect: (id: string) => void;
   onReload: () => void;
 };
@@ -74,12 +77,11 @@ export function InboxQueue({
   entries,
   selectedId,
   busy,
+  status,
+  loading,
   onSelect,
   onReload,
 }: InboxQueueProps) {
-  const pendingCount = entries.filter(
-    (entry) => entry.status === "PENDING",
-  ).length;
   return (
     <aside className="wb-box" aria-label="Bandeja de pedidos web">
       <div className="wb-qhead">
@@ -91,18 +93,25 @@ export function InboxQueue({
           type="button"
           className="wb-refresh"
           onClick={onReload}
-          disabled={busy}
-          aria-label="Actualizar solicitudes"
-          title="Actualizar"
+          disabled={busy || loading}
+          aria-label={status.warning ? "Reintentar: actualizar solicitudes" : "Actualizar solicitudes"}
+          title="Actualizar solicitudes"
         >
           <ArrowClockwise className="wb-icon" aria-hidden="true" />
+          {status.warning && "Reintentar"}
         </button>
       </div>
-      <div className="wb-qsub" aria-live="polite">
-        {entries.length} {entries.length === 1 ? "solicitud" : "solicitudes"} ·{" "}
-        {pendingCount} {pendingCount === 1 ? "pendiente" : "pendientes"}
+      <div className="wb-qsub" role="status" data-warning={status.warning}>
+        {status.detail && <div>{status.detail}</div>}
+        {loading ? "Actualizando…" : entries.length > 0 ? (
+          <span>
+            {entries.length} {entries.length === 1 ? "solicitud" : "solicitudes"}
+            {!status.current && " en esta caja"}
+            {status.count !== null && ` · ${status.count} ${status.count === 1 ? "pendiente" : "pendientes"}`}
+          </span>
+        ) : status.current ? "No hay solicitudes web." : null}
       </div>
-      {entries.length ? (
+      {entries.length > 0 &&
         entries.map((entry) => {
           const selected = entry.original.id === selectedId;
           return (
@@ -134,10 +143,7 @@ export function InboxQueue({
               </span>
             </button>
           );
-        })
-      ) : (
-        <div className="wb-empty">No hay solicitudes web.</div>
-      )}
+        })}
     </aside>
   );
 }

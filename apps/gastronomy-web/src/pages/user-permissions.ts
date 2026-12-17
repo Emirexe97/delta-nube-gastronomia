@@ -26,6 +26,10 @@ const permissionLabels: Record<Permission, string> = {
   "purchases.manage": "Gestionar compras",
   "finance.view": "Ver finanzas",
   "finance.manage": "Gestionar finanzas",
+  "fiscal.history": "Ver historial",
+  "fiscal.simulate": "Simular facturas",
+  "fiscal.reprint": "Reimprimir",
+  "fiscal.credit": "Hacer notas de crédito",
 };
 
 export function userPermissionLabels(

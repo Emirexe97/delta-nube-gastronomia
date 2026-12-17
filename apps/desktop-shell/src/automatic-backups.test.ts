@@ -44,6 +44,37 @@ test("daily is idempotent by Argentina date, while failed daily attempts can ret
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
+test("changing destination never credits a previous folder's success or skips today's backup", async () => {
+  const f = await fixture();
+  try {
+    const clock = () => new Date("2026-12-12T12:00:00Z");
+    const svc = f.service(clock);
+    const first = await svc.run("daily");
+    assert.equal(first.defaultDirectory, true);
+    const directory = join(f.root, "external");
+    await mkdir(directory);
+    const next = await svc.configure({ ...first, directory });
+    assert.equal(next.defaultDirectory, false);
+    assert.deepEqual([next.lastFile, next.lastSuccessAt, next.lastTrigger, next.lastError], [null, null, null, null]);
+    const daily = await f.service(clock).run("daily");
+    assert.equal(daily.lastTrigger, "daily");
+    assert.equal(daily.lastFile, f.writes[1]);
+    assert.equal(await readFile(first.lastFile!, "utf8"), "SQLite snapshot");
+    await svc.configure({ ...daily, keep: 4 });
+    assert.equal((await svc.run("daily")).lastFile, daily.lastFile);
+    assert.equal(f.writes.length, 2);
+
+    const path = join(f.profile, "automatic-backups.json");
+    const legacy = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(path, JSON.stringify({ ...legacy, directory: first.directory, lastError: "unidad desconectada" }));
+    const previous = await svc.status();
+    assert.equal(previous.lastSuccessAt, null);
+    assert.equal(previous.lastError, "unidad desconectada");
+    assert.equal((await svc.run("daily")).lastFile, f.writes[2]);
+    assert.equal(f.writes.length, 3);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
 test("close trigger deduplicates session IDs; manual always runs and never overwrites", async () => {
   const f = await fixture();
   try {

@@ -11,6 +11,11 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./schedule": {
+      "types": "./src/schedule.ts",
+      "import": "./dist/schedule.js",
+      "default": "./dist/schedule.js"
+    },
     "./provision": {
       "types": "./src/provision.ts",
       "import": "./dist/provision.js",

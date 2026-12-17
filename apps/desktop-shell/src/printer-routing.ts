@@ -1,4 +1,4 @@
-import type { PrinterPaperWidth, PrinterProfileDto } from "@gastronomy/contracts";
+import type { PrinterDiagnostic, PrinterPaperWidth, PrinterProfileDto } from "@gastronomy/contracts";
 
 export type PrinterDevice = {
   name: string;
@@ -121,4 +121,28 @@ export function resolvePrinterTarget(
     }
   }
   return printer?.name ?? null;
+}
+
+/** Check the configured route, never dispatch a job or expose a queue name. */
+export function diagnosePrinter(
+  profile: PrinterProfileDto,
+  devices: PrinterDevice[],
+  kitchen: boolean,
+  platform: NodeJS.Platform = process.platform,
+): PrinterDiagnostic {
+  const problem = (reason: string): PrinterDiagnostic => ({ state: "PROBLEM", reason });
+  if (!devices.length) return problem("Sin impresoras detectadas");
+  if (profile.mode === "SYSTEM_DIALOG") return { state: "PREVIEW" };
+  if (profile.mode === "ESC_POS" && (platform !== "darwin" || ["A4", "A5"].includes(profile.paperWidth)))
+    return problem("ESC/POS requiere Mac y rollo térmico");
+  if ((kitchen || profile.mode === "ESC_POS") && !profile.deviceName.trim())
+    return problem("Falta elegir impresora");
+  try {
+    return resolvePrinterTarget(profile, devices, kitchen, platform)
+      ? { state: "DETECTED" }
+      : problem(profile.deviceName ? "No se encontró la impresora" : "Sin predeterminada");
+  } catch {
+    const device = devices.find(d => profile.deviceName ? d.name === profile.deviceName : d.isDefault);
+    return problem((device && printerProblem(device, platform)) || "Revisá la cola o el controlador");
+  }
 }

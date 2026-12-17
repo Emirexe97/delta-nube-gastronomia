@@ -3,10 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Field, HelpTip, Input } from "@gastronomy/ui";
 import type { ProductDto, WebStorePolicy } from "@gastronomy/contracts";
 import { humanError } from "../lib";
+import { WebScheduleEditor } from "./web-schedule-editor";
 import {
   MAX_POLICY_RULES,
   MAX_UPSELL_PRODUCTS,
-  WEEKDAYS,
   validateWebStorePolicy,
 } from "./web-store-policy";
 
@@ -328,88 +328,18 @@ export function WebStorePolicyPanel({ products }: { products: ProductDto[] }) {
               {draft.paused
                 ? "Pedidos pausados"
                 : draft.pauseOffline
-                  ? "Pedidos activos mientras la caja esté conectada"
-                  : "Pedidos activos"}
+                  ? "Pedidos según los horarios y la conexión de la caja"
+                  : "Pedidos habilitados según los horarios y excepciones"}
             </p>
           </div>
 
-          <section className="grid gap-3">
-            <div>
-              <div className="flex items-center gap-1">
-                <h5 className="text-base font-semibold">Horarios semanales</h5>
-                <HelpTip label="Cómo configurar los horarios">
-                  Usá la hora argentina. Para cerrar después de medianoche, indicá por ejemplo de 18:00 a 02:00.
-                </HelpTip>
-              </div>
-              <p className="mt-1 max-w-3xl text-sm leading-5 text-slate-600">
-                {draft.weeklyHours.length
-                  ? "La tienda abre solo en los horarios indicados. Los días sin horario queda cerrada."
-                  : "Sin horarios, la tienda recibe pedidos las 24 horas."}
-              </p>
-            </div>
-            <div className="grid gap-2 lg:grid-cols-2">
-              {WEEKDAYS.map((day, index) => {
-                const row = draft.weeklyHours.find(
-                  (hours) => hours.day === index,
-                );
-                return (
-                  <div
-                    key={day}
-                    className="grid grid-cols-[minmax(5rem,0.7fr)_1fr_1fr_auto] items-end gap-2 rounded-lg border border-slate-100 p-3"
-                  >
-                    <strong className="pb-2 text-sm">{day}</strong>
-                    <Field label={`Abre, ${day}`}>
-                      <Input
-                        type="time"
-                        value={row?.open ?? ""}
-                        onChange={(e) =>
-                          update((p) => ({
-                            ...p,
-                            weeklyHours: e.target.value
-                              ? [
-                                  ...p.weeklyHours.filter(
-                                    (h) => h.day !== index,
-                                  ),
-                                  {
-                                    day: index,
-                                    open: e.target.value,
-                                    close: row?.close || "23:59",
-                                  },
-                                ].sort((a, b) => a.day - b.day)
-                              : p.weeklyHours.filter((h) => h.day !== index),
-                          }))
-                        }
-                      />
-                    </Field>
-                    <Field label={`Cierra, ${day}`}>
-                      <Input
-                        type="time"
-                        disabled={!row}
-                        value={row?.close ?? ""}
-                        onChange={(e) =>
-                          update((p) => ({
-                            ...p,
-                            weeklyHours: p.weeklyHours.map((h) =>
-                              h.day === index
-                                ? { ...h, close: e.target.value }
-                                : h,
-                            ),
-                          }))
-                        }
-                      />
-                    </Field>
-                    <span className="pb-2 text-xs text-slate-500">
-                      {row
-                        ? "Horario"
-                        : draft.weeklyHours.length
-                          ? "Cerrado"
-                          : "Siempre"}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+          <WebScheduleEditor policy={draft} update={update} />
+          {baseline.current?.weeklyHours.length && !draft.weeklyHours.length ? (
+            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">
+              Quitaste la última franja. Al guardar, el horario habitual será de 24 horas
+              todos los días. Las excepciones y las pausas seguirán vigentes.
+            </p>
+          ) : null}
 
           <section className="grid gap-3 border-t border-slate-200 pt-4">
             <div className="flex items-center gap-1">
