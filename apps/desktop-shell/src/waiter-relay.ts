@@ -8,6 +8,7 @@ export type RelayRequest = {
   expiresAt: string | number;
 };
 type Reply = { result: unknown } | { error: { code: string; message: string } };
+const invitationPath = "/v1/waiter/invitations";
 type Config = {
   origin: string;
   publicOrigin?: string;
@@ -77,11 +78,11 @@ export function createWaiterRelay(options: Options) {
   let poll: { scope: string; lastCheckedAt: string | null; failed: boolean } | null = null;
   // Retain completed responses until acknowledgement: never re-execute pairing or print on a lost ACK.
   const replies = new Map<string, { until: number; reply: Reply }>();
-  async function request(config: Config, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
+  async function request(config: Config, path: string, body?: unknown, extraHeaders: Record<string, string> = {}, timeoutMs = 5_000) {
     const res = await fetcher(new URL(path, config.origin), {
       method: body === undefined ? "GET" : "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         authorization: "Bearer " + config.token,
         "x-pos-installation": config.installation,
@@ -91,6 +92,8 @@ export function createWaiterRelay(options: Options) {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    if (res.status === 429 && path === invitationPath)
+      throw new Error("Se solicitaron demasiados códigos QR. Esperá un minuto y volvé a intentar.");
     if (!res.ok)
       throw new Error(
         res.status === 401 || res.status === 403
@@ -129,9 +132,30 @@ export function createWaiterRelay(options: Options) {
       const config = options.config();
       if (!config)
         throw new Error("Configurá el conector seguro de esta instalación.");
-      const value = await request(config, "/v1/waiter/invitations", { challengeId });
+      const generation = epoch;
+      const cash = options.cashSessionId?.();
+      const checkShift = () => {
+        if (generation !== epoch || cash !== options.cashSessionId?.())
+          throw new Error("Cambió el turno o la conexión de la caja. Generá un QR nuevo.");
+      };
+      // Only retry an unpublished invitation. The relay keys it by challengeId
+      // and the POS still enforces the original expiry and single use.
+      let value;
+      for (const timeoutMs of [5_000, 10_000]) {
+        try {
+          value = await request(config, invitationPath, { challengeId }, {}, timeoutMs);
+          break;
+        } catch (error) {
+          if (!(error instanceof Error) || !["TimeoutError", "AbortError"].includes(error.name))
+            throw error;
+          checkShift();
+        }
+      }
+      checkShift();
+      if (value === undefined)
+        throw new Error("El servicio tardó demasiado en responder. Revisá Internet en esta caja y volvé a intentar.");
       if (
-        value.challengeId !== challengeId ||
+        value?.challengeId !== challengeId ||
         !Number.isFinite(Date.parse(value.expiresAt))
       )
         throw new Error("El servicio devolvió una invitación inválida.");

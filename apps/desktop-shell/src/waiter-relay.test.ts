@@ -10,6 +10,63 @@ const env = {
 };
 const cfg = waiterRelayConfig(env, "terminal-a")!;
 
+test("a timed-out invitation retries once with the same challenge and a fresh signal", async () => {
+  const challengeId = "x".repeat(43);
+  const signals: AbortSignal[] = [];
+  const relay = createWaiterRelay({
+    config: () => cfg,
+    process: async () => null,
+    fetch: async (input, init) => {
+      assert.equal(String(input), cfg.origin + "/v1/waiter/invitations");
+      assert.deepEqual(JSON.parse(String(init?.body)), { challengeId });
+      signals.push(init!.signal!);
+      if (signals.length === 1) throw new DOMException("Timed out", "TimeoutError");
+      return Response.json({ challengeId, expiresAt: new Date(Date.now() + 100_000).toISOString() });
+    },
+  });
+  const qr = new URL((await relay.invite(challengeId)).url);
+  assert.equal(new URLSearchParams(qr.hash.slice(1)).get("challenge"), challengeId);
+  assert.equal(signals.length, 2);
+  assert.notEqual(signals[0], signals[1]);
+});
+
+test("a persistent QR timeout is actionable; denials and rate limits are never retried", async () => {
+  for (const [status, expectedCalls, hint] of [
+    [0, 2, /Internet.*volvé a intentar/i],
+    [403, 1, /no está autorizado/],
+    [429, 1, /esperá/i],
+  ] as const) {
+    let calls = 0;
+    const relay = createWaiterRelay({
+      config: () => cfg,
+      process: async () => null,
+      fetch: async () => {
+        calls++;
+        if (!status) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        return new Response(null, { status });
+      },
+    });
+    await assert.rejects(relay.invite("x".repeat(43)), hint);
+    assert.equal(calls, expectedCalls);
+  }
+});
+
+test("a shift change during a timeout cancels the invitation instead of retrying it", async () => {
+  let shift = "a", calls = 0;
+  const relay = createWaiterRelay({
+    config: () => cfg,
+    cashSessionId: () => shift,
+    process: async () => null,
+    fetch: async () => {
+      calls++;
+      shift = "b";
+      throw new DOMException("Timed out", "TimeoutError");
+    },
+  });
+  await assert.rejects(relay.invite("x".repeat(43)), /turno/);
+  assert.equal(calls, 1);
+});
+
 test("explicit mobile HTTPS ingress changes only QR origin, never terminal credentials destination", async () => {
   const transport = "http://127.0.0.1:8098";
   const settings = { ...env, GASTRONOMY_WEB_ORDERS_URL: transport, GASTRONOMY_WAITER_PUBLIC_URL: "https://192.168.18.69:8443" };

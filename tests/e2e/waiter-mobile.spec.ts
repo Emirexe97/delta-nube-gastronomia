@@ -94,6 +94,14 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       const api = window.gastronomy,
         data = await api.bootstrap();
       await api.openCashSession({ openingAmountMinor: 0 });
+      for (let i = 1; i <= 7; i++) {
+        await api.createUser({
+          fullName: "Ayudante " + i,
+          roleCode: "WAITER",
+          pin: "638" + i,
+          authorizerPin: "748259",
+        });
+      }
       const waiter = await api.createUser({
         fullName: "Moza piloto",
         roleCode: "WAITER",
@@ -118,13 +126,22 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await pos.getByRole("tab", { name: "Modo Mozo", exact: true }).click();
     const panel = pos.locator("#settings-waiter");
     expect((await pos.evaluate(() => window.gastronomy.getWaiterDeskStatus())).printerReady).toBe(false);
-    await panel.locator("select").selectOption(waiter.id);
+    const list = panel.getByRole("listbox", { name: "Mozo que va a escanear" });
+    await expect(list).toBeVisible();
+    await expect(list.getByRole("option").last()).toContainText("Moza piloto");
+    await list.hover();
+    await pos.mouse.wheel(0, 550);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await list.press("End");
+    await expect(list).toHaveValue(waiter.id);
     await panel.getByRole("button", { name: "Vincular teléfono" }).click();
     const img = panel.locator("img");
     await expect(img).toBeVisible();
     const image = await img.getAttribute("src");
     const address = decodeWebSiteQr(Buffer.from(image!.split(",")[1]!, "base64"));
     expect(address).toContain(origin + "/waiter#");
+    await list.press("Home");
+    await expect(img).toBeHidden();
     await pos.getByRole("tab", { name: "Impresión", exact: true }).click();
     const kitchen = pos.getByRole("region", {
       name: "Comanda de cocina",
