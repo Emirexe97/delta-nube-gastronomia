@@ -209,11 +209,12 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     // Server accepts the first mobile RPC, then the phone loses the transport receipt.
     // Recover using the original business request id; no second application or paper job.
     let dropResponse = true;
+    const submissions: string[] = [], lookups: string[] = [];
     await phone.route("**/v1/waiter/rpc", async (route) => {
-      if (
-        dropResponse &&
-        route.request().postDataJSON()?.method === "waiter.submitBatch"
-      ) {
+      const { method, params } = route.request().postDataJSON();
+      if (method === "waiter.submitBatch") submissions.push(params.requestId);
+      if (method === "waiter.getBatch") lookups.push(params.requestId);
+      if (dropResponse && method === "waiter.submitBatch") {
         dropResponse = false;
         await route.fetch();
         await route.abort("connectionreset");
@@ -242,6 +243,14 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
         const screenshot = testInfo.outputPath("waiter-active-order-mobile.png");
         await phone.screenshot({ path: screenshot, fullPage: true });
         await testInfo.attach("waiter-active-order-mobile", { path: screenshot, contentType: "image/png" });
+        await phone.locator("#stageBack").click();
+        await expect(phone.locator("#resumeDraft")).toContainText("1 unidad");
+        await phone.locator("#stageBack").click();
+        await phone.locator("#draftList button").click();
+        await expect(phone.locator("#draft")).toContainText(name);
+        await expect(phone.locator("#confirmOnly")).toBeEnabled();
+        await phone.locator("#stageBack").click();
+        expect(await tickets()).toHaveLength(0);
       }
       await phone.locator("#reviewOrder").click();
       await expect(phone.locator("#draftCard")).toBeVisible();
@@ -252,7 +261,13 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       await expect
         .poll(async () => (await tickets()).length, { timeout: 15000 })
         .toBe(index + 1);
-      if (index === 0) await phone.locator("#checkPending").click();
+      // Recovery can finish before the ticket poll. Verify that it used the
+      // original request, not a second submit or a now-hidden status button.
+      if (index === 0) {
+        await expect.poll(() => lookups, { timeout: 12000 }).toContain(submissions[0]);
+        await expect(phone.locator("#tableCount")).toContainText("1 unidad confirmada", { timeout: 12000 });
+        expect(submissions).toHaveLength(1);
+      }
       await expect(phone.locator("#draft")).not.toContainText(name, {
         timeout: 12000,
       });
@@ -327,6 +342,10 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await phone.locator("#scopeAdded").click();
     await phone.locator("#scopeSubmit").click();
     await expect(phone.locator("#pendingTitle")).toContainText("Pedido pendiente de revisión", { timeout: 12000 });
+    await phone.locator("#stageBack").click();
+    await expect(phone.locator("#tableChooser")).toBeVisible();
+    await expect(phone.locator("#resumePending")).toContainText("88");
+    await phone.locator("#resumePending").click();
     await expect(phone.locator("#checkPending")).toBeEnabled();
     await expect(phone.locator("#sendBar")).toBeHidden();
     expect(await tickets()).toHaveLength(3);

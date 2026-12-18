@@ -109,9 +109,11 @@ async function openPagedMenu(
   ).toBeVisible();
   return {
     refresh: async () => {
-      const before = refreshes;
+      // A mid-page version change restarts getState. Both reads may finish
+      // before the first poll, so wait for the final count, not an intermediate one.
+      const expected = refreshes + (switchMidPage ? 2 : 1);
       await page.locator("#reconnect").click();
-      await expect.poll(() => refreshes).toBe(before + 1);
+      await expect.poll(() => refreshes).toBe(expected);
     },
     pageRequests: () => [...pageRequests],
     setVersion: (version) => {

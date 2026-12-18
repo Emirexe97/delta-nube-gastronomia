@@ -72,7 +72,7 @@ async function openWaiter(page: Page, options: { printerReady?: boolean } = {}) 
   await page.goto(`http://127.0.0.1:${address.port}/waiter`);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#tableNumber")).toBeVisible();
-  return { server, calls, tables };
+  return { server, calls, tables, tableDetails };
 }
 
 async function closeServer(server: ReturnType<typeof createServer>) {
@@ -128,6 +128,140 @@ test("a 320 px: editar una unidad desde revisión, cancelar impresión y recarga
       expect.objectContaining({ productId: "emp", quantity: 1, note: "" }),
       expect.objectContaining({ productId: "emp", quantity: 1, note: "Sin sal" }),
     ]));
+  } finally { await closeServer(server); }
+});
+
+test("volver hasta Mesas, atender otra mesa y recargar conserva cada borrador por separado", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  try {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const back = page.locator("#stageBack");
+    await selectTable(page);
+    await page.locator("#openMenu").tap();
+    const add = page.getByRole("button", { name: "Agregar Empanada", exact: true });
+    await add.tap();
+    await add.tap();
+    await page.locator("#reviewOrder").tap();
+    await page.getByRole("button", { name: "Editar nota de Empanada", exact: true }).tap();
+    await page.getByLabel("Observaciones", { exact: true }).fill("Sin sal");
+    await page.locator("#saveItem").tap();
+    await back.tap();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await back.tap();
+    await expect(page.locator("#tableCard")).toBeVisible();
+    await expect(page.locator("#resumeDraft")).toContainText("2 unidades");
+    await back.tap();
+    const drafts = page.locator("#draftList button");
+    await expect(drafts).toHaveCount(1);
+    await selectTable(page, "13");
+    await page.locator("#openMenu").tap();
+    await expect(page.locator("#reviewOrder")).toBeHidden();
+    await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).tap();
+    await page.locator("#secondProduct").selectOption("napo");
+    await page.locator("#saveItem").tap();
+    await back.tap();
+    await back.tap();
+    await page.reload();
+    await expect(drafts).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await drafts.filter({ hasText: "Mesa 12" }).tap();
+    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
+    await expect(page.locator("#draft")).toContainText("Sin sal");
+    await expect(page.locator("#draft")).not.toContainText("Pizza");
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    await page.locator("#confirmOnly").tap();
+    await expect(page.locator("#printStatus")).toContainText("registrado");
+    await back.tap();
+    await expect(drafts).toHaveCount(1);
+    await page.getByRole("button", { name: "Mesa 13", exact: true }).tap();
+    await expect(page.locator("#draft")).toContainText("Pizza Napolitana");
+    await expect(page.locator("#draft")).not.toContainText("Empanada");
+    const sent = calls.filter(c => c.method === "waiter.submitBatch");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].params).toMatchObject({ tableId: "table-12", expectedOrderId: "order-12" });
+    expect(sent[0].params?.lines).toHaveLength(2);
+    expect(sent[0].params?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ productId: "emp", quantity: 1, note: "Sin sal" }),
+      expect.objectContaining({ productId: "emp", quantity: 1, note: "" }),
+    ]));
+  } finally { await closeServer(server); }
+});
+
+test("Atrás del navegador cierra los diálogos y recorre revisión, carta, detalle y mesas sin enviar", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
+  try {
+    await selectTable(page);
+    await page.locator("#openMenu").click();
+    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
+    await page.getByRole("button", { name: "Observaciones: Empanada", exact: true }).click();
+    await page.goBack();
+    await expect(page.locator("#itemDialog")).toBeHidden();
+    await page.locator("#reviewOrder").click();
+    await page.locator("#send").click();
+    await page.goBack();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    for (const stage of ["review", "catalog", "detail", "tables"]) {
+      await expect(page.locator("#app")).toHaveAttribute("data-stage", stage);
+      if (stage !== "tables") await page.goBack();
+    }
+    await page.locator("#sessionMenuTrigger").click();
+    await page.goBack();
+    await expect(page.locator("#sessionDialog")).toBeHidden();
+    await page.locator("#draftList button").click();
+    await expect(page.locator("#draftUnits")).toHaveText("1 unidad");
+    expect(calls.some(c => ["waiter.submitBatch", "waiter.reprintTable"].includes(c.method))).toBe(false);
+  } finally { await closeServer(server); }
+});
+
+test("una confirmación en otra pestaña invalida la revisión anterior y no reaparece al volver", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
+  const other = await page.context().newPage();
+  try {
+    await selectTable(page);
+    await page.locator("#openMenu").click();
+    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
+    await page.locator("#reviewOrder").click();
+    await page.locator("#send").click();
+    await other.goto(page.url());
+    await expect(other.locator("#draftUnits")).toHaveText("1 unidad");
+    await other.locator("#confirmOnly").click();
+    await expect(other.locator("#printStatus")).toContainText("registrado");
+    await page.bringToFront();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    await expect(page.locator("#tableCard")).toBeVisible();
+    await expect(page.locator("#resumeDraft")).toBeHidden();
+    await page.locator("#stageBack").click();
+    await expect(page.locator("#draftList button")).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(1);
+    expect(calls.filter(c => c.method === "waiter.reprintTable")).toHaveLength(0);
+  } finally { await other.close(); await closeServer(server); }
+});
+
+test("un pedido cambiado o una mesa ausente no atrapan ni reasignan su borrador", async ({ page }) => {
+  const { server, calls, tables, tableDetails } = await openWaiter(page);
+  try {
+    await selectTable(page);
+    await page.locator("#openMenu").click();
+    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
+    Object.assign(tableDetails["table-12"] as object, { orderId: "new-order" });
+    await page.reload();
+    await expect(page.locator("#reviewNotice")).toContainText("cambió");
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    tables.shift();
+    await page.reload();
+    await expect(page.locator("#reviewNotice")).toContainText("no está disponible");
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    await page.locator("#stageBack").click();
+    await expect(page.locator("#draftList button")).toContainText("Mesa 12");
+    await selectTable(page, "13");
+    await expect(page.locator("#resumeDraft")).toBeHidden();
+    await page.locator("#stageBack").click();
+    await page.locator("#draftList button").click();
+    await expect(page.locator("#draftUnits")).toHaveText("1 unidad");
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    expect(calls.some(c => c.method === "waiter.submitBatch")).toBe(false);
   } finally { await closeServer(server); }
 });
 

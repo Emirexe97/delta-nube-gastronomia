@@ -261,7 +261,7 @@ export const waiterHtml = String.raw`<!doctype html>
         <small id="connection" role="status">Sin vincular</small>
         <button id="sessionMenuTrigger" type="button" aria-haspopup="dialog" aria-controls="sessionDialog" hidden><span id="welcome">Mozo</span> ▾</button>
       </div>
-      <nav id="stageContext" aria-label="Mesa en atención" hidden><button type="button" id="stageBack" class="secondary"></button><strong id="stageTable"></strong><small id="contextHint"></small></nav>
+      <nav id="stageContext" aria-label="Mesa en atención" hidden><button type="button" id="stageBack" class="secondary"></button><strong id="stageTable"></strong></nav>
     </header>
     <main>
       <section id="pairing" class="card">
@@ -290,7 +290,12 @@ export const waiterHtml = String.raw`<!doctype html>
       <section id="app" hidden>
         <div id="appMessage" class="status" role="status" tabindex="-1" hidden></div>
         <div id="tableChooser" class="card">
-          <div class="stage-heading"><p class="eyebrow">Modo mozo</p><h2 tabindex="-1" id="tablesTitle">Mesas</h2><p class="muted">Elegí la mesa que vas a atender.</p></div>
+          <div class="stage-heading"><p class="eyebrow">Modo mozo</p><h2 tabindex="-1" id="tablesTitle">Mesas</h2><p class="muted" id="tablesHint">Elegí la mesa que vas a atender.</p></div>
+          <button type="button" id="resumePending" hidden>Ver seguimiento</button>
+          <section id="savedDrafts" aria-labelledby="draftsTitle" hidden>
+            <h3 id="draftsTitle">Borradores sin enviar</h3>
+            <div id="draftList"></div>
+          </section>
           <form id="tableLookup" novalidate>
             <label class="muted" for="tableNumber">Número de mesa</label>
             <div class="row">
@@ -322,7 +327,9 @@ export const waiterHtml = String.raw`<!doctype html>
         </div>
         <div class="card" id="tableCard" hidden>
           <div class="stage-heading"><p class="eyebrow">Detalle de mesa</p><h2 id="tableTitle" tabindex="-1">Detalle de mesa</h2></div>
+          <button id="resumeDraft" type="button" class="secondary" hidden>Retomar borrador</button>
           <p class="muted" id="tableCount" role="status"></p>
+          <button id="retryDetail" type="button" class="secondary" hidden>Actualizar mesa</button>
           <ul id="tableSummary"></ul>
           <button id="openMenu" type="button">Agregar productos</button>
           <button id="reprint" class="secondary" type="button" hidden>Reimprimir comanda</button>
@@ -341,11 +348,12 @@ export const waiterHtml = String.raw`<!doctype html>
         </div>
         <div class="card" id="draftCard">
           <div class="stage-heading"><p class="eyebrow">Comanda</p><h2 id="draftTitle" tabindex="-1">Para enviar</h2></div>
+          <p id="reviewNotice" class="status warn" role="status" hidden></p>
+          <button id="retryTable" type="button" class="secondary" hidden>Actualizar mesa</button>
           <div id="draftLegend" class="row split" hidden><strong>Por confirmar</strong><span id="draftUnits" class="count"></span></div>
           <div id="draft"><p class="muted">Elegí los productos del pedido.</p></div>
           <button id="clearDraft" class="secondary" type="button">Vaciar borrador</button>
           <details id="reviewHistory" open hidden><summary>Ya confirmado <span id="historyCount"></span></summary><ul id="historyItems"></ul></details>
-          <p id="reviewNotice" class="status warn" role="status" hidden></p>
         </div>
         <div id="printCard" class="card" tabindex="-1" hidden>
           <h2>Último envío</h2>
@@ -356,7 +364,7 @@ export const waiterHtml = String.raw`<!doctype html>
     <dialog id="sessionDialog" aria-labelledby="sessionTitle">
       <p class="eyebrow">Modo mozo · Sesión</p><h2 id="sessionTitle">Mi sesión</h2><p class="muted" id="sessionExpiry"></p>
       <button id="sessionRefresh" type="button" class="secondary">Actualizar conexión</button>
-      <details><summary>Ayuda del modo mozo</summary><p>Elegí una mesa, sumá productos desde la carta y revisá el pedido antes de confirmar. Si un envío queda pendiente, consultá su estado sin volver a cargarlo.</p></details>
+      <details><summary>Ayuda del modo mozo</summary><p>Elegí una mesa, sumá productos desde la carta y revisá el pedido antes de confirmar. Podés volver a Mesas y retomar cada borrador en este teléfono. Si un envío queda pendiente, consultá su estado sin volver a cargarlo.</p></details>
       <button id="logout" class="secondary" type="button">Desvincular este dispositivo</button>
       <button id="closeSession" type="button">Cerrar</button>
     </dialog>
@@ -397,7 +405,7 @@ export const waiterHtml = String.raw`<!doctype html>
       <div id="dockActions">
       <button id="reviewOrder" type="button" hidden>Revisar pedido <span id="reviewUnits"></span></button>
       <button id="send" type="button">Enviar pedido</button>
-      <button id="confirmOnly" class="secondary" type="button" hidden>Confirmar sin imprimir</button>
+      <button id="confirmOnly" class="secondary" type="button" hidden disabled>Confirmar sin imprimir</button>
       </div>
     </div>
     <script>
@@ -677,23 +685,47 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         window.addEventListener('storage', e => {
           if (e.key === DEVICE_KEY && !challengeId && deviceWasReplaced()) replaceTab();
+          if (e.key !== PENDING_KEY || !state?.waiterTableWorkflow || busy || checkingPending) return;
+          if (pending()) {
+            el('retryPending').hidden = true;
+            if (el('printDialog').open) el('printDialog').close();
+            if (el('itemDialog').open) el('itemDialog').close();
+            showPending('Envío en otra pestaña', 'Consultá su estado. No vuelvas a cargar los productos.');
+            render();
+          } else if (draftChangedElsewhere()) {
+            restoreDraft();
+            void loadTable();
+          } else render();
         });
+        // Keep the active draft in the original format and park the others in
+        // the same write, scoped by tenant, terminal, waiter and cash session.
+        const parkedDrafts = new Map();
+        const emptyDraft = (tableId = '') => ({ tableId, expectedOrderId: null, lines: [] });
+        let draft = emptyDraft(), pendingOverview = false, draftUnsaved = false, savedSnapshot = null;
         function loadDraft() {
+          parkedDrafts.clear();
+          savedSnapshot = safeGet(localStorage, DRAFT_KEY);
           try {
-            const v = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
-            return v && typeof v === 'object' && Array.isArray(v.lines)
-              ? v
-              : { tableId: '', expectedOrderId: null, lines: [] };
+            const { others, ...active } = JSON.parse(savedSnapshot || '{}');
+            for (const item of Array.isArray(others) ? others : []) {
+              if (item?.tableId && item.tableId !== active.tableId && Array.isArray(item.lines) && item.lines.length)
+                parkedDrafts.set(item.tableId, item);
+            }
+            return Array.isArray(active.lines) ? active : emptyDraft();
           } catch {
-            return { tableId: '', expectedOrderId: null, lines: [] };
+            return emptyDraft();
           }
         }
-        let draft = { tableId: '', expectedOrderId: null, lines: [] };
         function saveDraft() {
           try {
-            localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+            const snapshot = JSON.stringify(parkedDrafts.size
+              ? { ...draft, others: Array.from(parkedDrafts.values()) } : draft);
+            localStorage.setItem(DRAFT_KEY, snapshot);
+            savedSnapshot = snapshot;
+            draftUnsaved = false;
             return true;
           } catch {
+            draftUnsaved = true;
             setMsg(
               'appMessage',
               'No se pudo guardar el borrador en este dispositivo. No cierres la pestaña.',
@@ -701,6 +733,31 @@ export const waiterHtml = String.raw`<!doctype html>
             );
             return false;
           }
+        }
+        function draftChangedElsewhere() {
+          return !draftUnsaved && savedSnapshot !== safeGet(localStorage, DRAFT_KEY);
+        }
+        // A suspended tab may have missed a confirmation in another tab.
+        // Do not let its old review or print dialog send the same lines again.
+        function restoreDraft() {
+          if (el('printDialog').open) el('printDialog').close();
+          if (el('itemDialog').open) el('itemDialog').close();
+          draft = loadDraft();
+          draftUnsaved = false;
+          pendingOverview = false;
+          workView = draft.lines.length ? 'review' : 'detail';
+        }
+        function switchDraft(id) {
+          if (draft.tableId && draft.lines.length) parkedDrafts.set(draft.tableId, draft);
+          draft = parkedDrafts.get(id) || emptyDraft(id);
+          parkedDrafts.delete(id);
+          workView = draft.lines.length ? 'review' : 'detail';
+          tableDetail = null; tableError = ''; detailVersion++;
+          clearTimeout(tableTimer);
+          el('productSearch').value = '';
+          el('addedToast').hidden = true;
+          el('appMessage').hidden = true;
+          saveDraft();
         }
         function setMsg(id, text, kind = '') {
           const n = el(id);
@@ -877,8 +934,13 @@ export const waiterHtml = String.raw`<!doctype html>
           clearTimeout(tableTimer);
           const id = draft.tableId, version = ++detailVersion;
           tableDetail = null; tableError = '';
+          if (!id || !state?.waiterTableWorkflow) { render(); return; }
+          if (!state.tables?.some(t => String(t.id) === id)) {
+            tableError = 'La mesa del borrador ya no está disponible. Actualizá la lista o consultá en caja.';
+            render();
+            return;
+          }
           if (!snapshot) render();
-          if (!id || !state?.waiterTableWorkflow) return;
           try {
             const result = snapshot || await rpc('waiter.getTable', { tableId: id });
             if (version !== detailVersion || draft.tableId !== id || !state) return;
@@ -904,11 +966,9 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         function activeStage() {
           if (!state.waiterTableWorkflow) return 'legacy';
-          if (pending()) return 'status';
+          if (pending()) return pendingOverview ? 'tables' : 'status';
           if (!draft.tableId) return 'tables';
-          // A restored or unavailable table must never trap an unsent draft.
-          if (draft.lines.length && (tableError || workView !== 'catalog' ||
-              !(state.tables || []).some(t => String(t.id) === draft.tableId))) return 'review';
+          if (draft.lines.length && (workView === 'review' || tableError)) return 'review';
           return workView === 'catalog' ? 'catalog' : 'detail';
         }
         function stageFocus(id) {
@@ -939,9 +999,23 @@ export const waiterHtml = String.raw`<!doctype html>
           });
           for (const b of container.children) b.disabled = locked;
         }
+        function renderDraftList(locked) {
+          el('savedDrafts').hidden = !parkedDrafts.size;
+          el('draftList').replaceChildren(...Array.from(parkedDrafts.values(), item => {
+            const button = document.createElement('button');
+            const count = item.lines.reduce((sum, line) => sum + line.quantity, 0);
+            button.type = 'button';
+            button.className = 'secondary';
+            button.textContent = 'Retomar ' + (item.tableName || 'Mesa ' + item.tableId) + ' · ' +
+              count + (count === 1 ? ' unidad' : ' unidades');
+            button.disabled = locked;
+            button.onclick = () => openTable(item.tableId);
+            return button;
+          }));
+        }
         function renderTableDetail(locked, stage, quantity) {
           const modern = stage !== 'legacy';
-          const tableName = el('table').selectedOptions[0]?.textContent || 'Mesa';
+          const tableName = draft.tableName || el('table').selectedOptions[0]?.textContent || 'Mesa';
           el('app').dataset.stage = stage;
           el('sendBar').dataset.stage = stage;
           el('tableChooser').hidden = modern && stage !== 'tables';
@@ -953,16 +1027,23 @@ export const waiterHtml = String.raw`<!doctype html>
           el('draftLegend').hidden = !modern;
           const units = quantity + (quantity === 1 ? ' unidad' : ' unidades');
           el('draftUnits').textContent = units;
-          const record = stage === 'status' ? pending() : null;
+          const record = modern && pending();
           const pendingTable = record && state.tables?.find(t => String(t.id) === String(record.tableId));
           const contextName = record ? (pendingTable?.name || pendingTable?.label || (pendingTable?.number != null ? 'Mesa ' + pendingTable.number : 'Pedido pendiente')) : tableName;
           el('stageTable').textContent = contextName;
           el('stageContext').hidden = !modern || stage === 'tables';
-          el('stageBack').hidden = stage === 'status' || (stage === 'catalog' && !!quantity);
-          el('stageBack').disabled = locked || (stage === 'review' && !tableDetail && !tableError);
-          el('stageBack').textContent = stage === 'review' ? (tableError ? 'Actualizar mesa' : '‹ Volver a la carta') : stage === 'catalog' ? '‹ Detalle de mesa' : '‹ Mesas';
-          el('contextHint').hidden = !el('stageBack').hidden;
-          el('contextHint').textContent = stage === 'status' ? 'Seguimiento' : 'Mesa del borrador';
+          el('stageBack').textContent = stage === 'review' && tableDetail ? '‹ Volver a la carta' :
+            stage === 'catalog' ? '‹ Detalle de mesa' : '‹ Mesas';
+          if (modern) el('pendingCard').hidden = stage !== 'status';
+          el('resumePending').hidden = !record;
+          el('resumePending').textContent = 'Ver seguimiento · ' + contextName;
+          el('tablesHint').textContent = record
+            ? 'Hay un envío pendiente. Comprobá su estado antes de abrir otra mesa.'
+            : 'Elegí la mesa que vas a atender.';
+          if (stage === 'tables') renderDraftList(locked);
+          el('resumeDraft').hidden = !quantity;
+          el('resumeDraft').textContent = 'Retomar borrador · ' + units;
+          el('resumeDraft').disabled = locked;
           el('dockTable').textContent = (stage === 'catalog' ? 'Borrador · ' : '') + contextName;
           el('dockCount').textContent = stage === 'catalog' ? 'Sin confirmar' : units + (quantity === 1 ? ' nueva' : ' nuevas');
           el('reviewUnits').textContent = String(quantity);
@@ -971,6 +1052,8 @@ export const waiterHtml = String.raw`<!doctype html>
             !tableDetail.canPrint ? 'Sin comandero disponible. Podés confirmar el pedido sin imprimir.' : '';
           el('reviewNotice').hidden = !notice || stage !== 'review';
           el('reviewNotice').textContent = notice;
+          el('retryTable').hidden = !tableError || stage !== 'review';
+          el('retryTable').disabled = locked;
           el('reviewHistory').hidden = stage !== 'review' || !tableDetail;
           if (!modern || !draft.tableId) return;
           el('tableTitle').textContent = tableName;
@@ -989,13 +1072,21 @@ export const waiterHtml = String.raw`<!doctype html>
             el('historyItems').replaceChildren(...Array.from(el('tableSummary').children, li => li.cloneNode(true)));
             el('historyCount').textContent = ' · ' + total + (total === 1 ? ' unidad' : ' unidades');
           });
-          el('openMenu').disabled = !tableDetail || locked;
+          el('retryDetail').hidden = !tableError;
+          el('retryDetail').disabled = locked;
+          el('openMenu').disabled = locked || !tableDetail;
           el('reprint').hidden = !tableDetail?.canReprint;
           el('reprint').textContent = tableDetail?.hasPrinted === false ? 'Imprimir comanda' : 'Reimprimir comanda';
           el('reprint').disabled = locked || !tableDetail?.canPrint || !navigator.onLine;
         }
         function render() {
           if (!state) return;
+          if (pendingOverview && !pending()) {
+            // A late reply must not pull the waiter away from Mesas. At this
+            // point only rejected or unaccepted lines remain in the draft.
+            pendingOverview = false;
+            switchDraft('');
+          }
           el('pairing').hidden = true;
           setAppVisible(true);
           el('sendBar').hidden = false;
@@ -1031,9 +1122,10 @@ export const waiterHtml = String.raw`<!doctype html>
               sel.prepend(missing);
             }
           });
-          if (draft.tableId && ts.some((t) => String(t.id) === String(draft.tableId)))
+          if (draft.tableId && availableTable(draft.tableId)) {
             sel.value = draft.tableId;
-          else if (draft.lines.length) {
+            if (state.waiterTableWorkflow) draft.tableName = sel.selectedOptions[0].textContent;
+          } else if (draft.lines.length) {
             setMsg(
               'appMessage',
               'La mesa del borrador ya no está disponible. No se cambió automáticamente.',
@@ -1161,7 +1253,8 @@ export const waiterHtml = String.raw`<!doctype html>
               setMsg('appMessage', 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.', 'warn');
           }
           // Recovery actions belong to the status card, not to a second send button.
-          if (stage === 'status') el('sendBar').hidden = true;
+          if (modernMode && pending()) el('sendBar').hidden = true;
+          syncBackNavigation();
         }
         const productId = (p) => String(p.id ?? p.productId);
         let editingProductId = '', noteTarget = null;
@@ -1439,6 +1532,7 @@ export const waiterHtml = String.raw`<!doctype html>
               encodeURIComponent(state.waiter?.id || 'unknown') +
               ':' +
               encodeURIComponent(state.cashSessionId || 'unknown');
+            const previousKey = DRAFT_KEY;
             DRAFT_KEY = 'waiter:draft:v1:' + scope;
             // Pending batches outlive a cash-session change/re-pair, but never
             // cross waiter identities on a shared device.
@@ -1457,12 +1551,11 @@ export const waiterHtml = String.raw`<!doctype html>
               }
             }
             WATCH_KEY = 'waiter:watch:v1:' + scope;
-            draft = loadDraft();
-            tableDetail = null; detailVersion++;
-            if (draft.lines.length && workView === 'detail') workView = 'review';
+            if (previousKey !== DRAFT_KEY || draftChangedElsewhere()) restoreDraft();
+            tableDetail = null; tableError = ''; detailVersion++;
             el('connection').textContent = 'En línea';
             el('connection').dataset.state = 'online';
-            el('appMessage').hidden = true;
+            if (!draftUnsaved) el('appMessage').hidden = true;
             render();
             if (state.waiterTableWorkflow && draft.tableId) void loadTable();
             const p = pending();
@@ -1563,20 +1656,25 @@ export const waiterHtml = String.raw`<!doctype html>
         };
         el('table').onchange = () => {
           if (!state || busy || pending()) return;
-          if (state.waiterTableWorkflow && draft.lines.length) { render(); return; }
+          if (state.waiterTableWorkflow) return openTable(el('table').value);
           draft.tableId = el('table').value;
           draft.expectedOrderId =
             (state.tables || []).find((t) => String(t.id) === draft.tableId)?.openOrderId ?? null;
           saveDraft();
           delete el('tableNumber').dataset.tableId;
           syncTableNumber();
-          if (state.waiterTableWorkflow) {
-            workView = 'detail';
-            el('productSearch').value = '';
-            el('printCard').hidden = true;
-            void loadTable();
-            stageFocus(draft.tableId ? 'tableTitle' : 'tablesTitle');
-          }
+        };
+        function openTable(id) {
+          if (!state || busy || pending() || activeStage() !== 'tables' || !id) return;
+          switchDraft(id);
+          el('printCard').hidden = true;
+          void loadTable();
+          stageFocus(draft.lines.length ? 'draftTitle' : 'tableTitle');
+        }
+        el('retryDetail').onclick = el('retryTable').onclick = () => {
+          if (busy || pending()) return;
+          if (!state.tables?.some(t => String(t.id) === draft.tableId)) void resume();
+          else void loadTable();
         };
         el('openMenu').onclick = () => {
           if (!tableDetail || busy || pending()) return;
@@ -1601,21 +1699,56 @@ export const waiterHtml = String.raw`<!doctype html>
             event.stopImmediatePropagation();
           }
         }, { passive: false });
-        el('reviewOrder').onclick = () => {
+        el('resumeDraft').onclick = el('reviewOrder').onclick = () => {
           if (busy || pending() || !draft.lines.length) return;
           workView = 'review'; render(); el('addedToast').hidden = true; stageFocus('draftTitle');
         };
-        el('stageBack').onclick = () => {
-          if (busy || pending()) return;
+        el('resumePending').onclick = () => {
+          if (!pending()) return;
+          pendingOverview = false;
+          render(); stageFocus('pendingCard');
+        };
+        function goBack() {
+          if (!state?.waiterTableWorkflow) return;
+          const dialog = document.querySelector('dialog[open]');
+          if (dialog) { dialog.close(); return; }
           const stage = activeStage();
-          if (stage === 'review') {
-            if (!tableDetail || tableError) { void loadTable(); return; }
+          if (stage === 'tables') return;
+          el('addedToast').hidden = true;
+          if (stage === 'review' && tableDetail) {
             workView = 'catalog'; render(); stageFocus('catalogTitle');
-          } else if (stage === 'catalog' && !draft.lines.length) {
+          } else if (stage === 'catalog') {
             workView = 'detail'; render(); stageFocus('tableTitle');
-          } else if (stage === 'detail' && !draft.lines.length) {
-            el('table').value = ''; el('table').onchange();
+          } else {
+            if (stage === 'status') pendingOverview = true;
+            else switchDraft('');
+            render(); stageFocus('tablesTitle');
           }
+        }
+        el('stageBack').onclick = goBack;
+        // One disposable back entry, never a snapshot of the order, PIN or QR.
+        // Forward cannot replay an edit, confirmation or printing operation.
+        let removingBackEntry = false;
+        function syncBackNavigation() {
+          if (!state?.waiterTableWorkflow || removingBackEntry || location.hash) return;
+          const nested = activeStage() !== 'tables' || document.querySelector('dialog[open]');
+          if (nested && !history.state?.waiterBack) {
+            history.pushState({ waiterBack: true }, '');
+          } else if (!nested && history.state?.waiterBack) {
+            removingBackEntry = true;
+            history.back();
+          }
+        }
+        window.addEventListener('popstate', event => {
+          if (location.hash || !state?.waiterTableWorkflow) return;
+          if (!removingBackEntry && !event.state?.waiterBack) goBack();
+          removingBackEntry = false;
+          syncBackNavigation();
+        });
+        el('sessionDialog').addEventListener('close', syncBackNavigation);
+        el('sessionMenuTrigger').onclick = () => {
+          el('sessionDialog').showModal();
+          syncBackNavigation();
         };
         el('confirmOnly').onclick = () => sendBatch('NONE');
         el('reprint').onclick = () => askPrint('copy');
@@ -1682,7 +1815,6 @@ export const waiterHtml = String.raw`<!doctype html>
           }
         };
         el('reconnect').onclick = resume;
-        el('sessionMenuTrigger').onclick = () => el('sessionDialog').showModal();
         el('closeSession').onclick = () => el('sessionDialog').close();
         el('sessionRefresh').onclick = () => { el('sessionDialog').close(); void resume(); };
         // A transport error says nothing about the durable order. Only query
@@ -1701,7 +1833,14 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         async function sendBatch(printMode) {
           if (!state || busy || pending() || !draft.lines.length) return;
-          if (state.waiterTableWorkflow && (!navigator.onLine || !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId ||
+          if (state.waiterTableWorkflow && draftChangedElsewhere()) {
+            restoreDraft();
+            setMsg('appMessage', 'El pedido cambió en otra pestaña. Revisalo antes de confirmar.', 'warn');
+            void loadTable();
+            return;
+          }
+          if (state.waiterTableWorkflow && (activeStage() !== 'review' || !navigator.onLine || !tableDetail ||
+              tableDetail.tableId !== draft.tableId || (tableDetail.orderId || null) !== draft.expectedOrderId ||
               !['NONE','FULL','ADDED'].includes(printMode) || (printMode !== 'NONE' && !tableDetail.canPrint))) return;
           if (
             draft.lines.some(
@@ -1711,7 +1850,6 @@ export const waiterHtml = String.raw`<!doctype html>
           )
             return;
           busy = true;
-          render();
           const record = {
             requestId: newRequestId(),
             ...(printMode ? { printMode } : {}),
@@ -1725,6 +1863,7 @@ export const waiterHtml = String.raw`<!doctype html>
             })),
           };
           try {
+            if (draftUnsaved && !saveDraft()) throw new Error('draft_not_saved');
             localStorage.setItem(PENDING_KEY, JSON.stringify(record));
           } catch {
             busy = false;
@@ -1732,6 +1871,9 @@ export const waiterHtml = String.raw`<!doctype html>
             render();
             return;
           }
+          showPending('Enviando pedido…', 'Podés volver a Mesas. No vuelvas a cargar los productos.');
+          el('retryPending').hidden = true;
+          render();
           try {
             await submit(record);
           } catch (err) {
@@ -1776,7 +1918,14 @@ export const waiterHtml = String.raw`<!doctype html>
             if (table) { table.openOrderId = d.orderId; if (state.waiterTableWorkflow) table.servedByMe = true; }
             if (String(draft.tableId) === String(record.tableId)) draft.expectedOrderId = d.orderId;
           }
-          saveDraft();
+          // Never expose an old saved copy for resubmission after a storage
+          // failure. Keep the receipt locked until we can persist its effect.
+          if (saveDraft() === false) {
+            showPending('Pedido recibido', 'No se pudo actualizar el borrador. Liberá espacio y consultá el estado. No lo vuelvas a enviar.');
+            el('retryPending').hidden = true;
+            render();
+            return;
+          }
           safeRemove(localStorage, PENDING_KEY);
           el('pendingCard').hidden = true;
           el('retryPending').hidden = true;
@@ -1806,7 +1955,7 @@ export const waiterHtml = String.raw`<!doctype html>
               : 'Pedido del turno anterior recibido. Preparando la comanda…', '');
             schedulePrintCheck();
           }
-          if (sameCashSession && state?.waiterTableWorkflow) {
+          if (sameCashSession && state?.waiterTableWorkflow && !pendingOverview) {
             workView = draft.lines.length ? 'review' : 'detail';
             const current = d.orderId && d.table?.orderId === d.orderId &&
               d.table.tableId === draft.tableId && d.table.tableId === record.tableId &&
@@ -1983,7 +2132,7 @@ export const waiterHtml = String.raw`<!doctype html>
         el('closeOldPending').onclick = closeOldPending;
         el('retryPending').onclick = async () => {
           const p = pending();
-          if (!p || busy || checkingPending || !state) return;
+          if (!p || busy || checkingPending || !state || el('retryPending').hidden) return;
           const version = accessVersion;
           checkingPending = true;
           clearTimeout(pendingTimer);
@@ -1994,6 +2143,7 @@ export const waiterHtml = String.raw`<!doctype html>
             // an expired transport request does not mean the batch was lost.
             const current = await rpc('waiter.getBatch', { requestId: p.requestId });
             if (version !== accessVersion || !state || pending()?.requestId !== p.requestId) return;
+            if (current?.requestId !== p.requestId) throw new Error('unverified_batch');
             if (String(current.status || '').toLowerCase() !== 'not_found') {
               updateBatch(current);
               return;
@@ -2004,10 +2154,15 @@ export const waiterHtml = String.raw`<!doctype html>
               updateBatch(current);
               return;
             }
-            await submit(p);
+            try {
+              await submit(p);
+            } catch (err) {
+              if (!err.definitive) throw err;
+              updateBatch({ requestId: p.requestId, status: 'rejected', error: err.message });
+            }
           } catch (err) {
-            if (err.definitive) updateBatch({ requestId: p.requestId, status: 'rejected', error: err.message });
-            else recoverPending(p, err);
+            // A failed query is not proof that the original submission failed.
+            recoverPending(p, err);
           } finally {
             checkingPending = false;
             el('retryPending').disabled = false;

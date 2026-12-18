@@ -155,6 +155,179 @@ test("caja ocupada: recupera mesa y comprueba la tanda sin repetirla ni pedir PI
   }
 });
 
+async function reviewDish(page: import("@playwright/test").Page) {
+  await page.locator("#tableNumber").fill("12");
+  await page.locator("#openTableNumber").click();
+  await page.locator("#openMenu").click();
+  await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+  await page.locator("#reviewOrder").click();
+}
+
+test("si caja no puede abrir la mesa, Actualizar y volver a Mesas son acciones separadas", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  try {
+    await reviewDish(page);
+    await page.route("**/v1/waiter/rpc", route => route.request().postDataJSON().method === "waiter.getTable"
+      ? route.fulfill({ json: { requestId: "no-table" } }) : route.continue());
+    await page.route("**/v1/waiter/requests/no-table", route => route.fulfill({
+      json: { status: "failed", error: { code: "rejected" } },
+    }));
+    await page.reload();
+    await expect(page.locator("#reviewNotice")).toContainText("No se pudo abrir");
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    await expect(page.locator("#retryTable")).toBeVisible();
+    await page.locator("#stageBack").click();
+    await page.locator("#draftList button").click();
+    await expect(page.locator("#draft")).toContainText("Milanesa");
+    await expect(page.locator("#retryTable")).toBeVisible();
+    await page.unroute("**/v1/waiter/rpc");
+    await page.locator("#retryTable").click();
+    await expect(page.locator("#confirmOnly")).toBeEnabled();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("volver durante el envío, la revisión en caja y la respuesta tardía no reenvía ni recupera líneas aceptadas", async ({ page }) => {
+  const { server } = await openWaiter(page);
+  const writes: Rpc[] = [];
+  let finish!: () => void;
+  const response = new Promise<void>(resolve => { finish = resolve; });
+  let checks = 0;
+  try {
+    await reviewDish(page);
+    await page.route("**/v1/waiter/rpc", route => {
+      const call = route.request().postDataJSON() as Rpc;
+      if (call.method === "waiter.submitBatch") writes.push(call);
+      else if (call.method === "waiter.getBatch") {
+        checks++;
+        expect(call.params?.requestId).toBe(writes[0].params?.requestId);
+      } else return route.continue();
+      return route.fulfill({ json: { requestId: "tracked" } });
+    });
+    await page.route("**/v1/waiter/requests/tracked", async route => {
+      await response;
+      await route.fulfill({ json: { status: "completed", result: {
+        requestId: writes[0].params?.requestId, orderId: "order-12",
+        status: checks >= 2 ? "RECORDED" : "PENDING_REVIEW",
+      } } });
+    });
+    await page.locator("#confirmOnly").click();
+    await expect(page.locator("#pendingCard")).toBeVisible();
+    await page.locator("#stageBack").click();
+    await expect(page.locator("#resumePending")).toContainText("Mesa 12");
+    await expect(page.locator("#sendBar")).toBeHidden();
+    await expect(page.locator("#openTableNumber")).toBeDisabled();
+    finish();
+    await page.locator("#resumePending").click();
+    await expect(page.locator("#pendingTitle")).toContainText("pendiente de revisión");
+    await page.goBack();
+    await expect(page.locator("#resumePending")).toBeVisible();
+    await page.reload();
+    await expect(page.locator("#pendingTitle")).toContainText("pendiente de revisión");
+    await page.locator("#stageBack").click();
+    await page.locator("#reconnect").click();
+    await expect(page.locator("#openTableNumber")).toBeEnabled();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    await expect(page.locator("#draftList button")).toHaveCount(0);
+    await expect(page.locator("#resumePending")).toBeHidden();
+    await page.reload();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    expect(checks).toBe(2);
+    expect(writes).toHaveLength(1);
+  } finally {
+    finish();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+for (const outcome of ["REJECTED", "RECORDED"]) {
+  test(`al resolver desde Mesas una tanda ${outcome}, sólo quedan las líneas no aceptadas`, async ({ page }) => {
+    const { server, calls } = await openWaiter(page);
+    try {
+      await reviewDish(page);
+      await page.locator("#stageBack").click();
+      await page.getByRole("button", { name: "Observaciones: Milanesa", exact: true }).click();
+      await page.locator("#itemNote").fill("Sin sal");
+      await page.locator("#saveItem").click();
+      await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+      await page.locator("#reviewOrder").click();
+      await expect(page.locator("#draft .line")).toHaveCount(2);
+      await page.route("**/v1/waiter/requests/request-*", route => {
+        const call = calls[Number(route.request().url().split("-").at(-1)) - 1];
+        const submission = calls.find(c => c.method === "waiter.submitBatch");
+        if (!submission || !["waiter.submitBatch", "waiter.getBatch"].includes(call.method)) return route.continue();
+        return route.fulfill({ json: { status: "completed", result: {
+          requestId: submission.params?.requestId,
+          status: call.method === "waiter.submitBatch" ? "PENDING_REVIEW" : outcome,
+          ...(call.method === "waiter.getBatch" && outcome === "RECORDED"
+            ? { acceptedLineIds: [(submission.params?.lines as { lineId: string }[])[0].lineId] } : {}),
+          orderId: "order-12",
+        } } });
+      });
+      await page.locator("#confirmOnly").click();
+      await expect(page.locator("#pendingTitle")).toContainText("pendiente de revisión");
+      await page.locator("#stageBack").click();
+      await page.locator("#reconnect").click();
+      await expect(page.locator("#resumePending")).toBeHidden();
+      await expect(page.locator("#openTableNumber")).toBeEnabled();
+      await page.reload();
+      await expect(page.locator("#tableChooser")).toBeVisible();
+      const saved = page.locator("#draftList button");
+      await expect(saved).toHaveCount(1);
+      await saved.click();
+      await expect(page.locator("#draft")).toContainText("Milanesa");
+      await expect(page.locator("#draftUnits")).toHaveText(outcome === "REJECTED" ? "2 unidades" : "1 unidad");
+      if (outcome === "REJECTED") await expect(page.locator("#draft")).toContainText("Sin sal");
+      else await expect(page.locator("#draft")).not.toContainText("Sin sal");
+      expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+}
+
+test("un fallo de consulta no libera el envío; sólo un NOT_FOUND confirmado permite repetir la misma solicitud", async ({ page }) => {
+  const { server } = await openWaiter(page);
+  const writes: Rpc[] = [];
+  let checks = 0;
+  try {
+    await reviewDish(page);
+    await page.route("**/v1/waiter/rpc", route => {
+      const call = route.request().postDataJSON() as Rpc;
+      if (call.method === "waiter.submitBatch") writes.push(call);
+      else if (call.method === "waiter.getBatch") checks++;
+      else return route.continue();
+      return route.fulfill({ json: { requestId: "lookup" } });
+    });
+    await page.route("**/v1/waiter/requests/lookup", route => route.fulfill({ json:
+      checks === 1 ? { status: "failed", error: { code: "rejected" } } :
+        { status: "completed", result: { requestId: writes[0].params?.requestId, orderId: "order-12",
+          status: writes.length === 1 ? "NOT_FOUND" : "RECORDED" } },
+    }));
+    await page.locator("#confirmOnly").click();
+    await page.locator("#stageBack").click();
+    await page.locator("#resumePending").click();
+    await page.locator("#retryPending").click();
+    await expect(page.locator("#pendingTitle")).toContainText("Comprobando");
+    await expect(page.locator("#retryPending")).toBeHidden();
+    await expect(page.locator("#sendBar")).toBeHidden();
+    expect(writes).toHaveLength(1);
+    await page.locator("#checkPending").click();
+    await page.locator("#retryPending").click();
+    await expect(page.locator("#printStatus")).toContainText("registrado");
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("confirmación secundaria envía sin diálogo y el legacy conserva el envío directo", async ({ page }) => {
   const current = await openWaiter(page, true);
   try {

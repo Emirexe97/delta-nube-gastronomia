@@ -1,5 +1,34 @@
 # Modo Mozo: continuidad del turno
 
+## Navegación y pedidos · 18/12/2026
+
+Prueba local, sin ventas reales. Se probaron los controles visibles y Atrás del navegador en Chromium y WebKit, con pantallas móviles simuladas desde 320 × 568. No se usó un teléfono físico.
+
+| Escenario | Resultado comprobado |
+| --- | --- |
+| Volver de revisión a carta, detalle y mesas; abrir otra mesa y recargar | Los dos borradores conservan por separado las cantidades, notas y mitades. Confirmar el primero no borra el segundo. |
+| Atrás en notas, impresión y sesión; doble toque sobre Revisar | Se cierra el diálogo o se muestra la revisión, sin confirmar ni imprimir. Si otra pestaña ya confirmó, la revisión anterior deja de ser utilizable. |
+| Mesa no disponible, pedido cambiado o caja ocupada | Se puede salir sin reasignar líneas. Actualizar la mesa y volver son acciones distintas. No se confirma contra un pedido distinto. |
+| Respuesta tardía, consulta fallida, rechazo o aceptación parcial | Mesas permite reabrir el seguimiento. No se repite el envío por volver o recargar. Sólo permanecen las líneas no aceptadas. El reintento manual requiere verificar que la misma solicitud no llegó en este turno. |
+| QR y caja Electron aislada | Se retomó el borrador antes de confirmar. Al perder el recibo se consultó el mismo pedido y se registró una unidad. Se salió y volvió al seguimiento antes de aprobar en caja. Se verificaron los tickets, el fallo de impresión, la recuperación y la revocación. |
+
+**Resultados:** 46 casos por navegador, un flujo completo con Electron y 96 pruebas del servicio. Pasaron el typecheck y el build del workspace.
+
+**Para repetir en PowerShell** con Electron y los navegadores de Playwright preparados:
+
+```powershell
+pnpm typecheck
+pnpm build
+pnpm --filter @gastronomy/orders-service test
+foreach ($browser in "chromium", "webkit") {
+  pnpm exec playwright test 'waiter-(half-and-half-qr|redesign|table-workflow|simple-product-note|mobile-half-and-half|table-number-and-pizza-search|session-lifecycle|reconnect-session|pin-submit|quick-entry|mobile-search|paged-menu|rendering-performance)\.spec\.ts$' --browser $browser --workers=3
+}
+$env:PWTEST_CACHE_DIR = Join-Path $env:TEMP "gastronomy-qr-electron-$PID"
+pnpm exec playwright test 'waiter-mobile\.spec\.ts$'
+```
+
+## Recuperación de sesión · 27/11/2026
+
 Validación local del 27/11/2026. El criterio es conservar **el mismo mozo y turno** tras una interrupción. Recordar el teléfono no autoriza a operar: el POS debe seguir aceptando la sesión. No se emitieron pedidos de producción.
 
 | Escenario | Resultado comprobado |

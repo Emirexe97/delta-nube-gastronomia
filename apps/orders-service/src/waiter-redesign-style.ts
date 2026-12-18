@@ -51,7 +51,8 @@ body > header {
 #stageContext > * { min-width: 0; }
 #stageContext button { min-height: 44px; padding: 5px 7px 5px 0; border: 0; color: var(--waiter-rust-dark); background: transparent; }
 #stageContext button.secondary { color: var(--waiter-rust-dark); background: transparent; }
-#stageTable { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+#stageBack { flex-shrink: 0; }
+#stageTable { font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 
 main { width: 100%; max-width: 744px; margin: 0 auto; padding: 16px 18px calc(118px + var(--waiter-safe-bottom)); }
 #pairing.card, #tableChooser, #tableCard, #menuCard, #draftCard, #pendingCard, #printCard {
@@ -64,6 +65,10 @@ main { width: 100%; max-width: 744px; margin: 0 auto; padding: 16px 18px calc(11
 .stage-heading h2 { margin: 3px 0 0; color: var(--waiter-ink); font-size: clamp(31px, 8vw, 39px); font-weight: 680; line-height: 1.05; letter-spacing: -1.3px; }
 .stage-heading p:not(.eyebrow) { margin: 6px 0 0; color: var(--waiter-muted); font-size: 15px; }
 h2 { color: var(--waiter-ink); }
+#draftList { display: grid; gap: 8px; }
+#draftList button, #resumeDraft, #resumePending { width: 100%; min-height: 48px; overflow-wrap: anywhere; }
+#draftList button, #resumeDraft { text-align: left; color: var(--waiter-rust-dark); }
+#savedDrafts, #resumePending, #retryTable { margin-bottom: 16px; }
 #tableLookup { margin: 0 0 16px; }
 #tableLookup label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 #tableLookup .row { align-items: stretch; gap: 8px; }

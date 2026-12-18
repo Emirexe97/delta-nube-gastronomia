@@ -133,6 +133,9 @@ for (const example of cases) {
       await expect(dialog).toBeHidden();
       await page.locator("#reviewOrder").tap();
       await expect(page.locator("#draft strong")).toHaveText(`Mitad ${example.first} / mitad ${example.second}`);
+      // A second tap at the same point within 250 ms is a protected double tap,
+      // not an intentional confirmation. waiter-redesign covers that gesture.
+      await page.waitForTimeout(320);
       await page.locator("#confirmOnly").tap();
       await expect.poll(() => submitted).toEqual([
         { lineId: expect.any(String), productId: "first", secondProductId: "other", quantity: 1, note: "" },

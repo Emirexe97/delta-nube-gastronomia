@@ -14,6 +14,13 @@
 2. Buscá por nombre o elegí una categoría. Tocá **+** para sumar una unidad. Para dejar una observación en una unidad, usá **Nota**. Para combinar dos variedades, tocá **Mitad y mitad** en un producto compatible, elegí la otra mitad y tocá **Agregar al pedido**.
 3. Revisá las cantidades y observaciones en **Revisar pedido → Por confirmar**. El aviso breve al agregar confirma que el producto entró al borrador, no que caja ya recibió la tanda.
 
+### Volver y retomar un pedido
+
+- Usá el botón de arriba a la izquierda o **Atrás** del navegador. El recorrido es **Revisar pedido → Carta → Detalle de mesa → Mesas**. Si hay un diálogo abierto, primero se cierra sin confirmar. Guardá las notas que quieras conservar antes de salir del diálogo.
+- Volver no envía ni vacía el pedido. En **Mesas → Borradores sin enviar**, tocá **Retomar** en la mesa correspondiente. También podés abrirla por número. Los productos, cantidades, notas y mitades se guardan por mesa, mozo y turno en ese navegador. Podés preparar otro borrador en otra mesa.
+- Si no se puede abrir la mesa, **Actualizar mesa** vuelve a consultar y **Mesas** te permite salir sin descartar el borrador. Si cambió el pedido en caja, verificá el cambio antes de continuar: las líneas no se transfieren a otro pedido.
+- Si ya confirmaste y falta la respuesta de caja, podés volver a **Mesas → Ver seguimiento**. Hasta resolver ese envío no se habilita otra mesa. Usá **Ver estado**; no vuelvas a cargar los productos. Si caja rechazó el pedido, revisá el borrador antes de intentar otra vez.
+
 ### Revisar, confirmar e imprimir
 
 En **Revisar pedido**, compará **Ya confirmado** con **Por confirmar**: lo primero ya está registrado en caja; lo segundo es la tanda nueva. Corregí el borrador antes de continuar.
