@@ -8,6 +8,7 @@ type Scope = {
   role: "submit" | "receive";
   receiveInstallationId?: string;
 };
+type StaffMode = "waiter" | "cashier";
 type RelayRequest = {
   id: string;
   storeId: string;
@@ -24,13 +25,18 @@ type RelayRequest = {
   dedupeKey?: string;
   payloadHash?: string;
   pairReceiptHash?: string;
+  pairMode?: StaffMode;
   receiptConsumed?: boolean;
   receiptBytes?: number;
   readDelivered?: boolean;
   wake?: () => void;
 };
 type Challenge = { storeId: string; terminalId: string; expiresAt: number };
-type Session = { storeId: string; terminalId: string; expiresAt: number; validUntil?: "CASH_CLOSE"; cashSessionId?: string };
+type Session = {
+  storeId: string; terminalId: string; expiresAt: number; validUntil?: "CASH_CLOSE"; cashSessionId?: string;
+  mode?: StaffMode; invitationHash?: string;
+};
+type EndReason = "shift_closed" | "shift_changed" | "pos_denied" | "logout" | "legacy_expired";
 type RelayError = { code: string; message?: string };
 const digest = (v: string) => createHash("sha256").update(v).digest("hex");
 const MAX_BODY = 64 * 1024;
@@ -44,7 +50,6 @@ const MIN_RECEIPT_BYTES = 32 * 1024;
 const QUEUE_TTL_MS = 120_000;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const SESSION_LIMIT = 10_000;
-const SESSION_COOKIE = "waiter_session";
 const SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const RPC_METHODS = new Set([
@@ -112,9 +117,17 @@ function bearer(req: IncomingMessage) {
   if (typeof h !== "string") return undefined;
   return /^Bearer ([A-Za-z0-9_-]{43,128})$/.exec(h)?.[1];
 }
+// The mode selects a cookie jar, never permissions. The POS still validates the
+// actual role and open cash session for each RPC, including bearer clients.
+function staffMode(req: IncomingMessage): StaffMode | undefined {
+  const mode = req.headers["x-staff-mode"];
+  if (mode !== undefined && mode !== "waiter" && mode !== "cashier") fail(400, "bad_request");
+  return mode;
+}
 function waiterCookie(req: IncomingMessage): string | undefined {
+  const name = (staffMode(req) ?? "waiter") + "_session";
   return typeof req.headers.cookie === "string"
-    ? new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([A-Za-z0-9_-]{43,128})(?:;|$)`).exec(req.headers.cookie)?.[1]
+    ? new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43,128})(?:;|$)`).exec(req.headers.cookie)?.[1]
     : undefined;
 }
 function validId(v: unknown): v is string {
@@ -140,6 +153,7 @@ export class WaiterRelay {
   private pendingByStore = new Map<string, Set<RelayRequest>>();
   private byKey = new Map<string, RelayRequest>();
   private sessions = new Map<string, Session>();
+  private ended = new Map<string, { reason: EndReason; at: number; reference: string }>();
   private rates = new Map<string, { count: number; reset: number }>();
   constructor(
     private readonly authenticateTerminal: (token: string) => Scope | undefined,
@@ -167,13 +181,21 @@ export class WaiterRelay {
         token_hash TEXT PRIMARY KEY, store_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
         expires_at INTEGER, valid_until TEXT, cash_session_id TEXT
       )`);
-      const rows = sessionDb.prepare("SELECT token_hash, store_id, terminal_id, expires_at, valid_until, cash_session_id FROM waiter_relay_sessions").all() as Array<{token_hash:string;store_id:string;terminal_id:string;expires_at:number|null;valid_until:string|null;cash_session_id:string|null}>;
+      // Additive and nullable: previous releases can still read the same rows.
+      const columns = sessionDb.prepare("PRAGMA table_info(waiter_relay_sessions)").all();
+      for (const column of ["staff_mode", "invitation_hash"]) {
+        if (!columns.some(c => c.name === column))
+          sessionDb.exec(`ALTER TABLE waiter_relay_sessions ADD COLUMN ${column} TEXT`);
+      }
+      const rows = sessionDb.prepare("SELECT token_hash, store_id, terminal_id, expires_at, valid_until, cash_session_id, staff_mode, invitation_hash FROM waiter_relay_sessions").all() as Array<{token_hash:string;store_id:string;terminal_id:string;expires_at:number|null;valid_until:string|null;cash_session_id:string|null;staff_mode:string|null;invitation_hash:string|null}>;
       for (const row of rows) {
         if (!/^[a-f0-9]{64}$/.test(row.token_hash) || (row.valid_until === "CASH_CLOSE" && (!validId(row.cash_session_id) || row.expires_at !== null))) {
           sessionDb.prepare("DELETE FROM waiter_relay_sessions WHERE token_hash=?").run(row.token_hash);
           continue;
         }
         const value: Session = { storeId: row.store_id, terminalId: row.terminal_id, expiresAt: row.expires_at ?? Number.POSITIVE_INFINITY,
+          ...(row.staff_mode === "waiter" || row.staff_mode === "cashier" ? { mode: row.staff_mode } : {}),
+          ...(row.invitation_hash ? { invitationHash: row.invitation_hash } : {}),
           ...(row.valid_until === "CASH_CLOSE" ? { validUntil: "CASH_CLOSE" as const, cashSessionId: row.cash_session_id! } : {}) };
         if (value.validUntil !== "CASH_CLOSE" && (!Number.isFinite(value.expiresAt) || value.expiresAt <= Date.now())) {
           sessionDb.prepare("DELETE FROM waiter_relay_sessions WHERE token_hash=?").run(row.token_hash);
@@ -184,18 +206,26 @@ export class WaiterRelay {
     }
   }
   private setSession(hash: string, value: Session) {
+    this.sessionDb?.prepare(`INSERT INTO waiter_relay_sessions(token_hash,store_id,terminal_id,expires_at,valid_until,cash_session_id,staff_mode,invitation_hash)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET store_id=excluded.store_id,terminal_id=excluded.terminal_id,expires_at=excluded.expires_at,valid_until=excluded.valid_until,cash_session_id=excluded.cash_session_id,staff_mode=excluded.staff_mode,invitation_hash=excluded.invitation_hash`)
+      .run(hash, value.storeId, value.terminalId, value.validUntil === "CASH_CLOSE" ? null : value.expiresAt, value.validUntil ?? null, value.cashSessionId ?? null, value.mode ?? null, value.invitationHash ?? null);
     this.sessions.set(hash, value);
-    this.sessionDb?.prepare(`INSERT INTO waiter_relay_sessions(token_hash,store_id,terminal_id,expires_at,valid_until,cash_session_id)
-      VALUES(?,?,?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET store_id=excluded.store_id,terminal_id=excluded.terminal_id,expires_at=excluded.expires_at,valid_until=excluded.valid_until,cash_session_id=excluded.cash_session_id`)
-      .run(hash, value.storeId, value.terminalId, value.validUntil === "CASH_CLOSE" ? null : value.expiresAt, value.validUntil ?? null, value.cashSessionId ?? null);
+    this.ended.delete(hash);
   }
-  private deleteSession(hash: string) {
-    this.sessions.delete(hash);
+  private deleteSession(hash: string, reason: EndReason) {
+    const session = this.sessions.get(hash);
+    if (!session) return;
     this.sessionDb?.prepare("DELETE FROM waiter_relay_sessions WHERE token_hash=?").run(hash);
+    this.sessions.delete(hash);
+    // Short-lived support reference only. Never log identities, hashes or credentials.
+    const event = { reason, at: Date.now(), reference: randomUUID().slice(0, 8) };
+    if (this.ended.size >= SESSION_LIMIT) this.ended.delete(this.ended.keys().next().value!);
+    this.ended.set(hash, event);
+    console.info(JSON.stringify({ event: "staff_session_ended", mode: session.mode ?? "legacy", ...event }));
   }
-  private cookie(token: string, clear = false) {
+  private cookie(token: string, mode: StaffMode = "waiter") {
     const secure = new URL(this.publicBaseUrl).protocol === "https:" ? "; Secure" : "";
-    return `${SESSION_COOKIE}=${clear ? "" : token}; Path=/v1/waiter; HttpOnly; SameSite=Strict${secure}; Max-Age=${clear ? 0 : SESSION_COOKIE_MAX_AGE}`;
+    return `${mode}_session=${token}; Path=/v1/waiter; HttpOnly; SameSite=Strict${secure}; Max-Age=${token ? SESSION_COOKIE_MAX_AGE : 0}`;
   }
   private dequeue(entry: RelayRequest) {
     const queue = this.pendingByStore.get(entry.storeId);
@@ -217,7 +247,11 @@ export class WaiterRelay {
       this.drop(v);
     }
     for (const [k, v] of this.sessions)
-      if (v.validUntil !== "CASH_CLOSE" && v.expiresAt <= now) this.deleteSession(k);
+      if (v.validUntil !== "CASH_CLOSE" && v.expiresAt <= now) this.deleteSession(k, "legacy_expired");
+    for (const [key, event] of this.ended) {
+      if (event.at + 15 * 60_000 > now) break;
+      this.ended.delete(key);
+    }
     for (const [k, v] of this.rates) if (v.reset <= now) this.rates.delete(k);
   }
   private rate(key: string, cap: number, windowMs = 60_000) {
@@ -264,11 +298,23 @@ export class WaiterRelay {
     return { token, hash, value };
   }
   private sessionResponse(req: IncomingMessage, res: ServerResponse) {
-    try { return this.session(req); }
+    try {
+      const session = this.session(req);
+      const mode = staffMode(req);
+      if (mode && session.value.mode && mode !== session.value.mode) {
+        send(res, 401, { error: "unauthorized", sessionStatus: "wrong_mode" });
+        return undefined;
+      }
+      return session;
+    }
     catch (error) {
       const cookieToken = waiterCookie(req), headerToken = bearer(req);
-      if (cookieToken && (!headerToken || headerToken === cookieToken) && (error as { code?: string }).code === "unauthorized") {
-        send(res, 401, { error: "unauthorized" }, { "set-cookie": this.cookie("", true) });
+      if ((error as { code?: string }).code === "unauthorized") {
+        const token = headerToken ?? cookieToken;
+        const event = token ? this.ended.get(digest(token)) : undefined;
+        send(res, 401, {
+          error: "unauthorized", sessionStatus: token ? "ended" : "missing", ...event,
+        }, cookieToken && cookieToken === token ? { "set-cookie": this.cookie("", staffMode(req)) } : {});
         return undefined;
       }
       throw error;
@@ -424,6 +470,7 @@ export class WaiterRelay {
       );
     }
     if (method === "POST" && pathname === "/v1/waiter/pair") {
+      const pairMode = staffMode(req);
       const b = await body(req);
       if (
         Object.keys(b).some(
@@ -453,6 +500,7 @@ export class WaiterRelay {
         method: "waiter.pair",
         params: { challengeId: b.challengeId, pin: b.pin },
         pairReceiptHash: digest(b.challengeId),
+        pairMode,
       });
       this.challenges.delete(b.challengeId);
       return (send(res, 202, { requestId: entry.id }), true);
@@ -470,7 +518,10 @@ export class WaiterRelay {
       const status = this.requestStatus(pair[1]!);
       const pairedToken = status.status === "completed" && typeof (status.result as {sessionToken?: unknown})?.sessionToken === "string"
         ? (status.result as {sessionToken: string}).sessionToken : undefined;
-      send(res, 200, status, pairedToken ? { "set-cookie": this.cookie(pairedToken) } : {});
+      // Legacy clients did not identify their role. Keep an existing cookie
+      // until the first POS-validated getState tells us which jar to refresh.
+      const install = pairedToken && (r.pairMode || !waiterCookie(req));
+      send(res, 200, status, install ? { "set-cookie": this.cookie(pairedToken, r.pairMode) } : {});
       if (status.status === "completed") {
         r.result = undefined;
         r.receiptConsumed = true;
@@ -486,7 +537,7 @@ export class WaiterRelay {
         if (typeof cashSessionHeader !== "string" || (cashSessionHeader !== "" && !validId(cashSessionHeader))) fail(400, "bad_request");
         for (const [key, session] of this.sessions)
           if (session.storeId === scope.storeId && session.terminalId === terminalId && session.validUntil === "CASH_CLOSE" && session.cashSessionId !== cashSessionHeader)
-            this.deleteSession(key);
+            this.deleteSession(key, cashSessionHeader ? "shift_changed" : "shift_closed");
       }
       // Idle terminals never scan other stores or the retained receipts.
       const requests = [...(this.pendingByStore.get(scope.storeId) ?? [])]
@@ -544,6 +595,8 @@ export class WaiterRelay {
           } else if (session?.validUntil === "CASH_CLOSE" && state.cashSessionId !== session.cashSessionId) {
             current.result = undefined;
             current.error = { code: "session_revoked" };
+          } else if (session && !session.mode) {
+            this.setSession(current.sessionHash, { ...session, mode: current.method === "cashier.getState" ? "cashier" : "waiter" });
           }
         }
         if (current.kind === "pair") {
@@ -570,11 +623,13 @@ export class WaiterRelay {
               storeId: current.storeId, terminalId: current.terminalId,
               expiresAt: Number.POSITIVE_INFINITY, validUntil: "CASH_CLOSE",
               cashSessionId: result.cashSessionId as string,
+              mode: current.pairMode, invitationHash: current.pairReceiptHash,
             });
           else
             this.setSession(digest(result.sessionToken), {
               storeId: current.storeId,
               terminalId: current.terminalId,
+              mode: current.pairMode, invitationHash: current.pairReceiptHash,
               expiresAt: Math.min(
                 Date.now() + SESSION_TTL_MS,
                 Date.parse(result.expiresAt as string),
@@ -587,20 +642,27 @@ export class WaiterRelay {
       current.receiptBytes = Math.max(MIN_RECEIPT_BYTES, resultBytes);
       this.dequeue(current);
       current.wake?.();
-      if (
-        current.sessionHash &&
-        (current.method === "waiter.revoke" ||
-          (current.error &&
-            ["unauthorized", "session_revoked"].includes(current.error.code)))
-      )
-        this.deleteSession(current.sessionHash);
+      if (current.sessionHash) {
+        if (current.method === "waiter.revoke" && !current.error)
+          this.deleteSession(current.sessionHash, "logout");
+        else if (current.error?.code === "session_revoked")
+          this.deleteSession(current.sessionHash, "shift_changed");
+        else if (current.error?.code === "unauthorized")
+          this.deleteSession(current.sessionHash, "pos_denied");
+      }
       return (send(res, 200, { ok: true }), true);
     }
     if (method === "GET" && pathname === "/v1/waiter/session") {
       const session = this.sessionResponse(req, res);
       if (!session) return true;
       const { storeId, terminalId, cashSessionId } = session.value;
-      send(res, 200, { tenantId: storeId, terminalId, cashSessionId });
+      const invitation = req.headers["x-waiter-invitation"];
+      send(res, 200, {
+        tenantId: storeId, terminalId, cashSessionId,
+        ...(invitation !== undefined ? {
+          invitationMatches: typeof invitation === "string" && session.value.invitationHash === invitation,
+        } : {}),
+      });
       return true;
     }
     if (method === "POST" && pathname === "/v1/waiter/rpc") {
@@ -619,6 +681,16 @@ export class WaiterRelay {
         Buffer.byteLength(JSON.stringify(b.params)) > MAX_BODY
       )
         fail(400, "bad_request");
+      // Never let an old cashier tab present a waiter's implicit cookie to
+      // cashier.getState. A wrong-role rejection must not revoke either session.
+      const mode = staffMode(req) ?? (bearer(req) ? undefined : "waiter");
+      const methodMode = b.method.startsWith("cashier.") ? "cashier" : "waiter";
+      if ((s.value.mode && mode && mode !== s.value.mode) ||
+          (b.method !== "waiter.revoke" && ((mode && mode !== methodMode) ||
+            (s.value.mode && s.value.mode !== methodMode)))) {
+        send(res, 401, { error: "unauthorized", sessionStatus: "wrong_mode" });
+        return true;
+      }
       this.rate(`session:${s.hash}`, 60);
       const dedupeKey = `${s.hash}:${b.requestId}`;
       const payloadHash = digest(
@@ -660,13 +732,11 @@ export class WaiterRelay {
       const status = this.requestStatus(r.id);
       if (status.status !== "pending" && (r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get")))
         r.readDelivered = true;
-      const cookieHeaders: Record<string, string> = r.method === "waiter.revoke" && status.status === "completed"
-        ? { "set-cookie": this.cookie("", true) }
-        : (r.method === "waiter.getState" || r.method === "cashier.getState") && status.status === "completed"
-          ? (!waiterCookie(req) || waiterCookie(req) === s.token ? { "set-cookie": this.cookie(s.token) } : {})
-          : status.status === "failed" && status.error?.code === "unauthorized"
-            ? { "set-cookie": this.cookie("", true) }
-            : {};
+      const cookieHeaders: Record<string, string> = {};
+      const mode = r.method === "cashier.getState" ? "cashier" : "waiter";
+      if ((r.method === "waiter.getState" || r.method === "cashier.getState") && status.status === "completed" &&
+          (!waiterCookie(req) || waiterCookie(req) === s.token))
+        cookieHeaders["set-cookie"] = this.cookie(s.token, mode);
       return (send(res, 200, status, cookieHeaders), true);
     }
     return (send(res, 404, { error: "not_found" }), true);
@@ -678,6 +748,7 @@ export class WaiterRelay {
     this.pendingByStore.clear();
     this.byKey.clear();
     this.sessions.clear();
+    this.ended.clear();
     this.rates.clear();
   }
 }

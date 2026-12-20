@@ -1,5 +1,49 @@
 # Modo Mozo: continuidad del turno
 
+## Comprobación adicional · 20/12/2026, 12:34 ART
+
+Se reprodujeron otras salidas con el mismo mozo y turno aún válidos. Los fallos de red y de almacenamiento fueron inducidos de forma controlada, no observados en teléfonos de clientes.
+
+| Caso | Verificación posterior |
+| --- | --- |
+| Faltaba la cookie en una consulta pero seguía en el navegador | Se recupera sin PIN ante omisiones transitorias en sesión, estado y enlace original. La pérdida efectiva de ambas credenciales sigue exigiendo identificación. |
+| Se perdió el marcador local y otra pestaña reabrió Comandas | La pestaña original conserva al mismo mozo. Cambiar de persona sí bloquea el acceso anterior. |
+| El navegador rechaza el acceso al almacenamiento de pestaña o de sitio | La página carga con una cookie válida; se advierte si no se puede guardar. No se omite la persistencia obligatoria antes de enviar. |
+| El teléfono sigue indicando «sin red» pese a recuperar la conexión | Se rehabilita la confirmación tras respuesta válida de caja; no se envía nada automáticamente. |
+
+Se validaron 61 casos web y 2 integrados con Electron en cada motor (Chromium y WebKit), 98 pruebas del servicio y 18 del conector de escritorio, además de typecheck y compilación. Las pruebas de dos pestañas y credencial omitida se repitieron con caja, QR y servicio reales del laboratorio: una sola vinculación en todo el recorrido. Se publicó por recarga del proxy, sin reiniciar los procesos de personal ni del proxy. 30/30 sondeos de disponibilidad correctos.
+
+Tras publicar, 52 pruebas de sesión con el HTML y la CSP públicos contra un servicio de pruebas pasaron en los dos motores. Se verificó también que el servidor deniega sesiones sin credenciales y que se mantuvieron los procesos de personal y del proxy. La validación en un turno con teléfonos físicos queda pendiente.
+
+## Corrección de cierres selectivos · 20/12/2026
+
+Se reprodujeron tres fallos con el HTML anterior: abrir Cajero sin PIN borraba el vínculo de Mozo del mismo navegador, dos rechazos HTTP genéricos daban por terminado un turno vigente y el QR original pedía PIN si faltaban los datos JS aunque quedase la cookie. No se atribuyó a un incidente concreto del local.
+
+| Prueba | Resultado |
+| --- | --- |
+| `waiter-shift-continuity.spec.ts`: Electron, SQLite, dos navegadores móviles con usuarios distintos y caja abierta | Reconexión, recuperación del mismo QR con cookie, otro QR solicita PIN, dos 401 transitorios se recuperan solos. Abrir y vincular Cajero conserva al mozo. Revocar B bloquea sólo a B. |
+| Ciclo de sesión y descubrimiento | Dos rechazos genéricos no borran el acceso. Sin ambas credenciales no hay ingreso. Cambiar de turno o revocar sigue bloqueando. |
+| `waiter-mobile.spec.ts` y flujo de mesa | Tras perder la respuesta se consulta la misma tanda, sin duplicar pedido ni impresión. Se verificaron entrega sin impresora, revisión y revocación. |
+| Servicio y base | Separación de cookies y métodos, modo y huella tras reinicio, cierre por terminal, acceso tras 13 horas simuladas, desvinculación fallida y credencial de pestaña obsoleta. |
+
+Resultados locales: 98 pruebas del servicio, 54 web y 4 integradas con Electron por motor (Chromium y WebKit), dos pruebas adicionales de foco en Salón, typecheck y compilación. Los perfiles fueron temporales, sin pedidos reales ni impresión física. Para repetir el recorrido integrado: `pnpm exec playwright test waiter-shift-continuity.spec.ts waiter-mobile.spec.ts waiter-enrollment.spec.ts --workers=1 --browser chromium` y repetir con `webkit`.
+
+Publicación en paralelo con cero sesiones persistidas en el corte, sin cambio de datos operativos. 35/35 sondeos HTTPS respondieron 200. Los GET y HEAD de Mozo y Cajero, con y sin barra final, coincidieron con el compilado y la política CSP. Acceso anónimo rechazado en ambos modos. Pasaron 40 comprobaciones de sesión con el HTML y la CSP publicados, en Chromium y WebKit contra un servicio simulado local. Tras 136 segundos sin tráfico en la instancia anterior, se la detuvo y se volvió a verificar la versión pública. Falta la comprobación en teléfonos físicos durante un turno real.
+
+## Cambios de red durante el servicio · 18/12/2026
+
+Prueba **local**. El HTML de partida coincidió con la página pública (SHA-256 `7204c747…`). Los fallos se simularon sin enviar PIN ni pedidos al local. No se registró lo que pasó en los teléfonos físicos.
+
+| Interrupción | Resultado comprobado |
+| --- | --- |
+| Una denegación HTTP 401 genérica durante la recuperación por pestaña, cookie o consulta inicial | El 18/12 se cubrió un único rechazo. La corrección del 20/12 conserva el vínculo también ante rechazos genéricos repetidos. |
+| La red se corta durante la recarga y el navegador pierde el aviso de reconexión | La pantalla ofrece reintentar y recupera las mesas automáticamente con la página visible. |
+| Cambio de red o actualización manual con una consulta trabada | Se reemplaza la lectura anterior sin esperar su vencimiento. La respuesta vieja no desvincula. |
+| Denegación temporal al confirmar y al consultar el recibo | Se comprueba el turno sin postergar la consulta por cada error. Se recupera la misma tanda con un solo envío. |
+| Caja Electron de prueba, con la cookie como única credencial | Al desconectar y reconectar el navegador, el borrador sigue en revisión sin enviarse. Tras confirmar, perder la respuesta no duplica el pedido. Revocar desde caja impide volver a entrar. |
+
+Con los comandos del apartado siguiente pasaron 53 casos por navegador (Chromium y WebKit), uno integrado con Electron, las 96 pruebas del servicio, el chequeo de tipos y la compilación del workspace.
+
 ## Navegación y pedidos · 18/12/2026
 
 Prueba local, sin ventas reales. Se probaron los controles visibles y Atrás del navegador en Chromium y WebKit, con pantallas móviles simuladas desde 320 × 568. No se usó un teléfono físico.

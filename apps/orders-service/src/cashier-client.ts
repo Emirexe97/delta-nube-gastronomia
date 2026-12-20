@@ -93,6 +93,7 @@ export const cashierClient = String.raw`
         signal: controller.signal,
         cache: 'no-store',
         headers: {
+          'X-Staff-Mode': 'cashier',
           ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(token ? { Authorization: 'Bearer ' + token } : {}),
           ...headers,

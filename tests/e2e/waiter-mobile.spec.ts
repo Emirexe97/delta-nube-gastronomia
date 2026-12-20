@@ -1,4 +1,5 @@
 import { launchConfiguredPos } from "./pos-fixture";
+import { decodeWebSiteQr } from "../../apps/desktop-shell/test/verify-website-qr.mjs";
 import {
   test,
   expect,
@@ -16,8 +17,6 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
   test.setTimeout(100_000);
   const { createOrdersServer } =
     await import("../../apps/orders-service/dist/server.js");
-  const { decodeWebSiteQr } =
-    await import("../../apps/desktop-shell/test/verify-website-qr.mjs");
   const dir = await mkdtemp(join(tmpdir(), "gastronomy-mobile-e2e-"));
   const receive = randomBytes(32).toString("base64url"),
     installationId = randomUUID();
@@ -249,6 +248,16 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
         await phone.locator("#draftList button").click();
         await expect(phone.locator("#draft")).toContainText(name);
         await expect(phone.locator("#confirmOnly")).toBeEnabled();
+        // Only the HttpOnly cookie remains. Reconnect against the real test
+        // relay and POS without another QR, without sending the draft.
+        await phone.context().setOffline(true);
+        await expect(phone.locator("#connection")).toHaveText("Sin conexión");
+        await expect(phone.locator("#confirmOnly")).toBeDisabled();
+        await phone.context().setOffline(false);
+        await expect(phone.locator("#connection")).toHaveText("En línea", { timeout: 15000 });
+        await expect(phone.locator("#confirmOnly")).toBeEnabled({ timeout: 15000 });
+        await expect(phone.locator("#draft")).toContainText(name);
+        expect(submissions).toHaveLength(0);
         await phone.locator("#stageBack").click();
         expect(await tickets()).toHaveLength(0);
       }

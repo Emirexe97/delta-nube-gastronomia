@@ -73,6 +73,13 @@ test("reabrir una pestaña vinculada restablece la sesión sin pedir PIN", async
 
     mock.authModes.push("unauthorized");
     await reopened.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect(reopened.locator("#connection")).toHaveText("Desconectado");
+    await expect(reopened.locator("#app")).toBeVisible();
+    await expect(reopened.locator("#pairing")).toBeHidden();
+    mock.authModes.push("normal");
+    await expect(reopened.locator("#connection")).toHaveText("En línea", { timeout: 9000 });
+    mock.authModes.push("revoked");
+    await reopened.locator("#reconnect").click();
     await expect(reopened.locator("#app")).toBeHidden();
     await expect(reopened.locator("#pairing")).toBeVisible();
     await expect(reopened.locator("#pin")).toBeHidden();

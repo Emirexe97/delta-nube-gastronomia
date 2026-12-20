@@ -79,7 +79,7 @@ test("recupera el foco del nombre de mozo después de corregir el número invál
     }),
   );
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   const table = page.getByLabel("Número de mesa");
   await table.fill("68");
   await table.press("Enter");
@@ -203,7 +203,7 @@ test("el avance rápido mesa-mozo continúa abriendo el pedido correcto", async 
     }),
   );
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   const table = page.getByLabel("Número de mesa");
   const waiterNumber = page.getByLabel(/^Número de mozo/);
   const waiterName = page.getByLabel(/^Nombre de mozo/);

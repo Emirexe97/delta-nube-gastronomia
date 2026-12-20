@@ -48,12 +48,12 @@ export async function fixture(state: ReturnType<typeof sampleState>) {
       return json({ status: "completed", result: { sessionToken: "test-token" } });
     }
     if (path === "/v1/waiter/session") {
-      if (!hasCookie) return json({ error: "unauthorized" }, 401);
+      if (!hasCookie) return json({ error: "unauthorized", sessionStatus: "missing" }, 401);
       sessionCalls.push(credential!);
       if (mode === "lookup404") { res.writeHead(404); return res.end("upstream not found"); }
       return json({ tenantId: "test-tenant", terminalId: "test-terminal", cashSessionId: state.cashSessionId });
     }
-    if (!credential) return json({ error: "unauthorized" }, 401);
+    if (!credential) return json({ error: "unauthorized", sessionStatus: "missing" }, 401);
     authEvidence.push(credential);
     if (path === "/v1/waiter/rpc" && req.method === "POST") {
       const call: Rpc = await readBody();

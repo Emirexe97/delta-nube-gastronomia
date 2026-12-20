@@ -12,7 +12,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const call = (
   port,
   path,
-  { method = "GET", body, auth, origin, terminal, challenge, cashSession, cookie, prefer } = {},
+  { method = "GET", body, auth, origin, terminal, challenge, cashSession, cookie, prefer, mode, invitation } = {},
 ) =>
   new Promise((resolveCall, reject) => {
     const data =
@@ -34,6 +34,8 @@ const call = (
             : {}),
           ...(auth ? { authorization: `Bearer ${auth}` } : {}),
           ...(cookie ? { cookie } : {}),
+          ...(mode ? { "x-staff-mode": mode } : {}),
+          ...(invitation ? { "x-waiter-invitation": invitation } : {}),
           ...(terminal ? { "x-pos-installation": "terminal1" } : {}),
           ...(challenge ? { "x-waiter-challenge": challenge } : {}),
           ...(cashSession !== undefined ? { "x-pos-cash-session": cashSession } : {}),
@@ -461,7 +463,7 @@ test("cash-close waiter sessions survive relay restart in SQLite and authenticat
   await new Promise((r) => service.server.listen(port, "127.0.0.1", r));
   const challengeId = token();
   await call(port, "/v1/waiter/invitations", { method: "POST", auth: terminalToken, terminal: true, body: { challengeId } });
-  const queuedPair = await call(port, "/v1/waiter/pair", { method: "POST", origin: `http://127.0.0.1:${port}`, body: { tenantId: "shop1", terminalId: "terminal1", challengeId, pin: "1234" } });
+  const queuedPair = await call(port, "/v1/waiter/pair", { method: "POST", mode: "waiter", origin: `http://127.0.0.1:${port}`, body: { tenantId: "shop1", terminalId: "terminal1", challengeId, pin: "1234" } });
   const queue = await call(port, "/v1/waiter/terminal/requests", { auth: terminalToken, terminal: true, cashSession: "cash1" });
   const sessionToken = token();
   await call(port, `/v1/waiter/terminal/requests/${queuedPair.json.requestId}/response`, { method: "POST", auth: terminalToken, terminal: true, body: { result: { sessionToken, expiresAt: null, validUntil: "CASH_CLOSE", cashSessionId: "cash1" } } });
@@ -478,11 +480,17 @@ test("cash-close waiter sessions survive relay restart in SQLite and authenticat
     assert.equal(rows.length, 1);
     assert.equal(rows[0].token_hash, hash(sessionToken));
     assert.equal(rows[0].cash_session_id, "cash1");
+    assert.equal(rows[0].staff_mode, "waiter");
+    assert.equal(rows[0].invitation_hash, hash(challengeId));
+    assert.ok(!JSON.stringify(rows).includes(challengeId));
     assert.ok(!JSON.stringify(rows).includes(sessionToken), "no plaintext bearer in the session record");
   } finally { snapshot.close(); }
   service = create();
   await new Promise((r) => service.server.listen(port, "127.0.0.1", r));
   const cookie = paired.headers["set-cookie"][0].split(";")[0];
+  const resume = await call(port, "/v1/waiter/session", { cookie, mode: "waiter", invitation: hash(challengeId) });
+  assert.equal(resume.json.invitationMatches, true);
+  assert.equal((await call(port, "/v1/waiter/session", { cookie, mode: "cashier" })).status, 401);
   assert.equal((await call(port, `/v1/waiter/requests/00000000-0000-4000-8000-000000000000`, { cookie })).status, 404, "same-origin GET without Origin may authenticate with the cookie");
   assert.equal((await call(port, "/v1/waiter/rpc", { method: "POST", origin: `http://127.0.0.1:${port}`, cookie, body: { requestId: token(), method: "waiter.getState", params: {} } })).status, 202);
   assert.equal((await call(port, "/v1/waiter/rpc", { method: "POST", origin: "http://attacker.example", cookie, body: { requestId: token(), method: "waiter.getState", params: {} } })).status, 403);

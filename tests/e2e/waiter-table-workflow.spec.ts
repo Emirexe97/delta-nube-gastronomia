@@ -163,6 +163,58 @@ async function reviewDish(page: import("@playwright/test").Page) {
   await page.locator("#reviewOrder").click();
 }
 
+test("si el teléfono queda marcado sin red, una respuesta real de caja permite seguir trabajando", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  try {
+    await reviewDish(page);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      window.dispatchEvent(new Event("offline"));
+    });
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    await expect(page.locator("#connection")).toHaveText("En línea", { timeout: 9000 });
+    await expect(page.locator("#confirmOnly")).toBeEnabled();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("un 401 al confirmar sólo revalida el turno y consulta la misma tanda", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  const writes: Rpc[] = [];
+  try {
+    await reviewDish(page);
+    await page.route("**/v1/waiter/rpc", async route => {
+      const call = route.request().postDataJSON() as Rpc;
+      if (call.method === "waiter.submitBatch") {
+        writes.push(call);
+        return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+      }
+      if (call.method === "waiter.getBatch") {
+        expect(call.params?.requestId).toBe(writes[0]?.params?.requestId);
+        // A pending-status poll must not keep postponing the session check.
+        if (calls.filter(c => c.method === "waiter.getState").length === 1)
+          return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+        return route.fulfill({ status: 202, json: { requestId: "read-receipt" } });
+      }
+      return route.continue();
+    });
+    await page.route("**/v1/waiter/requests/read-receipt", route => route.fulfill({
+      json: { status: "completed", result: { requestId: writes[0]?.params?.requestId, orderId: "order-12", status: "RECORDED" } },
+    }));
+    await page.locator("#confirmOnly").click();
+    await expect(page.locator("#printStatus")).toContainText("registrado");
+    await expect.poll(() => calls.filter(c => c.method === "waiter.getState").length).toBe(2);
+    expect(writes).toHaveLength(1);
+    await expect(page.locator("#pairing")).toBeHidden();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("si caja no puede abrir la mesa, Actualizar y volver a Mesas son acciones separadas", async ({ page }) => {
   const { server, calls } = await openWaiter(page);
   try {

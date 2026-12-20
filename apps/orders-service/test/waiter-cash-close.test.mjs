@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { WaiterRelay } from '../dist/waiter-relay.js';
 
 const token = () => randomBytes(32).toString('base64url');
@@ -19,7 +19,7 @@ async function fixture(t) {
     return i < 0 ? undefined : { storeId: 'shop', role: 'receive', receiveInstallationId: `terminal${i}` };
   }, origin, '<html></html>');
   t.after(async () => { relay.close(); await new Promise(r => server.close(r)); });
-  const call = async (path, { body, auth, terminal, cash, challenge, cookie } = {}) => {
+  const call = async (path, { body, auth, terminal, cash, challenge, cookie, mode, invitation } = {}) => {
     const r = await fetch(origin + '/v1/waiter' + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -27,20 +27,23 @@ async function fixture(t) {
         ...(terminal === undefined ? {} : { 'x-pos-installation': `terminal${terminal}` }),
         ...(cash === undefined ? {} : { 'x-pos-cash-session': cash }),
         ...(challenge ? { 'x-waiter-challenge': challenge } : {}),
+        ...(mode ? { 'x-staff-mode': mode } : {}),
+        ...(invitation ? { 'x-waiter-invitation': invitation } : {}),
         ...(cookie ? { cookie } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: r.status, json: await r.json(), setCookie: r.headers.get('set-cookie') };
   };
   const respond = (id, terminal, body) => call(`/terminal/requests/${id}/response`, { terminal, auth: terminals[terminal], body });
-  const pair = async (result = {}, terminal = 0) => {
+  const pair = async (result = {}, terminal = 0, mode = 'waiter') => {
     const challenge = token(), sessionToken = token();
     assert.equal((await call('/invitations', { terminal, auth: terminals[terminal], body: { challengeId: challenge } })).status, 201);
-    const queued = await call('/pair', { body: { tenantId: 'shop', terminalId: `terminal${terminal}`, challengeId: challenge, pin: '1234' } });
+    const queued = await call('/pair', { mode, body: { tenantId: 'shop', terminalId: `terminal${terminal}`, challengeId: challenge, pin: '1234' } });
     assert.equal(queued.status, 202);
     assert.equal((await respond(queued.json.requestId, terminal, { result: { sessionToken, expiresAt: null, validUntil: 'CASH_CLOSE', cashSessionId: 'cash1', ...result } })).status, 200);
-    const receipt = await call(`/pair/${queued.json.requestId}`, { challenge });
-    return { sessionToken, receipt: receipt.json, cookie: receipt.setCookie?.split(';')[0] };
+    const receipt = await call(`/pair/${queued.json.requestId}`, { challenge, mode });
+    return { sessionToken, receipt: receipt.json, cookie: receipt.setCookie?.split(';')[0],
+      invitation: createHash('sha256').update(challenge).digest('hex') };
   };
   const rpc = (auth) => call('/rpc', { auth, body: { requestId: token(), method: 'waiter.getState', params: {} } });
   const poll = (terminal = 0, cash) => call('/terminal/requests', { terminal, auth: terminals[terminal], cash });
@@ -102,6 +105,43 @@ test('the HttpOnly cookie can recover session scope without a browser token, onl
   const closed = await f.call('/session', { cookie });
   assert.equal(closed.status, 401);
   assert.match(closed.setCookie, /Max-Age=0/);
+});
+
+test('same browser isolates roles, including old cashier tabs, and matches only the original invitation', async t => {
+  const f = await fixture(t);
+  const a = await f.pair(), b = await f.pair({}, 0, 'cashier');
+  assert.match(a.cookie, /^waiter_session=/);
+  assert.match(b.cookie, /^cashier_session=/);
+  const cookie = a.cookie + '; ' + b.cookie;
+  const rpc = (method, mode, auth) => f.call('/rpc', { cookie, mode, auth, body: { requestId: token(), method, params: {} } });
+  const wrong = await rpc('cashier.getState');
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.setCookie, null);
+  assert.equal((await rpc('waiter.getState', 'cashier')).status, 401);
+  assert.equal((await rpc('cashier.getState', 'cashier', a.sessionToken)).status, 401);
+  assert.equal((await f.poll()).json.requests.length, 0);
+  assert.equal((await f.call('/session', { cookie, invitation: a.invitation })).json.invitationMatches, true);
+  assert.equal((await f.call('/session', { cookie, invitation: b.invitation })).json.invitationMatches, false);
+  assert.equal((await f.call('/session', { invitation: a.invitation })).json.sessionStatus, 'missing');
+  assert.equal((await rpc('waiter.getState', 'waiter')).status, 202);
+  assert.equal((await rpc('cashier.getState', 'cashier')).status, 202);
+  const requests = (await f.poll()).json.requests;
+  assert.deepEqual(requests.map(r => r.sessionId), [a.sessionToken, b.sessionToken]);
+  await f.respond(requests[1].requestId, 0, { error: { code: 'unauthorized' } });
+  const denied = await f.call('/session', { cookie, mode: 'cashier' });
+  assert.equal(denied.json.sessionStatus, 'ended');
+  assert.match(denied.setCookie, /^cashier_session=;.*Max-Age=0/);
+  assert.equal((await f.call('/session', { cookie })).status, 200);
+});
+
+test('a failed logout retains access and an obsolete bearer never clears a different cookie', async t => {
+  const f = await fixture(t);
+  const { cookie } = await f.pair();
+  const request = await f.call('/rpc', { cookie, body: { requestId: token(), method: 'waiter.revoke', params: {} } });
+  await f.respond(request.json.requestId, 0, { error: { code: 'pos_unavailable' } });
+  assert.equal((await f.call('/requests/' + request.json.requestId, { cookie })).json.error.code, 'pos_unavailable');
+  assert.equal((await f.call('/session', { cookie, auth: token() })).setCookie, null);
+  assert.equal((await f.call('/session', { cookie })).status, 200);
 });
 
 test('an incomplete cash-state reply fails without revoking a still-open session', async t => {

@@ -109,11 +109,13 @@ async function openPagedMenu(
   ).toBeVisible();
   return {
     refresh: async () => {
-      // A mid-page version change restarts getState. Both reads may finish
-      // before the first poll, so wait for the final count, not an intermediate one.
+      // The POST only queues the read. Don't mutate the menu for the next
+      // refresh until the browser has received this snapshot from the GET.
       const expected = refreshes + (switchMidPage ? 2 : 1);
+      const receipt = page.waitForResponse(r => r.url().endsWith("/v1/waiter/requests/state-" + expected));
       await page.locator("#reconnect").click();
-      await expect.poll(() => refreshes).toBe(expected);
+      expect(await (await receipt).finished()).toBeNull();
+      expect(refreshes).toBe(expected);
     },
     pageRequests: () => [...pageRequests],
     setVersion: (version) => {

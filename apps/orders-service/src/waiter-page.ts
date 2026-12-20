@@ -265,7 +265,7 @@ export const waiterHtml = String.raw`<!doctype html>
     </header>
     <main>
       <section id="pairing" class="card">
-        <div class="stage-heading"><p class="eyebrow">Modo mozo · Acceso</p><h2>Ingresar como mozo</h2></div>
+        <div class="stage-heading"><p class="eyebrow">Modo mozo · Acceso</p><h2 id="pairTitle">Ingresar como mozo</h2></div>
         <p class="muted" id="pairGuide" hidden>Ingresá el PIN que te dieron en caja.</p>
         <div id="qrbox" hidden><div class="muted" id="qrtext"></div></div>
         <form id="pairForm" hidden>
@@ -481,6 +481,12 @@ export const waiterHtml = String.raw`<!doctype html>
           renderedSignatures.set(node, signature);
           return true;
         }
+        // Some mobile privacy policies throw on the window getter itself,
+        // before getItem/setItem can enter their own try blocks.
+        const browserStore = name => {
+          try { return window[name]; } catch { return null; }
+        };
+        const localStorage = browserStore('localStorage'), sessionStorage = browserStore('sessionStorage');
         const safeGet = (store, key) => {
             try {
               return store.getItem(key);
@@ -529,10 +535,43 @@ export const waiterHtml = String.raw`<!doctype html>
         let tableTimer, pendingTimer, pendingDelay = 1200;
         const isBusyResponse = error => error.status === 429 || error.code === 'queue_full';
         const retryDelay = (error, delay) => (error.code === 'rate_limited' ? 30000 : delay) + Math.random() * 350;
-        let canDiscoverSession = true;
+        let canDiscoverSession = true, checkingAccess = false;
+        let boxReachable = navigator.onLine;
+        const canResume = () => !pairPending && !tabReplaced && !challengeId && !!(token || device || canDiscoverSession);
+        const httpUnauthorized = error => error.status === 401 && error.code === 'unauthorized';
+        // A generic HTTP denial, even repeated, is not a POS revocation.
+        // Only repeat session reads, never the PIN, a batch, a print or a logout.
+        async function readWithAuthCheck(read, live) {
+          for (let attempt = 0; ; attempt++) {
+            try { return await read(); }
+            catch (error) {
+              // "missing" describes ONE request, unlike an actual POS denial.
+              const missing = error.sessionStatus === 'missing';
+              if (!live() || !httpUnauthorized(error) || (!missing && accessEnded(error)) ||
+                  attempt >= (missing ? 2 : 1)) throw error;
+              if (state && !checkingAccess) {
+                checkingAccess = true;
+                if (el('printDialog').open) el('printDialog').close();
+                render();
+              }
+              await new Promise(resolve => setTimeout(resolve, missing ? 400 * (attempt + 1) : 750));
+              if (!live()) throw error;
+            }
+          }
+        }
         function deviceWasReplaced() {
           const current = readDevice();
-          return !!(device?.generation && current?.generation && device.generation !== current.generation);
+          if (!device?.generation || !current?.generation || device.generation === current.generation) return false;
+          // Recreating the marker from a validated cookie is not a new pairing.
+          // Never adopt an incomplete marker, another operator, box or shift.
+          if (current.restored === true && state &&
+              current.tenantId === tenantId && current.terminalId === terminalId &&
+              current.waiterId === state.waiter.id && current.cashSessionId === state.cashSessionId) {
+            device = current;
+            safeSet(sessionStorage, TAB_GENERATION, current.generation);
+            return false;
+          }
+          return true;
         }
         const el = (id) => document.getElementById(id),
           request = async (path, opts = {}, useBearer = true) => {
@@ -541,6 +580,7 @@ export const waiterHtml = String.raw`<!doctype html>
             }
             const headers = {
               accept: 'application/json',
+              'X-Staff-Mode': 'waiter',
               ...(opts.body ? { 'content-type': 'application/json' } : {}),
               ...(useBearer && token ? { authorization: 'Bearer ' + token } : {}),
             };
@@ -562,6 +602,7 @@ export const waiterHtml = String.raw`<!doctype html>
               if (!res.ok)
                 throw Object.assign(new Error(errorText(data.error) || 'Error de conexión'), {
                   status: res.status, code: data.error?.code || data.error,
+                  sessionStatus: data.sessionStatus, reason: data.reason, reference: data.reference,
                 });
               return data;
             } finally {
@@ -608,6 +649,8 @@ export const waiterHtml = String.raw`<!doctype html>
             throw new Error('request_timeout');
           },
           rpc = async (method, params = {}, stableId = newRequestId(), signal) => {
+            if (checkingAccess && ['waiter.submitBatch', 'waiter.reprintTable'].includes(method))
+              throw new Error('Esperá a que caja confirme tu sesión.');
             const version = accessVersion;
             const live = () => version === accessVersion && !signal?.aborted;
             const startedWithBearer = Boolean(token);
@@ -619,32 +662,65 @@ export const waiterHtml = String.raw`<!doctype html>
               return await waitRequest(queued.requestId, signal);
             };
             try {
-              return await submit();
+              return method === 'waiter.getState' ? await readWithAuthCheck(submit, live) : await submit();
             } catch (error) {
-              // A stale in-tab token can take precedence over a still-valid cookie.
-              // Retry only the read that validates the restored session.
-              if (live() && startedWithBearer && error.status === 401 && error.code === 'unauthorized' &&
-                  await recoverCookieSession(version, signal)) {
+              if (live() && httpUnauthorized(error) && method !== 'waiter.revoke') {
+                checkingAccess = true;
+                if (el('printDialog').open) el('printDialog').close();
+                render();
                 if (method !== 'waiter.getState') {
+                  // Revalidate separately. The caller still owns the original receipt.
                   scheduleResume();
-                  throw new Error('Estamos recuperando el vínculo. Consultá el estado antes de volver a enviar.');
+                  throw error;
                 }
-                try { return await submit(); } catch (retryError) { error = retryError; }
+                // Do not discard a live screen for an omitted credential. The
+                // app stays read-only until a fresh session read succeeds.
+                if (error.sessionStatus === 'missing' && (state || token)) throw error;
+                // A stale tab token can mask a still-valid cookie.
+                if (startedWithBearer && await recoverCookieSession(version, signal)) {
+                  try { return await submit(); } catch (retryError) { error = retryError; }
+                }
               }
               if (live() && accessEnded(error)) {
-                endAccess('Tu acceso venció o fue revocado. Escaneá un QR nuevo en caja para continuar.');
+                if (error.sessionStatus === 'missing') {
+                  if (method === 'waiter.revoke') throw error;
+                  showMissingCredential(error);
+                } else endAccess(endedMessage(error));
               }
               throw error;
             }
           };
         function accessEnded(error) {
-          return (error.status === undefined || error.status === 401) && ['unauthorized', 'session_revoked'].includes(error.code);
+          if (error.status === undefined) return ['unauthorized', 'session_revoked'].includes(error.code);
+          return error.status === 401 && (error.code === 'session_revoked' ||
+            ['ended', 'missing', 'wrong_mode'].includes(error.sessionStatus));
+        }
+        function endedMessage(error) {
+          const reason = error.sessionStatus === 'missing' ? 'Este navegador no conserva la vinculación.'
+            : error.sessionStatus === 'wrong_mode' ? 'El acceso corresponde a otro modo.'
+            : error.reason === 'shift_closed' ? 'Caja cerró el turno.'
+            : error.reason === 'shift_changed' ? 'Cambió el turno de caja.'
+            : error.reason === 'logout' ? 'El dispositivo fue desvinculado.'
+            : error.reason === 'pos_denied' ? 'Caja ya no autoriza este acceso.'
+            : 'Tu acceso venció o fue revocado.';
+          const ref = /^[a-f0-9]{8}$/.test(error.reference) ? ' Ref. ' + error.reference : '';
+          return reason + ' Escaneá un QR nuevo en caja para continuar.' + ref;
         }
         async function recoverCookieSession(version, signal) {
           let scope;
-          try { scope = await request('/session', { signal }, false); }
-          catch (error) {
-            if (accessEnded(error)) return false;
+          try {
+            scope = await readWithAuthCheck(
+              () => request('/session', { signal }, false),
+              () => version === accessVersion && !signal?.aborted,
+            );
+          } catch (error) {
+            if (accessEnded(error)) {
+              if (!token && version === accessVersion && !signal?.aborted) {
+                if (error.sessionStatus === 'missing') showMissingCredential(error);
+                else endAccess(endedMessage(error), false);
+              }
+              return false;
+            }
             throw error;
           }
           if (version !== accessVersion || signal?.aborted) return false;
@@ -662,6 +738,13 @@ export const waiterHtml = String.raw`<!doctype html>
           safeRemove(sessionStorage, TOKEN_KEY);
           return true;
         }
+        function showMissingCredential(error) {
+          endAccess(endedMessage(error), false);
+          // Keep a way back if the browser resumes sending the cookie. No
+          // discovery result alone can show tables: the POS still checks them.
+          canDiscoverSession = true;
+          el('retrySession').hidden = false;
+        }
         function endAccess(message, forget = true) {
           accessVersion++;
           canDiscoverSession = false;
@@ -670,12 +753,13 @@ export const waiterHtml = String.raw`<!doctype html>
           device = null; token = ''; state = null;
           safeRemove(sessionStorage, TOKEN_KEY);
           safeRemove(sessionStorage, TAB_GENERATION);
-          clearTimeout(watchTimer); clearTimeout(resumeTimer);
-          clearTimeout(tableTimer); clearTimeout(pendingTimer);
+          clearTimeout(watchTimer);
+          suspendSessionRead();
           setAppVisible(false); el('sendBar').hidden = true; el('pairing').hidden = false;
           el('retrySession').hidden = true; el('pairForm').hidden = true; el('pairGuide').hidden = true;
           el('connection').textContent = 'Sin vincular';
           delete el('connection').dataset.state;
+          el('pairTitle').textContent = 'Ingresar como mozo';
           el('sessionExpiry').textContent = '';
           setMsg('pairMessage',message,'warn');
         }
@@ -957,7 +1041,7 @@ export const waiterHtml = String.raw`<!doctype html>
                 ? 'Caja está ocupada. Volvemos a consultar la mesa en unos segundos.'
                 : 'No pudimos conectar con caja. Vamos a volver a consultar la mesa.';
               tableTimer = setTimeout(() => {
-                if (version === detailVersion && state && draft.tableId === id && !document.hidden && navigator.onLine && !pending())
+                if (version === detailVersion && state && draft.tableId === id && !document.hidden && boxReachable && !pending())
                   void loadTable(null, Math.min(15000, delay * 2));
               }, retryDelay(error, delay));
             }
@@ -1077,7 +1161,7 @@ export const waiterHtml = String.raw`<!doctype html>
           el('openMenu').disabled = locked || !tableDetail;
           el('reprint').hidden = !tableDetail?.canReprint;
           el('reprint').textContent = tableDetail?.hasPrinted === false ? 'Imprimir comanda' : 'Reimprimir comanda';
-          el('reprint').disabled = locked || !tableDetail?.canPrint || !navigator.onLine;
+          el('reprint').disabled = locked || checkingAccess || !tableDetail?.canPrint || !boxReachable;
         }
         function render() {
           if (!state) return;
@@ -1230,7 +1314,7 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           el('clearDraft').disabled = locked;
           const action = primaryAction(!!pending(), busy, draft.lines.length > 0, checkingPending);
-          el('send').disabled = action.disabled;
+          el('send').disabled = action.disabled || (checkingAccess && !pending());
           el('send').hidden = false;
           el('send').textContent = action.label;
           el('checkPending').disabled = checkingPending || busy;
@@ -1246,8 +1330,8 @@ export const waiterHtml = String.raw`<!doctype html>
             el('send').hidden = stage !== 'review' || !tableDetail?.canPrint;
             el('confirmOnly').hidden = stage !== 'review';
             el('send').textContent = busy ? 'Procesando…' : 'Elegir qué imprimir';
-            el('send').disabled = action.disabled || changed || !tableDetail?.canPrint || !navigator.onLine;
-            el('confirmOnly').disabled = action.disabled || changed || !navigator.onLine;
+            el('send').disabled = checkingAccess || action.disabled || changed || !tableDetail?.canPrint || !boxReachable;
+            el('confirmOnly').disabled = checkingAccess || action.disabled || changed || !boxReachable;
             el('send').onclick = () => askPrint('confirm');
             if (changed && tableDetail && draft.lines.length)
               setMsg('appMessage', 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.', 'warn');
@@ -1515,11 +1599,18 @@ export const waiterHtml = String.raw`<!doctype html>
           try {
             const nextState = await readSessionWithMenu(live, signal);
             if (!nextState || !live()) return;
+            if (deviceWasReplaced()) { replaceTab(); return; }
             state = nextState;
+            checkingAccess = false;
+            // A fresh, authorized POS reply is stronger than a stale offline
+            // hint. Never use this signal to replay a write.
+            boxReachable = true;
             const nextDevice = {...device, tenantId, terminalId, waiterId: state.waiter?.id, cashSessionId: state.cashSessionId,
-              generation: device?.generation || newRequestId()};
-            if (safeSet(localStorage, DEVICE_KEY, JSON.stringify(nextDevice))) {
-              device = nextDevice;
+              restored: device?.restored ?? (!token && !device?.generation),
+              invitationHash: invitationHash || device?.invitationHash, generation: device?.generation || newRequestId()};
+            device = nextDevice;
+            const markerSaved = safeSet(localStorage, DEVICE_KEY, JSON.stringify(nextDevice));
+            if (markerSaved) {
               safeSet(sessionStorage, TAB_GENERATION, nextDevice.generation);
             }
             resumeDelay = 3000;
@@ -1555,7 +1646,8 @@ export const waiterHtml = String.raw`<!doctype html>
             tableDetail = null; tableError = ''; detailVersion++;
             el('connection').textContent = 'En línea';
             el('connection').dataset.state = 'online';
-            if (!draftUnsaved) el('appMessage').hidden = true;
+            if (!markerSaved) setMsg('appMessage', 'El navegador no permite guardar datos. Habilitá el almacenamiento antes de confirmar pedidos.', 'warn');
+            else if (!draftUnsaved) el('appMessage').hidden = true;
             render();
             if (state.waiterTableWorkflow && draft.tableId) void loadTable();
             const p = pending();
@@ -1566,7 +1658,8 @@ export const waiterHtml = String.raw`<!doctype html>
             const occupied = isBusyResponse(e);
             el('connection').textContent = occupied ? 'Caja ocupada' : 'Desconectado';
             el('connection').dataset.state = 'offline';
-            setMsg('appMessage', occupied ? 'Caja está ocupada. Tu pedido sigue guardado y volveremos a consultar.' : 'Sin conexión con caja. Tu pedido sigue guardado. Vamos a reconectar.', 'warn');
+            setMsg('appMessage', checkingAccess ? 'Estamos verificando tu acceso con caja. Conservamos tu pedido; no repitas el envío.'
+              : occupied ? 'Caja está ocupada. Tu pedido sigue guardado y volveremos a consultar.' : 'Sin conexión con caja. Tu pedido sigue guardado. Vamos a reconectar.', 'warn');
             if (!challengeId && (token || device)) {
               if (!state) {
                 el('pairing').hidden = false;
@@ -1753,7 +1846,7 @@ export const waiterHtml = String.raw`<!doctype html>
         el('confirmOnly').onclick = () => sendBatch('NONE');
         el('reprint').onclick = () => askPrint('copy');
         function askPrint(kind) {
-          if (!tableDetail?.canPrint || pending() || busy || !navigator.onLine) return;
+          if (!tableDetail?.canPrint || pending() || busy || !boxReachable) return;
           const canPrintAdded = kind !== 'copy' || tableDetail.canPrintLast !== false;
           printIntent = { kind, tableId: draft.tableId, orderId: tableDetail.orderId, scope: canPrintAdded ? 'ADDED' : 'FULL' };
           el('printTableName').textContent = 'Impresión · ' + el('stageTable').textContent;
@@ -1785,7 +1878,7 @@ export const waiterHtml = String.raw`<!doctype html>
           const intent = printIntent;
           printIntent = null;
           el('printDialog').close();
-          if (!intent || busy || pending() || !navigator.onLine || !tableDetail?.canPrint || draft.tableId !== intent.tableId || tableDetail.orderId !== intent.orderId) return;
+          if (!intent || busy || pending() || !boxReachable || !tableDetail?.canPrint || draft.tableId !== intent.tableId || tableDetail.orderId !== intent.orderId) return;
           if (intent.kind === 'confirm') return sendBatch(scope);
           const key = DRAFT_KEY + ':copy:' + intent.orderId + ':' + scope;
           const requestId = safeGet(sessionStorage, key) || newRequestId();
@@ -1814,9 +1907,9 @@ export const waiterHtml = String.raw`<!doctype html>
             if (state?.waiterTableWorkflow) stageFocus(activeStage() === 'catalog' ? 'catalogTitle' : activeStage() === 'tables' ? 'tablesTitle' : 'tableTitle');
           }
         };
-        el('reconnect').onclick = resume;
+        el('reconnect').onclick = reconnectNow;
         el('closeSession').onclick = () => el('sessionDialog').close();
-        el('sessionRefresh').onclick = () => { el('sessionDialog').close(); void resume(); };
+        el('sessionRefresh').onclick = () => { el('sessionDialog').close(); reconnectNow(); };
         // A transport error says nothing about the durable order. Only query
         // its status automatically; a new submission always needs a human.
         function recoverPending(record, error) {
@@ -1826,20 +1919,20 @@ export const waiterHtml = String.raw`<!doctype html>
             'Tu pedido está guardado. Consultaremos si llegó. No lo envíes de nuevo.');
           clearTimeout(pendingTimer);
           pendingTimer = setTimeout(() => {
-            if (state && !document.hidden && navigator.onLine && !busy && pending()?.requestId === record.requestId)
+            if (state && !document.hidden && boxReachable && !busy && pending()?.requestId === record.requestId)
               void checkPending();
           }, retryDelay(error, pendingDelay));
           pendingDelay = Math.min(15000, pendingDelay * 2);
         }
         async function sendBatch(printMode) {
-          if (!state || busy || pending() || !draft.lines.length) return;
+          if (!state || checkingAccess || busy || pending() || !draft.lines.length) return;
           if (state.waiterTableWorkflow && draftChangedElsewhere()) {
             restoreDraft();
             setMsg('appMessage', 'El pedido cambió en otra pestaña. Revisalo antes de confirmar.', 'warn');
             void loadTable();
             return;
           }
-          if (state.waiterTableWorkflow && (activeStage() !== 'review' || !navigator.onLine || !tableDetail ||
+          if (state.waiterTableWorkflow && (activeStage() !== 'review' || !boxReachable || !tableDetail ||
               tableDetail.tableId !== draft.tableId || (tableDetail.orderId || null) !== draft.expectedOrderId ||
               !['NONE','FULL','ADDED'].includes(printMode) || (printMode !== 'NONE' && !tableDetail.canPrint))) return;
           if (
@@ -2176,7 +2269,7 @@ export const waiterHtml = String.raw`<!doctype html>
           try {
             await rpc('waiter.revoke');
           } catch (e) {
-            if (!accessEnded(e)) {
+            if (!accessEnded(e) || e.sessionStatus === 'missing') {
               setMsg('appMessage', 'No se confirmó la desvinculación. Reintentá con conexión o revocá el acceso desde caja.', 'warn');
               return;
             }
@@ -2184,26 +2277,35 @@ export const waiterHtml = String.raw`<!doctype html>
           endAccess('Dispositivo desvinculado. Escaneá un QR nuevo para volver a ingresar.');
         };
         let resumeRead = null, resumeTimer = null, resumeDelay = 3000;
-        function suspendSessionRead() {
+        function cancelResumeTimer() {
           clearTimeout(resumeTimer);
+          resumeTimer = null;
+        }
+        function suspendSessionRead() {
+          cancelResumeTimer();
           clearTimeout(tableTimer); clearTimeout(pendingTimer);
           // Never abort or replay a pairing, order, print or revoke on wake.
           resumeRead?.abort();
           resumeRead = null;
         }
         function scheduleResume() {
-          clearTimeout(resumeTimer);
-          if (!document.hidden) {
-            resumeTimer = setTimeout(resume, resumeDelay);
+          // Repeated table/receipt errors must not push the first check further away.
+          if (resumeTimer === null && !document.hidden && canResume()) {
+            resumeTimer = setTimeout(() => {
+              resumeTimer = null;
+              void resume();
+            }, resumeDelay);
             resumeDelay = Math.min(30000, resumeDelay * 2);
           }
         }
         async function resume({ paired = false } = {}) {
-          if (resumeRead || pairPending || tabReplaced || challengeId || !(token || device || canDiscoverSession)) return;
-          clearTimeout(resumeTimer);
+          if (resumeRead || !canResume()) return;
+          cancelResumeTimer();
           const read = new AbortController();
           resumeRead = read;
           if (!state) {
+            el('connection').textContent = 'Reconectando';
+            el('pairTitle').textContent = 'Recuperando tu sesión';
             el('pairForm').hidden = true; el('pairGuide').hidden = true;
             el('retrySession').hidden = true;
             setMsg('pairMessage', paired ? 'PIN aceptado. Cargando tus mesas…' : 'Reconectando con caja…');
@@ -2228,18 +2330,34 @@ export const waiterHtml = String.raw`<!doctype html>
             await refresh(read.signal);
           } finally { if (resumeRead === read) resumeRead = null; }
         }
-        el('retrySession').onclick = resume;
+        function reconnectNow() {
+          if (!canResume() || document.hidden) return;
+          // A manual refresh or network handoff must not wait on the old connection.
+          resumeRead?.abort();
+          resumeRead = null;
+          resumeDelay = 3000;
+          void resume();
+        }
+        el('retrySession').onclick = () => challengeId ? void start() : reconnectNow();
         window.addEventListener('offline', () => {
+          boxReachable = false;
           suspendSessionRead();
-          if (!state) return;
-          if (el('printDialog').open) el('printDialog').close();
+          if (!canResume()) return;
+          // Some phones miss the matching online event after sleep or a Wi-Fi handoff.
+          scheduleResume();
           el('connection').textContent = 'Sin conexión';
           el('connection').dataset.state = 'offline';
+          if (!state) {
+            el('retrySession').hidden = false;
+            setMsg('pairMessage', 'Sin conexión. Vamos a volver a comprobar tu sesión con caja.', 'warn');
+            return;
+          }
+          if (el('printDialog').open) el('printDialog').close();
           setMsg('appMessage', pending() ? 'Sin conexión. Consultá el estado cuando vuelva la conexión; no repitas el envío.' :
             'Sin conexión. Conservá el borrador y esperá a recuperar la conexión para confirmar.', 'warn');
           render();
         });
-        window.addEventListener('online', resume);
+        window.addEventListener('online', reconnectNow);
         window.addEventListener('pagehide', suspendSessionRead);
         window.addEventListener('pageshow', e => { if (e.persisted) void resume(); });
         document.addEventListener('visibilitychange', () => { if (document.hidden) suspendSessionRead(); else void resume(); });
@@ -2251,11 +2369,32 @@ export const waiterHtml = String.raw`<!doctype html>
               const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(challengeId));
               invitationHash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
             }
-            if (invitationHash && device?.invitationHash === invitationHash && device.tenantId === tenantId && device.terminalId === terminalId) {
+            let sameInvitation = invitationHash && device?.invitationHash === invitationHash &&
+              device.tenantId === tenantId && device.terminalId === terminalId;
+            if (invitationHash && !device?.invitationHash) {
+              // A mobile browser can evict JS storage but retain the HttpOnly cookie.
+              // Never infer the waiter from the terminal alone or send the raw QR.
+              el('retrySession').hidden = true;
+              el('pairForm').hidden = true;
+              try {
+                const scope = await readWithAuthCheck(
+                  () => request('/session', { headers: { 'X-Waiter-Invitation': invitationHash } }),
+                  () => !!challengeId && !pairPending && !tabReplaced,
+                );
+                sameInvitation = scope.invitationMatches === true && scope.tenantId === tenantId && scope.terminalId === terminalId;
+                if (sameInvitation) device = { tenantId, terminalId, invitationHash, cashSessionId: scope.cashSessionId };
+              } catch (error) {
+                if (!accessEnded(error)) {
+                  el('retrySession').hidden = false;
+                  setMsg('pairMessage', 'Si ya te vinculaste, reintentá la conexión antes de ingresar el PIN.', 'warn');
+                }
+              }
+            }
+            if (sameInvitation) {
               challengeId = '';
             } else {
-              token = ''; device = null;
-              safeRemove(sessionStorage, TOKEN_KEY);
+              // Just viewing another invitation must not discard a still-valid tab.
+              token = '';
               el('pairGuide').hidden = false; el('pairForm').hidden = false;
               return;
             }
