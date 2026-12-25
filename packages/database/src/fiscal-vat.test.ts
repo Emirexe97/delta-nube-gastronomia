@@ -152,7 +152,13 @@ test("subir de v66 no rellena IVA de ventas históricas con el catálogo actual"
   const result = repo.reviewFiscalOrder(request);
   assert.equal(result.vat?.status, "INCOMPLETE");
   assert.equal(result.amountMinor, original.totalMinor);
-  assert.deepEqual(repo.getOrder(orderId), original);
+  // v66 payments predate operator snapshots. Compare every historical field
+  // and require the migrated order to leave that name absent.
+  assert.ok(original.payments[0]?.operatorName);
+  assert.deepEqual(repo.getOrder(orderId), {
+    ...original,
+    payments: original.payments.map(({ operatorName: _, ...payment }) => payment),
+  });
   assert.deepEqual(repo.db.prepare("PRAGMA foreign_key_check").all(), []);
 });
 

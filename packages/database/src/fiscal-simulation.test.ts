@@ -271,7 +271,13 @@ test("actualiza una base v67 sin inventar ensayos para ventas previas", (t) => {
         .get(),
       0,
     );
-    assert.deepEqual(reopened.getOrder(input.orderId), order);
+    // The fixture records today's operator, but v67 had no name snapshot.
+    // The migration must not attribute old payments to the current operator.
+    assert.ok(order.payments[0]?.operatorName);
+    assert.deepEqual(reopened.getOrder(input.orderId), {
+      ...order,
+      payments: order.payments.map(({ operatorName: _, ...payment }) => payment),
+    });
     assert.deepEqual(reopened.db.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     reopened.close();
