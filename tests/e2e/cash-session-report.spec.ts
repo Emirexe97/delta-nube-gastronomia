@@ -64,14 +64,54 @@ async function capturedPrintDocument() {
 
 const capturedPrintHtml = async () => (await capturedPrintDocument()).replaceAll("&nbsp;", " ");
 
-// Compare the entire rendered ticket (styles, sections, amounts and metadata).
-// Only the moment of dispatch is expected to differ from opening the preview.
-function withoutPrintTime(html: string) {
-  return html.replaceAll("&nbsp;", " ").replace(/(<strong>Impreso:<\/strong>)[^<]*/, "$1");
-}
+const normalizeDocument = (html: string) => html.replaceAll("&nbsp;", " ");
 
 const ticketPreview = () => page.frameLocator('iframe[title="Vista previa del ticket"]');
 const previewDocument = () => ticketPreview().locator("html").evaluate((el) => el.outerHTML);
+
+async function expectTicketPaperGeometry(paper: "58mm" | "80mm") {
+  await expect(ticketPreview().locator(".sales-summary")).toBeVisible();
+  const geometry = await ticketPreview().locator("html").evaluate((html) => {
+    const doc = html.ownerDocument;
+    const paperBox = html.getBoundingClientRect();
+    const bodyBox = doc.body.getBoundingClientRect();
+    return {
+      paperWidth: paperBox.width,
+      bodyWidth: bodyBox.width,
+      left: bodyBox.left - paperBox.left,
+      right: paperBox.right - bodyBox.right,
+      top: bodyBox.top - paperBox.top,
+      bottom: paperBox.bottom - bodyBox.bottom,
+      centerOffset: (paperBox.left + paperBox.right) / 2 - doc.documentElement.clientWidth / 2,
+      scrollWidth: doc.documentElement.scrollWidth,
+      viewportWidth: doc.documentElement.clientWidth,
+    };
+  });
+  const mmToPx = 96 / 25.4;
+  const width = paper === "80mm" ? 72 : 58;
+  const margin = paper === "80mm" ? 1.5 : 2;
+  const usefulWidth = paper === "80mm" ? 69 : 54;
+  const near = (actual: number, expected: number) =>
+    expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+  near(geometry.paperWidth, width * mmToPx);
+  near(geometry.bodyWidth, usefulWidth * mmToPx);
+  for (const edge of [geometry.left, geometry.right, geometry.top, geometry.bottom])
+    near(edge, margin * mmToPx);
+  near(geometry.centerOffset, 0);
+  expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth + 1);
+
+  // The sandboxed frame may finish layout before the hidden Electron window paints it.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  const image = await app.evaluate(async ({ BrowserWindow }) =>
+    (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage()).toPNG().toString("base64"),
+  );
+  await writeFile(test.info().outputPath(`personalizado-${paper}.png`), Buffer.from(image, "base64"));
+}
 
 test("pagina los cierres sin perder el informe del turno seleccionado", async () => {
   await launch();
@@ -190,9 +230,9 @@ test("paga el envío desde Repartidores y lo descuenta en cierre, historial y ti
   ).toBeVisible();
   await report.getByRole("button", { name: "Imprimir informe" }).click();
   const directTicket = await capturedPrintHtml();
-  expect(directTicket).toContain("Movimientos de efectivo");
-  expect(directTicket).toContain("Total envíos y rendiciones (1)");
-  expect(directTicket).toContain("Esperado sin cambio");
+  expect(directTicket).toContain("Movimientos en efectivo");
+  expect(directTicket).toContain("Envíos y rendiciones (1)");
+  expect(directTicket).toContain("Contado en caja");
   expect(
     await app.evaluate(({ app }) => (app as any).__capturedPrintCount),
   ).toBe(1);
@@ -282,9 +322,9 @@ test("previsualiza el informe sin cerrar y lo conserva en el historial al cerrar
   await printModal.getByRole("button", { name: "Imprimir ticket" }).click();
 
   const printedTicket = await capturedPrintHtml();
-  expect(printedTicket).toContain(`INFORME DE CAJA #${setup.sessionNumber}`);
-  expect(printedTicket).toContain("Resumen");
-  expect(printedTicket).toContain("Pedidos");
+  expect(printedTicket).toContain(`Informe provisorio #${setup.sessionNumber}`);
+  expect(printedTicket).toContain("Total vendido");
+  expect(printedTicket).toContain("1 pedido · Todos los medios de pago");
   expect(printedTicket).toMatch(/font-family\s*:\s*[^;]*(Verdana|Arial)/i);
   expect(printedTicket).toMatch(/body\{[^}]*font-weight:400/i);
   expect(printedTicket).toMatch(
@@ -370,13 +410,14 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
       ...data.settings,
       printing: {
         ...data.settings.printing,
-        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false },
+        bill: { ...data.settings.printing.bill, mode: "SYSTEM_DIALOG", autoPaper: false, paperWidth: "80mm" },
       },
     });
     return {
       sessionNumber: session.number,
       total: withItem.totalMinor,
       tableNumber: 15,
+      productName: withItem.items[0].productNameSnapshot,
     };
   });
 
@@ -403,22 +444,58 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
     printModal.getByText("Resumen de ventas", { exact: true }),
   ).toBeVisible();
   await expect(printModal.getByText("Arqueo de caja")).toBeVisible();
-  await expect(printModal.getByText("Por tipo (canales)")).toBeVisible();
+  await expect(printModal.getByText("Movimientos en efectivo", { exact: true })).toBeVisible();
   await expect(
     printModal.getByText("Por medio de pago", { exact: true }),
   ).toBeVisible();
 
-  await expect(printModal.getByRole("checkbox")).toHaveCount(5);
+  const bestSellers = printModal.getByRole("checkbox", { name: /Más vendidos/ });
+  await expect(printModal.getByRole("checkbox")).toHaveCount(13);
+  const managementTitles = [
+    "Mayor facturación",
+    "Reposición prioritaria",
+    "Horarios pico",
+    "Consumo por mesa",
+    "Control de anulaciones",
+    "Comparativa semanal",
+  ];
+  for (const title of managementTitles) {
+    await expect(printModal.getByRole("checkbox", { name: title })).not.toBeChecked();
+    await expect(ticketPreview().getByRole("heading", { name: title, exact: true })).toHaveCount(0);
+  }
+  await expect(printModal.getByRole("checkbox", { name: "Comparativa semanal" })).toBeDisabled();
+  const availableCount = await printModal.locator("input[type=checkbox]:enabled").count();
+  await expect(bestSellers).not.toBeChecked();
+  await expect(ticketPreview().locator(".top-products")).toHaveCount(0);
   await expect(
     printModal.locator("input[type='checkbox']:checked"),
   ).toHaveCount(0);
   await expect(ticketPreview().locator(".sales-summary")).toBeVisible();
+  await expect(ticketPreview().getByText(`Informe provisorio #${setup.sessionNumber}`, { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Efectivo esperado", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Contado en caja", { exact: true })).toHaveCount(0);
+  await expect(ticketPreview().getByText("Total vendido", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Ticket promedio", { exact: true })).toHaveCount(0);
+  await expect(ticketPreview().getByText("Ventas por canal", { exact: true })).toHaveCount(0);
   await expect(ticketPreview().getByText(/Total Administrador:/)).toHaveCount(0);
+  await expectTicketPaperGeometry("80mm");
 
   await printModal.getByRole("button", { name: "Todas", exact: true }).click();
   await expect(
     printModal.locator("input[type='checkbox']:checked"),
-  ).toHaveCount(5);
+  ).toHaveCount(availableCount);
+  await expect(printModal.locator("input[type=checkbox]:disabled:checked")).toHaveCount(0);
+  await expect(ticketPreview().locator(".top-products .row")).toHaveCount(1);
+  for (const title of managementTitles) {
+    const option = printModal.getByRole("checkbox", { name: title });
+    const heading = ticketPreview().getByRole("heading", { name: title, exact: true });
+    if (await option.isEnabled()) await expect(heading).toBeVisible();
+    else await expect(heading).toHaveCount(0);
+  }
+  await printModal.getByRole("button", { name: "Solo obligatorias", exact: true }).click();
+  await expect(bestSellers).not.toBeChecked();
+  await expect(ticketPreview().locator(".top-products")).toHaveCount(0);
+  await bestSellers.check();
   await printModal
     .getByRole("button", { name: "Cancelar", exact: true })
     .click();
@@ -427,18 +504,47 @@ test("permite seleccionar secciones del informe y desglosa mesas por mozo con vi
     printModal.locator("input[type='checkbox']:checked"),
   ).toHaveCount(0);
 
+  await bestSellers.check();
+  const top = ticketPreview().locator(".top-products .row");
+  await expect(top.locator("span")).toHaveText(`1. ${setup.productName}`);
+  await expect(top.locator("strong")).toHaveText("2");
+  await expect(ticketPreview().getByText("Por producto", { exact: true })).toHaveCount(0);
+
   await printModal
     .locator("label", { hasText: "Por mozo" })
     .locator("input[type='checkbox']")
     .check();
 
   await expect(ticketPreview().getByText("Total Administrador:")).toBeVisible();
+  await expect(ticketPreview().getByText("Ticket promedio", { exact: true })).toHaveCount(0);
+  await printModal.locator("label", { hasText: "Indicadores de venta" })
+    .getByRole("checkbox").check();
+  await expect(ticketPreview().getByText("Ticket promedio", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Ventas por canal", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Descuentos", { exact: true })).toHaveCount(0);
+  await expect(ticketPreview().getByText("Devoluciones", { exact: true })).toHaveCount(0);
+  // Each management section is independent: selecting one must not add the others.
+  const selected = new Set<string>();
+  for (const title of ["Mayor facturación", "Horarios pico", "Consumo por mesa", "Control de anulaciones"]) {
+    const option = printModal.getByRole("checkbox", { name: title });
+    await expect(option).toBeEnabled();
+    await option.check();
+    selected.add(title);
+    for (const name of managementTitles) {
+      const heading = ticketPreview().getByRole("heading", { name, exact: true });
+      if (selected.has(name)) await expect(heading).toBeVisible();
+      else await expect(heading).toHaveCount(0);
+    }
+  }
+  await expect(ticketPreview().getByText("Sin anulaciones", { exact: true })).toBeVisible();
   const customized = await previewDocument();
   await printModal.getByRole("button", { name: "Imprimir ticket" }).click();
 
   const printedTicket = await capturedPrintHtml();
-  expect(withoutPrintTime(printedTicket)).toBe(withoutPrintTime(customized));
-  expect(printedTicket).toContain(`INFORME DE CAJA #${setup.sessionNumber}`);
+  expect(normalizeDocument(printedTicket)).toBe(normalizeDocument(customized));
+  expect(printedTicket).toContain(`Informe provisorio #${setup.sessionNumber}`);
+  expect(printedTicket).toContain("Más vendidos");
+  for (const title of selected) expect(printedTicket).toContain(`>${title}</h3>`);
   expect(printedTicket).toContain("Por mozo");
   expect(printedTicket).toContain("Mesa 15");
   expect(printedTicket).toContain("Total Administrador:");
@@ -550,19 +656,23 @@ test("separa el cambio final del efectivo neto en revisión, historial e informe
   const printModal = page.getByRole("dialog", {
     name: "Imprimir informe de caja",
   });
-  for (const value of ["$ 4.500", "$ 4.400", "$ 1.500"]) {
-    await expect(ticketPreview().getByText(value, { exact: true })).toBeVisible();
+  await expect(printModal.getByRole("checkbox", { name: /Más vendidos/ })).toBeDisabled();
+  for (const [label, value] of [
+    ["Efectivo esperado", "$ 6.000"], ["Contado en caja", "$ 5.900"],
+    ["Cambio que queda", "$ 1.500"], ["Efectivo a retirar", "$ 4.400"],
+  ]) {
+    await expect(ticketPreview().getByText(label, { exact: true }).locator("..")).toContainText(value);
   }
-  await expect(ticketPreview().getByText(/-\s*\$\s*100/)).toBeVisible();
   await expect(ticketPreview().locator(".result-status")).toHaveText("Faltante");
+  await expect(ticketPreview().locator(".result-status").locator("..").locator("strong")).toHaveText("$ 100");
   const finalPreview = await previewDocument();
   await printModal.getByRole("button", { name: "Imprimir ticket" }).click();
   const printedTicket = await capturedPrintHtml();
-  expect(withoutPrintTime(printedTicket)).toBe(withoutPrintTime(finalPreview));
-  for (const value of ["$ 4.500", "$ 4.400", "$ 1.500"]) {
+  expect(normalizeDocument(printedTicket)).toBe(normalizeDocument(finalPreview));
+  for (const value of ["$ 6.000", "$ 5.900", "$ 4.400", "$ 1.500"]) {
     expect(printedTicket).toContain(value);
   }
-  expect(printedTicket).toMatch(/-\s*\$\s*100/);
+  expect(printedTicket).toContain("Motivo del cierre:");
   expect(
     app
       .windows()
@@ -618,6 +728,17 @@ test("cierre personalizado: el ticket filtrado coincide con la vista previa en e
   await page.getByRole("button", { name: "Historial", exact: true }).click();
   await page.getByRole("button", { name: "Ver informe", exact: true }).click();
   const report = page.getByRole("dialog", { name: "Informe de caja" });
+  await report.getByRole("combobox", { name: "Medio de pago" }).selectOption("CASH");
+  await report.getByRole("button", { name: "Aplicar", exact: true }).click();
+  await report.getByRole("button", { name: "Personalizar ticket" }).click();
+  const paymentFiltered = page.getByRole("dialog", { name: "Imprimir informe de caja" });
+  await expect(paymentFiltered.getByRole("checkbox", { name: "Control de anulaciones" })).toBeDisabled();
+  await expect(paymentFiltered.getByRole("checkbox", { name: "Comparativa semanal" })).toBeDisabled();
+  await paymentFiltered.getByRole("button", { name: "Todas", exact: true }).click();
+  await expect(paymentFiltered.locator("input[type=checkbox]:disabled:checked")).toHaveCount(0);
+  await expect(ticketPreview().getByRole("heading", { name: "Control de anulaciones", exact: true })).toHaveCount(0);
+  await paymentFiltered.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await report.getByRole("combobox", { name: "Medio de pago" }).selectOption("");
   await report.getByRole("combobox", { name: "Tipo de pedido" }).selectOption("TAKEAWAY");
   await report.getByRole("button", { name: "Aplicar", exact: true }).click();
   await report.getByRole("button", { name: "Personalizar ticket" }).click();
@@ -626,14 +747,17 @@ test("cierre personalizado: el ticket filtrado coincide con la vista previa en e
   await custom.getByRole("button", { name: "Todas", exact: true }).click();
   const ticket = ticketPreview();
   await expect(ticket.getByText("Detalle de pedidos", { exact: true })).toBeVisible();
-  await expect(ticket.locator(".notice")).toContainText("Para retirar");
-  await expect(ticket.locator(".result-status")).toHaveText("Cuadra");
+  await expect(ticket.locator(".top-products .row strong")).toHaveText("2");
+  await expect(ticket.getByText("Ventas filtradas", { exact: true }).first()).toBeVisible();
+  await expect(ticket.getByText("El arqueo corresponde al turno completo.", { exact: true })).toBeVisible();
+  await expect(ticket.locator(".result-status")).toHaveText("Coincide con lo esperado");
+  await expect(ticket.getByText("Efectivo esperado", { exact: true })).toHaveCount(0);
   const html = await previewDocument();
   expect(html).toContain("size:58mm auto");
-  await page.screenshot({ path: info.outputPath("personalizado-58mm.png") });
+  await expectTicketPaperGeometry("58mm");
   await custom.getByRole("button", { name: "Imprimir ticket", exact: true }).click();
   const printed = await capturedPrintDocument();
-  expect(withoutPrintTime(printed)).toBe(withoutPrintTime(html));
+  expect(normalizeDocument(printed)).toBe(normalizeDocument(html));
   await writeFile(info.outputPath("impresion-58mm.html"), "<!doctype html>" + printed);
   expect(await app.evaluate(({ app }) => (app as any).__capturedPrintCount)).toBe(1);
 });
@@ -808,12 +932,12 @@ test("mantiene listas extensas del informe desplazables y conserva el encabezado
     path: previewImagePath,
     contentType: "image/png",
   });
-  const previewText = await ticketPreview().locator("body").innerText();
-  expect(previewText.indexOf("RESUMEN DE VENTAS")).toBeGreaterThanOrEqual(0);
-  expect(previewText.indexOf("RESULTADO DEL CIERRE")).toBeGreaterThan(
-    previewText.indexOf("RESUMEN DE VENTAS"),
+  const previewText = await ticketPreview().locator("body").textContent() ?? "";
+  expect(previewText.indexOf("Movimientos en efectivo")).toBeGreaterThanOrEqual(0);
+  expect(previewText.indexOf("Total vendido")).toBeGreaterThan(
+    previewText.indexOf("Movimientos en efectivo"),
   );
-  await expect(ticketPreview().getByText("Gastos", { exact: true })).toBeVisible();
+  await expect(ticketPreview().getByText("Gastos en efectivo (1)", { exact: true })).toBeVisible();
   expect(seeded.orderNumbers).toHaveLength(31);
   expect(seeded.sessionNumber).toBeGreaterThan(0);
 });

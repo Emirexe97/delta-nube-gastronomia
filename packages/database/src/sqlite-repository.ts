@@ -1,4 +1,6 @@
 import { driverRemuneration, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
+import { cashRestockAlerts, cashWeeklyComparison, canCompareCashSession } from "@gastronomy/domain";
+import { priorOwnerPaceDates } from "@gastronomy/contracts";
 import { reconcileLegacyPrices } from "./legacy-product-prices";
 import type { AuditLogInput, CashHistoryInput, CustomerProfileInput, OwnerPaceInput, OwnerExceptionsInput } from "@gastronomy/contracts";
 import { tableOrderBy, tableSortKey } from "./table-order";
@@ -12806,6 +12808,16 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       scopedOrderMoney.set(String(p.order_id), entry);
     }
     const paidIds = [...scopedOrderMoney.keys()];
+    // Attribute cancellations to when they occurred, not when the order was taken.
+    // A deleted empty table is not a commercial cancellation. Neither has a tender.
+    const cancelledIds = detailAvailable && !effectiveFilters.paymentMethodCode
+      ? (this.db.prepare(`SELECT o.id FROM orders o
+          WHERE o.lifecycle_status='CONFIRMED' AND o.operational_status='CANCELLED'
+            AND o.cancelled_at >= ? AND o.cancelled_at <= ?
+            AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity_type='ORDER'
+              AND a.entity_id=o.id AND a.action='ORDER_EMPTY_CANCELLED')`)
+          .all(session.openedAt, session.closedAt ?? nowIso()) as Row[]).map(row => String(row.id))
+      : undefined;
     const allRows = detailAvailable
       ? (this.db
           .prepare(
@@ -12816,7 +12828,9 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     // Preserve each view's ordering, but materialize their union just once.
     const detailIds = allRows.map(row => String(row.id));
     const inDetail = new Set(detailIds);
-    const missingRows = this.orderRowsByIds(paidIds.filter(id => !inDetail.has(id)));
+    const missingRows = this.orderRowsByIds(
+      [...paidIds, ...(cancelledIds ?? [])].filter(id => !inDetail.has(id)),
+    );
     const categoryByItem = new Map<string, string>();
     const dtos = this.loadOrderDtos([...allRows, ...missingRows], categoryByItem);
     const byId = new Map(dtos.map(order => [order.id, order]));
@@ -13011,8 +13025,51 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       }
     }
     const movements = session.movements ?? [];
+    let restockAlerts: CashSessionReportDto["restockAlerts"];
+    if (detailAvailable && this.getSettings().stockEnabled) {
+      const soldIds = [...byProduct.values()].flatMap(product =>
+        product.productId && product.quantity > 0 ? [product.productId] : [],
+      );
+      const products = this.db.prepare(`
+        SELECT p.id, p.name, p.stock_minor AS stockMinor, p.stock_min_minor AS stockMinMinor,
+          p.stock_critical_minor AS stockCriticalMinor
+        FROM products p JOIN categories c ON c.id = p.category_id
+        WHERE p.id IN (SELECT value FROM json_each(?)) AND p.active = 1 AND c.active = 1
+          AND c.stock_control_enabled = 1 AND p.stock_minor IS NOT NULL
+      `).all(JSON.stringify(soldIds)) as Parameters<typeof cashRestockAlerts>[0];
+      restockAlerts = cashRestockAlerts(products);
+    }
+    let weeklyComparison: CashSessionReportDto["weeklyComparison"];
+    if (detailAvailable && canCompareCashSession(session, filters)) {
+      const dates = priorOwnerPaceDates(session.businessDate);
+      const history = this.db.prepare(`
+        SELECT id, business_date AS businessDate, opened_at AS openedAt, closed_at AS closedAt
+        FROM cash_sessions WHERE status = 'CLOSED' AND business_date IN (SELECT value FROM json_each(?))
+      `).all(JSON.stringify(dates)) as Parameters<typeof cashWeeklyComparison>[2];
+      weeklyComparison = cashWeeklyComparison(session, filters, history, (id) => {
+        const amounts = new Map<string, number>();
+        for (const payment of this.reportOrderPayments(id)) {
+          const orderId = String(payment.order_id);
+          amounts.set(orderId, (amounts.get(orderId) ?? 0) + Number(payment.net_minor));
+        }
+        return [...amounts.values()].reduce((sum, amount) => sum + Math.max(0, amount), 0);
+      });
+    }
+    let cancellations: CashSessionReportDto["cancellations"];
+    if (cancelledIds) {
+      const cancelledOrders = cancelledIds
+        .map(id => requireRow(byId.get(id), "El pedido anulado no existe."))
+        .filter(matches);
+      cancellations = {
+        count: cancelledOrders.length,
+        amountMinor: cancelledOrders.reduce((sum, order) => sum + order.totalMinor, 0),
+      };
+    }
     return {
       session,
+      restockAlerts,
+      weeklyComparison,
+      cancellations,
       detailAvailable,
       retentionCutoff,
       totals: {

@@ -104,19 +104,27 @@ export function cashClosingTotals(
   };
 }
 
-/** Cash movements, not gross sales by payment method, reconcile the drawer. */
-export function cashReportBreakdown(
-  session: Pick<
-    CashSessionDto,
-    | "openingAmountMinor"
-    | "expectedAmountMinor"
-    | "cashSalesMinor"
-    | "cashIncomeMinor"
-    | "cashExpenseMinor"
-    | "cashWithdrawalMinor"
-    | "cashRefundMinor"
-    | "movements"
-  >,
+type CashReportSession = Pick<
+  CashSessionDto,
+  | "openingAmountMinor"
+  | "expectedAmountMinor"
+  | "cashSalesMinor"
+  | "cashIncomeMinor"
+  | "cashExpenseMinor"
+  | "cashWithdrawalMinor"
+  | "cashRefundMinor"
+  | "movements"
+>;
+
+type CashReportEntry = {
+  kind: CashOutflowGroupKey | "opening" | "sales" | "income" | "combined" | "retained";
+  label: string;
+  amountMinor: number;
+};
+
+/** Stable keys let the ticket attach details without matching translated labels. */
+export function cashReportEntries(
+  session: CashReportSession,
   retainedFloatMinor = 0,
 ) {
   const expenseMinor = session.cashExpenseMinor ?? 0;
@@ -139,35 +147,41 @@ export function cashReportBreakdown(
     shippingExpenseMinor >= 0 &&
     shippingExpenseMinor <= expenseMinor;
   const otherExpenseMinor = expenseMinor - shippingExpenseMinor;
-  const rows = [
-    { label: "Cambio inicial", amountMinor: session.openingAmountMinor },
-    { label: "Ventas en efectivo", amountMinor: session.cashSalesMinor ?? 0 },
+  const rows: CashReportEntry[] = [
+    { kind: "opening", label: "Cambio inicial", amountMinor: session.openingAmountMinor },
+    { kind: "sales", label: "Ventas en efectivo", amountMinor: session.cashSalesMinor ?? 0 },
     {
+      kind: "income",
       label: "Otros ingresos en efectivo",
       amountMinor: session.cashIncomeMinor ?? 0,
     },
     ...(canSeparateShipping
       ? [
           {
+            kind: "expense" as const,
             label: "Gastos y otros egresos en efectivo",
             amountMinor: otherExpenseMinor > 0 ? -otherExpenseMinor : 0,
           },
           {
+            kind: "delivery" as const,
             label: "Envíos y rendiciones en efectivo",
             amountMinor: shippingExpenseMinor > 0 ? -shippingExpenseMinor : 0,
           },
         ]
       : [
           {
+            kind: "combined" as const,
             label: "Egresos en efectivo (incluye repartidores)",
             amountMinor: -expenseMinor,
           },
         ]),
     {
+      kind: "withdrawal",
       label: "Retiros de efectivo",
       amountMinor: -(session.cashWithdrawalMinor ?? 0),
     },
     {
+      kind: "refund",
       label: "Devoluciones en efectivo",
       amountMinor: -(session.cashRefundMinor ?? 0),
     },
@@ -178,12 +192,19 @@ export function cashReportBreakdown(
     rows.reduce((sum, row) => sum + row.amountMinor, 0);
   if (otherMinor !== 0)
     rows.push({
+      kind: "adjustment",
       label: "Ajustes y otros movimientos",
       amountMinor: otherMinor,
     });
   if (retainedFloatMinor !== 0)
-    rows.push({ label: "Cambio apartado del efectivo", amountMinor: -retainedFloatMinor });
+    rows.push({ kind: "retained", label: "Cambio apartado del efectivo", amountMinor: -retainedFloatMinor });
   return rows;
+}
+
+export function cashReportBreakdown(session: CashReportSession, retainedFloatMinor = 0) {
+  return cashReportEntries(session, retainedFloatMinor).map(({ label, amountMinor }) => ({
+    label, amountMinor,
+  }));
 }
 
 export function calculateExpectedCash(

@@ -95,6 +95,8 @@ import {
   calculateOrderItemCost,
   planLegacyChannelPrices,
   resolveCustomerAccountAdjustments,
+  cashRestockAlerts,
+  cashWeeklyComparison,
 } from "@gastronomy/domain";
 
 export const DEMO_STORAGE_KEY = "delta-nube-gastronomia.demo.v5";
@@ -1275,29 +1277,17 @@ function sessionReport(
           payments: order.payments.filter((payment) => paymentSessions.get(payment.id) === session.id),
         }
       : order);
-  const orders = detailAvailable
-    ? base.filter(
-        (order) =>
-          (!filters.tableId || order.tableId === filters.tableId) &&
-          (!filters.waiterUserId ||
-            order.waiterUserId === filters.waiterUserId) &&
-          (!filters.productId ||
-            order.items.some((item) => item.productId === filters.productId)) &&
-          (!filters.categoryName ||
-            order.items.some(
-              (item) =>
-                state.data.products.find((p) => p.id === item.productId)
-                  ?.categoryName === filters.categoryName,
-            )) &&
-          (!filters.orderType || order.type === filters.orderType) &&
-          (!filters.paymentMethodCode ||
-            order.payments.some(
-              (p) => p.methodCode === filters.paymentMethodCode,
-            )) &&
-          (!filters.operationalStatus ||
-            order.operationalStatus === filters.operationalStatus),
-      )
-    : [];
+  const matchesFilters = (order: OrderDto) =>
+    (!filters.tableId || order.tableId === filters.tableId) &&
+    (!filters.waiterUserId || order.waiterUserId === filters.waiterUserId) &&
+    (!filters.productId || order.items.some((item) => item.productId === filters.productId)) &&
+    (!filters.categoryName || order.items.some((item) =>
+      state.data.products.find((p) => p.id === item.productId)?.categoryName === filters.categoryName,
+    )) &&
+    (!filters.orderType || order.type === filters.orderType) &&
+    (!filters.paymentMethodCode || order.payments.some((p) => p.methodCode === filters.paymentMethodCode)) &&
+    (!filters.operationalStatus || order.operationalStatus === filters.operationalStatus);
+  const orders = detailAvailable ? base.filter(matchesFilters) : [];
   const totals = {
     salesMinor: detailAvailable
       ? orders.reduce((n, o) => n + o.paidMinor, 0)
@@ -1384,22 +1374,22 @@ function sessionReport(
           .reduce((n, o) => n + o.paidMinor, 0)
       : (session.salesByType?.[type] ?? 0),
   }));
-  const productMap = new Map<
-    string,
-    { productId: string | null; quantity: number; amountMinor: number }
-  >();
+  const productMap = new Map<string, CashSessionReportDto["byProduct"][number]>();
   for (const o of orders)
     for (const item of o.items) {
-      const row = productMap.get(item.productNameSnapshot) ?? {
+      const key = item.productId ?? item.productNameSnapshot;
+      const row = productMap.get(key) ?? {
         productId: item.productId,
+        name: item.productNameSnapshot,
         quantity: 0,
         amountMinor: 0,
       };
       row.quantity += item.quantity;
-      row.amountMinor += item.lineTotalMinor;
-      productMap.set(item.productNameSnapshot, row);
+      // Match the native report: rank only the share collected in this session.
+      row.amountMinor += Math.round(item.lineTotalMinor * o.paidMinor / Math.max(o.totalMinor, 1));
+      productMap.set(key, row);
     }
-  const byProduct = [...productMap].map(([name, v]) => ({ name, ...v }));
+  const byProduct = [...productMap.values()];
   const categoryMap = new Map<
     string,
     { quantity: number; amountMinor: number }
@@ -1428,6 +1418,41 @@ function sessionReport(
           .reduce((n, p) => n + p.amountMinor - p.refundedMinor, 0),
       }))
     : (session.salesByPaymentMethod ?? []);
+  let restockAlerts: CashSessionReportDto["restockAlerts"];
+  if (detailAvailable && state.data.settings.stockEnabled) {
+    const soldIds = new Set(byProduct.filter(item => item.quantity > 0).map(item => item.productId));
+    const controlled = new Set(state.data.categories
+      .filter(category => category.active && category.stockControlEnabled).map(category => category.id));
+    restockAlerts = cashRestockAlerts(state.data.products.filter(product =>
+      soldIds.has(product.id) && product.active && controlled.has(product.categoryId),
+    ));
+  }
+  const weeklyComparison = detailAvailable ? cashWeeklyComparison(
+    session, filters, state.historicalSessions,
+    (id) => {
+      const candidate = state.historicalSessions.find(item => item.id === id);
+      if (!candidate) return undefined;
+      // The demo projects net payments (including change and refunds) onto each session.
+      if (candidate.salesTotalMinor != null) return candidate.salesTotalMinor;
+      if (candidate.salesByOrder) return candidate.salesByOrder.reduce((n, sale) => n + sale.amountMinor, 0);
+      if (!hasCashDetail(state, id)) return undefined;
+      return state.data.orders
+        .filter(order => order.cashSessionPaidId === id && order.paidMinor > 0 && order.operationalStatus !== "CANCELLED")
+        .reduce((sum, order) => sum + order.paidMinor, 0);
+    },
+  ) : undefined;
+  let cancellations: CashSessionReportDto["cancellations"];
+  if (detailAvailable && !filters.paymentMethodCode) {
+    const start = Date.parse(session.openedAt);
+    const end = session.closedAt ? Date.parse(session.closedAt) : Date.now();
+    const cancelledIds = new Set((state.orderEvents ?? []).filter((event) =>
+      event.action === "PEDIDO_CANCELADO" && event.cashSessionId === session.id &&
+      Date.parse(event.timestamp) >= start && Date.parse(event.timestamp) <= end,
+    ).map((event) => event.entityId));
+    const rows = state.data.orders.filter((order) => cancelledIds.has(order.id) &&
+      order.lifecycleStatus === "CONFIRMED" && order.operationalStatus === "CANCELLED" && matchesFilters(order));
+    cancellations = { count: rows.length, amountMinor: rows.reduce((sum, order) => sum + order.totalMinor, 0) };
+  }
   return outputReport({
     session,
     detailAvailable,
@@ -1439,6 +1464,9 @@ function sessionReport(
     byCategory: [...categoryMap].map(([name, v]) => ({ name, ...v })),
     byType,
     byPaymentMethod,
+    restockAlerts,
+    weeklyComparison,
+    cancellations,
     orders: detailAvailable ? orders : [],
     movements: detailAvailable
       ? state.movements

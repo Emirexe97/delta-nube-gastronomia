@@ -257,7 +257,7 @@ test("la revisión resta el cambio final elegido, no siempre el inicial", async 
 });
 
 for (const paperWidth of ["58mm", "80mm"] as const) {
-  test(`etiquetas de informe y ticket sin cambio en ${paperWidth}`, async ({}, testInfo) => {
+  test(`etiquetas de informe y ticket con diferencia en ${paperWidth}`, async ({}, testInfo) => {
     const fixture = await page.evaluate(async (paperWidth) => {
       const api = window.gastronomy;
       const data = await api.bootstrap();
@@ -318,9 +318,17 @@ for (const paperWidth of ["58mm", "80mm"] as const) {
       name: "Imprimir informe de caja",
       exact: true,
     });
-    await expect(
-      print.frameLocator('iframe[title="Vista previa del ticket"]').getByText("Esperado sin cambio", { exact: true }).locator(".."),
-    ).toContainText(formatMoney(450_000));
+    const ticket = print.frameLocator('iframe[title="Vista previa del ticket"]');
+    for (const [label, amount] of [
+      ["Efectivo esperado", 600_000],
+      ["Contado en caja", 590_000],
+      ["Cambio que queda", 150_000],
+      ["Efectivo a retirar", 440_000],
+    ] as const) {
+      await expect(ticket.getByText(label, { exact: true }).locator(".."))
+        .toContainText(formatMoney(amount));
+    }
+    await expect(ticket.locator(".result-status")).toHaveText("Faltante");
     await print
       .getByRole("button", { name: "Imprimir ticket", exact: true })
       .click();
@@ -336,8 +344,10 @@ for (const paperWidth of ["58mm", "80mm"] as const) {
     );
     const preview = await openTicketInspector(printedTicket);
     for (const [label, amount] of [
-      ["Esperado sin cambio", 450_000],
-      ["Contado sin cambio", 440_000],
+      ["Efectivo esperado", 600_000],
+      ["Contado en caja", 590_000],
+      ["Cambio que queda", 150_000],
+      ["Efectivo a retirar", 440_000],
     ] as const) {
       const row = preview.getByText(label, { exact: true }).locator("..");
       await expect(row).toContainText(formatMoney(amount));

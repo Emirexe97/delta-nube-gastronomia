@@ -389,13 +389,30 @@ test("Imprimir informe de caja: controles de secciones y filtros claros; cancela
     printModal.getByText("Secciones opcionales", { exact: true }),
   ).toBeVisible();
   const labels = [
+    "Indicadores de venta",
+    "Más vendidos",
     "Por producto",
     "Por categoría",
     "Por mesa",
     "Por mozo",
     "Detalle de pedidos",
   ];
-  await expect(printModal.getByRole("checkbox")).toHaveCount(5);
+  const managementLabels = [
+    "Mayor facturación", "Reposición prioritaria", "Horarios pico",
+    "Consumo por mesa", "Control de anulaciones", "Comparativa semanal",
+  ];
+  await expect(printModal.getByRole("checkbox")).toHaveCount(labels.length + managementLabels.length);
+  for (const label of managementLabels) {
+    const option = printModal.getByRole("checkbox", { name: label });
+    await expect(option).toBeVisible();
+    await expect(option).not.toBeChecked();
+  }
+  // This is an open delivery-only shift: no table sales or closed-shift comparison.
+  await expect(printModal.getByRole("checkbox", { name: "Consumo por mesa" })).toBeDisabled();
+  await expect(printModal.getByRole("checkbox", { name: "Comparativa semanal" })).toBeDisabled();
+  await expect(printModal.getByRole("checkbox", { name: "Mayor facturación" })).toBeEnabled();
+  await expect(printModal.getByRole("checkbox", { name: "Horarios pico" })).toBeEnabled();
+  await expect(printModal.getByRole("checkbox", { name: "Control de anulaciones" })).toBeEnabled();
   await expect(
     printModal.getByText("Sin filtros", { exact: true }),
   ).toBeVisible();
@@ -479,10 +496,12 @@ test("Imprimir informe de caja: controles de secciones y filtros claros; cancela
   ];
   await capture("cash-report-print-options.png");
   await writeReadability("cash-report-print-options-readability", readings);
+  const availableCount = await printModal.locator("input[type=checkbox]:enabled").count();
   await printModal.getByRole("button", { name: "Todas", exact: true }).click();
   await expect(printModal.locator("input[type=checkbox]:checked")).toHaveCount(
-    5,
+    availableCount,
   );
+  await expect(printModal.locator("input[type=checkbox]:disabled:checked")).toHaveCount(0);
   await printModal
     .getByRole("button", { name: "Solo obligatorias", exact: true })
     .click();

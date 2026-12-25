@@ -441,7 +441,15 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
     // sized bill/report: the 58 mm fallback must not constrain the latter.
     settings.printing.bill = { ...settings.printing.bill, ...profile("58mm"), autoPaper: true };
     await api.saveSettings(settings);
-    const cash = await api.openCashSession({ openingAmountMinor: 0 });
+    // An empty compact report fits in one capture. Exercise real expense rows
+    // so the second raster strip must contain ink, not just the cut feed.
+    const cash = await api.openCashSession({ openingAmountMinor: 500_000 });
+    for (const reason of ["Hielo", "Verdulería", "Harina"]) {
+      await api.registerCashMovement({
+        type: "EXPENSE", amountMinor: 10_000, paymentMethodCode: "CASH",
+        reason, authorizerPin: "748259",
+      });
+    }
     const table = await api.ensureTable({ number: 63 });
     const order = await api.createOrder({ type: "DINE_IN", tableId: table.id });
     for (const [code, notes] of [
@@ -538,7 +546,9 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       if (index === 0) {
         expect(ticketHtml).toContain("PRUEBA DE IMPRESIÓN");
       } else if (index === 4) {
-        expect(ticketHtml).toContain("INFORME DE CAJA");
+        expect(ticketHtml).toContain("Informe provisorio #");
+        expect(ticketHtml).toContain("Gastos en efectivo (3)");
+        expect(ticketHtml).toContain("Verdulería");
       } else {
         expect(ticketHtml).toContain('<section class="meta">');
         expect(ticketHtml).toMatch(index === 1 ? /COMANDA/ : /TOTAL/);

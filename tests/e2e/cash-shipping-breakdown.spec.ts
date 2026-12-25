@@ -112,13 +112,23 @@ for (const mode of ["direct", "accumulated", "driver-retained", "reversed-remitt
     await expect.poll(() => app.evaluate(({ app }) => Boolean((app as any).__capturedPrintHtml))).toBe(true);
     const printedHtml = await app.evaluate(({ app }) => (app as any).__capturedPrintHtml as string);
     const preview = await openTicketInspector(printedHtml);
-    const shippingRow = preview.locator(".row").filter({ has: preview.getByText("Envíos y rendiciones en efectivo", { exact: true }) });
-    const generalRow = preview.locator(".row").filter({ has: preview.getByText("Gastos y otros egresos en efectivo", { exact: true }) });
-    await expect(shippingRow).toBeVisible();
+    const shippingRow = preview.locator(".delivery-summary .row");
+    const generalRow = preview.locator(".row").filter({ has: preview.getByText("Gastos en efectivo (1)", { exact: true }) });
     await expect(generalRow).toBeVisible();
     const money = (n: number) => new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n / 100).replace(/\s/g, "");
-    expect((await shippingRow.locator("strong").innerText()).replace(/\s/g, "")).toBe(money(fixture.shippingExpense > 0 ? -fixture.shippingExpense : 0));
-    expect((await generalRow.locator("strong").innerText()).replace(/\s/g, "")).toBe(money(-20_000));
+    if (fixture.shippingExpense > 0) {
+      await expect(shippingRow).toBeVisible();
+      await expect(shippingRow.locator("span")).toHaveText(/^Envíos y rendiciones \(\d+\)$/);
+      expect((await shippingRow.locator("strong").innerText()).replace(/\s/g, "").replace("−", "-")).toBe(money(-fixture.shippingExpense));
+    } else {
+      await expect(shippingRow).toHaveCount(0);
+    }
+    expect((await generalRow.locator("strong").innerText()).replace(/\s/g, "").replace("−", "-")).toBe(money(-20_000));
+    const expense = preview.locator(".outflow-item").filter({ hasText: "Pedido #manual no vinculado" });
+    await expect(expense).toBeVisible();
+    await expect(expense).toContainText(/\d{2}:\d{2}/);
+    // A lone expense already has its signed amount in the subtotal.
+    await expect(expense.locator("strong")).toHaveCount(0);
     await expect(preview.getByText("Egresos en efectivo (incluye repartidores)", { exact: true })).toHaveCount(0);
     await capture(preview, mode);
     expect(await ledger()).toEqual(before);

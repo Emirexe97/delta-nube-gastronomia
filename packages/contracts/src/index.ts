@@ -850,6 +850,14 @@ export interface CashSessionReportFilters {
 }
 
 export interface CashSessionReportPrintSections {
+  salesIndicators?: boolean;
+  topProducts?: boolean;
+  topRevenue?: boolean;
+  restock?: boolean;
+  peakHours?: boolean;
+  tableAverage?: boolean;
+  cancellations?: boolean;
+  weeklyComparison?: boolean;
   byProduct?: boolean;
   byCategory?: boolean;
   byTable?: boolean;
@@ -876,6 +884,16 @@ export interface CashSessionReportDto {
   session: CashSessionDto;
   detailAvailable: boolean;
   retentionCutoff: BusinessDate;
+  /** Current stock of products sold in the selection, not a historical snapshot. */
+  restockAlerts?: Array<{
+    productId: Id;
+    name: string;
+    stockMinor: number;
+    level: "OUT" | "CRITICAL" | "LOW";
+  }>;
+  /** Nominal amount of orders cancelled during this shift, never a cash outflow. */
+  cancellations?: { count: number; amountMinor: MoneyMinor };
+  weeklyComparison?: { sampleSize: number; averageSalesMinor: MoneyMinor };
   totals: {
     salesMinor: MoneyMinor;
     orderCount: number;

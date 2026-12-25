@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   cashClosingTotals,
   cashReportBreakdown,
+  cashTicketMetrics,
 } from "@gastronomy/domain";
 import type {
   CashSessionHistoryRowDto,
@@ -798,13 +799,7 @@ function Aggregates({ data }: { data: CashSessionReportDto }) {
   );
 }
 
-const mandatoryOnlyPrintSections: CashSessionReportPrintSections = {
-  byProduct: false,
-  byCategory: false,
-  byTable: false,
-  byWaiter: false,
-  orderDetails: false,
-};
+const mandatoryOnlyPrintSections: CashSessionReportPrintSections = {};
 
 export function PrintCashSessionReportModal({
   open,
@@ -852,22 +847,93 @@ export function PrintCashSessionReportModal({
     setSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const metrics = useMemo(() => cashTicketMetrics(data), [data]);
+  const appliedFilterCount = Object.values(appliedFilters).filter(Boolean).length;
+  const options: Array<{
+    key: keyof CashSessionReportPrintSections;
+    label: string;
+    desc: string;
+    count?: number;
+    unavailable?: string;
+  }> = [
+    {
+      key: "salesIndicators", label: "Indicadores de venta",
+      desc: "Ticket promedio, ventas por canal, descuentos y devoluciones",
+    },
+    {
+      key: "topProducts", label: "Más vendidos",
+      desc: "Hasta 3 productos con más unidades vendidas",
+      unavailable: metrics.topProducts.length ? undefined : "Sin productos vendidos en este informe",
+    },
+    {
+      key: "topRevenue", label: "Mayor facturación",
+      desc: "Los 3 productos que más facturaron y sus importes",
+      unavailable: metrics.topRevenue.length ? undefined : "Sin ventas de productos con importe positivo",
+    },
+    {
+      key: "restock", label: "Reposición prioritaria",
+      desc: "Stock actual de hasta 5 productos vendidos: agotados, críticos o bajos",
+      unavailable: metrics.restock.length ? undefined : data.restockAlerts
+        ? "Sin alertas de stock entre los productos vendidos"
+        : "Requiere control de stock activo",
+    },
+    {
+      key: "peakHours", label: "Horarios pico",
+      desc: "Hasta 3 franjas con más pedidos tomados y cobrados en el turno",
+      unavailable: metrics.peakHours.length ? undefined : "Sin pedidos tomados y cobrados en este turno",
+    },
+    {
+      key: "tableAverage", label: "Consumo por mesa",
+      desc: "Venta promedio por mesa distinta atendida en el salón",
+      unavailable: metrics.tableAverage ? undefined : "Sin ventas asociadas a mesas",
+    },
+    {
+      key: "cancellations", label: "Control de anulaciones",
+      desc: "Cantidad e importe de pedidos anulados, sin descontarlos de caja",
+      unavailable: metrics.cancellations ? undefined : data.filters.paymentMethodCode
+        ? "Quitá el filtro por medio de pago para ver anulaciones"
+        : "Sin datos de anulaciones del turno",
+    },
+    {
+      key: "weeklyComparison", label: "Comparativa semanal",
+      desc: "Ventas frente a turnos similares del mismo día en las últimas 4 semanas",
+      unavailable: metrics.weeklyComparison ? undefined
+        : data.session.status !== "CLOSED" ? "Disponible al cerrar la caja"
+        : appliedFilterCount ? "Quitá los filtros para comparar turnos completos"
+        : "Sin turnos comparables en las últimas 4 semanas",
+    },
+    {
+      key: "byProduct", label: "Por producto", count: data.byProduct.length,
+      desc: "Cantidades y ventas desglosadas por cada artículo",
+    },
+    {
+      key: "byCategory", label: "Por categoría", count: data.byCategory.length,
+      desc: "Ventas agrupadas por rubro o categoría",
+    },
+    {
+      key: "byTable", label: "Por mesa", count: data.byTable.length,
+      desc: "Ventas y pedidos agrupados por mesa",
+    },
+    {
+      key: "byWaiter", label: "Por mozo", count: data.byWaiter.length,
+      desc: "Mesas atendidas de cada mozo y total acumulado",
+    },
+    {
+      key: "orderDetails", label: "Detalle de pedidos", count: data.orders.length,
+      desc: "Listado correlativo de comandas individuales",
+    },
+  ];
   const selectAll = () => {
-    setSections({
-      byProduct: true,
-      byCategory: true,
-      byTable: true,
-      byWaiter: true,
-      orderDetails: true,
-    });
+    const available: CashSessionReportPrintSections = {};
+    for (const { key, unavailable } of options) {
+      if (!unavailable) available[key] = true;
+    }
+    setSections(available);
   };
 
   const selectMandatoryOnly = () => {
     setSections({ ...mandatoryOnlyPrintSections });
   };
-
-  const appliedFilterCount =
-    Object.values(appliedFilters).filter(Boolean).length;
 
   return (
     <OperationDialog
@@ -890,7 +956,7 @@ export function PrintCashSessionReportModal({
             : paper && (profile?.autoPaper && !detected.data ? paper.label + " (de respaldo)" : paper.label) },
         ]}
       >
-      <div className="grid gap-6 lg:grid-cols-12 max-h-[75vh] overflow-y-auto pr-1">
+      <div className="grid gap-6 lg:grid-cols-12">
         {/* Columna Izquierda: Configuración de secciones */}
         <div className="space-y-4 lg:col-span-6">
           <div>
@@ -899,10 +965,10 @@ export function PrintCashSessionReportModal({
             </h3>
             <div className="grid grid-cols-2 gap-2">
               {[
-                "Resumen de ventas",
+                "Movimientos en efectivo",
                 "Arqueo de caja",
-                "Por tipo (canales)",
                 "Por medio de pago",
+                "Resumen de ventas",
               ].map((name) => (
                 <div
                   key={name}
@@ -919,7 +985,7 @@ export function PrintCashSessionReportModal({
           </div>
 
           <div className="border-t border-slate-200 pt-4">
-            <div className="flex items-center justify-between mb-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Secciones opcionales
               </h3>
@@ -945,51 +1011,22 @@ export function PrintCashSessionReportModal({
             </div>
 
             <div className="space-y-2">
-              {[
-                {
-                  key: "byProduct" as const,
-                  label: "Por producto",
-                  desc: "Cantidades y ventas desglosadas por cada artículo",
-                  count: data.byProduct.length,
-                },
-                {
-                  key: "byCategory" as const,
-                  label: "Por categoría",
-                  desc: "Ventas agrupadas por rubro o categoría",
-                  count: data.byCategory.length,
-                },
-                {
-                  key: "byTable" as const,
-                  label: "Por mesa",
-                  desc: "Ventas y pedidos agrupados por mesa",
-                  count: data.byTable.length,
-                },
-                {
-                  key: "byWaiter" as const,
-                  label: "Por mozo",
-                  desc: "Mesas atendidas de cada mozo y total acumulado",
-                  count: data.byWaiter.length,
-                },
-                {
-                  key: "orderDetails" as const,
-                  label: "Detalle de pedidos",
-                  desc: "Listado correlativo de comandas individuales",
-                  count: data.orders.length,
-                },
-              ].map(({ key, label, desc, count }) => (
+              {options.map(({ key, label, desc, count, unavailable }) => (
                 <label
                   key={key}
-                  className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors ${
-                    sections[key]
-                      ? "border-brand-300 bg-brand-50/30"
-                      : "border-slate-200 hover:bg-slate-50"
+                  className={`flex items-start gap-3 rounded-xl border px-3 py-2 transition-colors ${
+                    unavailable || !data.detailAvailable
+                      ? "cursor-not-allowed border-slate-200 bg-slate-50"
+                      : sections[key]
+                        ? "cursor-pointer border-brand-300 bg-brand-50/30"
+                        : "cursor-pointer border-slate-200 hover:bg-slate-50"
                   }`}
                 >
                   <input
                     type="checkbox"
                     checked={Boolean(sections[key])}
                     onChange={() => toggle(key)}
-                    disabled={!data.detailAvailable || isPrinting}
+                    disabled={!data.detailAvailable || isPrinting || !!unavailable}
                     className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-300"
                   />
                   <div className="flex-1 min-w-0">
@@ -997,11 +1034,13 @@ export function PrintCashSessionReportModal({
                       <span className="text-xs font-bold text-slate-800">
                         {label}
                       </span>
-                      <span className="text-xs font-medium text-slate-600">
-                        {count} {count === 1 ? "ítem" : "ítems"}
-                      </span>
+                      {count != null && (
+                        <span className="text-xs font-medium text-slate-600">
+                          {count} {count === 1 ? "ítem" : "ítems"}
+                        </span>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-600 mt-0.5">{desc}</p>
+                    <p className="text-xs text-slate-600 mt-0.5">{unavailable ?? desc}</p>
                   </div>
                 </label>
               ))}
@@ -1010,7 +1049,7 @@ export function PrintCashSessionReportModal({
         </div>
 
         {/* Columna Derecha: Vista previa en vivo del ticket */}
-        <div className="lg:col-span-6 min-w-0 flex flex-col items-center">
+        <div className="lg:col-span-6 lg:sticky lg:top-3 lg:self-start min-w-0 flex flex-col items-center">
           <div className="w-full flex items-center justify-between mb-2 px-1">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
               <Receipt className="h-4 w-4 text-slate-600" />
@@ -1060,7 +1099,9 @@ function CashTicketPreview({ html, paper }: { html: string; paper: PrinterPaperP
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const width = Math.ceil((paper.pageWidthMm - 2 * paper.marginMm) * 96 / 25.4) + 18;
+  // On a roll the preview includes the page margins; reserve the scrollbar outside the paper.
+  const previewMm = paper.kind === "roll" ? paper.pageWidthMm : paper.pageWidthMm - 2 * paper.marginMm;
+  const width = Math.ceil(previewMm * 96 / 25.4) + 18;
   const scale = available ? Math.min(1, available / width) : 1;
   return (
     <div ref={container} className="w-full overflow-hidden rounded-lg border border-slate-300 bg-slate-100 p-2">
@@ -1069,7 +1110,7 @@ function CashTicketPreview({ html, paper }: { html: string; paper: PrinterPaperP
         sandbox=""
         tabIndex={0}
         srcDoc={html}
-        className="mx-auto block border-0 bg-white shadow-sm"
+        className={`mx-auto block border-0 ${paper.kind === "roll" ? "bg-transparent" : "bg-white shadow-sm"}`}
         style={{ width, zoom: scale, height: (50 / scale) + "vh" }}
       />
     </div>
