@@ -47,6 +47,12 @@ const baselines = [
     failure: 70,
     hash: "f358ea4704cb33aabf0ac2d6644f326c8227b5144e4143bcc64db67336bc826e",
   },
+  {
+    version: "0.1.52",
+    schema: 70,
+    failure: 72,
+    hash: "fcd03ae5df33b71549f6a19430f41dbb66d9d3a6b14f6ba6c52d68d2a8bfa96c",
+  },
 ] as const;
 type Baseline = (typeof baselines)[number];
 const targetVersions = migrations.map((migration) => migration.version);
