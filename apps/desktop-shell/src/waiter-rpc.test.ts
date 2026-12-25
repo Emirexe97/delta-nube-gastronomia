@@ -22,6 +22,28 @@ const pairRequest = {
   params: { challengeId: "c".repeat(32), pin: "1234" },
 };
 
+test("individual receipt RPC checks IDs, dispatches once and hides internal payment errors", () => {
+  const rpc = { ...request([]), method: "waiter.tablePayment", params: {
+    requestId: "p".repeat(16), orderId: "order-1", tableId: "table-1", action: "PRINT", paymentId: "payment-1",
+  } };
+  const jobs: string[] = [];
+  const dispatch = (job: string) => jobs.push(job);
+  let tries = 0;
+  const repo = { submitWaiterTablePayment(token: string, params: unknown) {
+    assert.equal(token, rpc.sessionId);
+    assert.deepEqual(params, rpc.params);
+    return { created: ++tries === 1, printJobId: "job-1", paymentId: "payment-1" };
+  } } as any;
+  assert.throws(() => handleWaiterRequest(repo, { ...rpc, params: { ...rpc.params, orderId: "" } }, dispatch),
+    (e: unknown) => e instanceof WaiterRequestError && e.code === "invalid_request");
+  handleWaiterRequest(repo, rpc, dispatch);
+  handleWaiterRequest(repo, rpc, dispatch);
+  assert.deepEqual(jobs, ["job-1"]);
+  repo.submitWaiterTablePayment = () => { throw new Error("SQLITE_CONSTRAINT: confidential internal detail"); };
+  assert.throws(() => handleWaiterRequest(repo, rpc, dispatch),
+    (e: unknown) => e instanceof WaiterRequestError && e.code === "rejected" && !e.message.includes("confidential"));
+});
+
 test("pairing exposes safe PIN and expired-QR errors without leaking repository messages", () => {
   const run = (message: string) => handleWaiterRequest({
     pairWaiterSession: () => { throw new Error(message); },

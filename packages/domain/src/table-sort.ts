@@ -60,6 +60,8 @@ export function sortShiftOrders(
     number: (row) => row.number,
     customerName: (row) => row.customerName,
     driverName: (row) => row.driverName,
+    status: (row) => row.status,
+    methods: (row) => row.methods.join(" · "),
     totalMinor: (row) => row.totalMinor,
     deliveryFeeMinor: (row) => row.deliveryFeeMinor,
     collectedMinor: (row) => row.collectedMinor,

@@ -186,6 +186,18 @@ describe("auditoría de turnos delivery demo", () => {
       authorizerPin: "1234",
       reverseDeliverySettlement: true,
     });
+    const delivery = await api.getShiftAudit({
+      cashSessionId: sessionA.id, section: "orders", search: "11-5555-0000",
+      filters: { type: "DELIVERY", driverName: "Auditor Driver", method: "Efectivo", status: "DELIVERED" },
+    });
+    expect(delivery.orderIds).toEqual([order.id]);
+    expect(delivery.options?.drivers).toContain("Auditor Driver");
+    expect(delivery.orders[0]?.customerPhone).toBe("11 5555 0000");
+    const closed = await api.getShiftOrderAudit({ cashSessionId: sessionA.id, orderId: order.id });
+    expect(closed.collectedMinor).toBe(order.totalMinor);
+    expect(closed.context?.settlement?.status).toBe("SETTLED");
+    expect(closed.events.some(e => e.status === "DELIVERED" && e.cashSessionId === sessionA.id)).toBe(true);
+    expect(closed.events.some(e => e.incident === "refund" && e.cashSessionId === sessionB.id)).toBe(true);
     const afterCrossShiftRefund = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
     expect(afterCrossShiftRefund.historicalSessions.find((session: { id: string }) => session.id === sessionA.id).salesByOrder)
       .not.toContainEqual(expect.objectContaining({ orderId: order.id }));

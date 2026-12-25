@@ -158,6 +158,136 @@ test("reembolsa sólo la diferencia y deja saldo cobrable al subir el costo de e
   });
 });
 
+function accountSale(repository: SqliteGastronomyRepository, customerId: string, cash = 0) {
+  const { id } = repository.createOrder(takeawayOrder({ customerId }));
+  repository.addOrderItem({ orderId: id, productId: "starter-muzza-grande" });
+  const { totalMinor } = repository.confirmOrder({ orderId: id });
+  return repository.payOrder({
+    orderId: id,
+    payments: [
+      { methodCode: "ACCOUNT", amountMinor: totalMinor - cash },
+      ...(cash ? [{ methodCode: "CASH", amountMinor: cash }] : []),
+    ],
+  });
+}
+
+test("cancelar ACCOUNT revierte sólo el saldo de ese pedido una vez y no mueve efectivo", () => {
+  withRepository((repo) => {
+    const session = repo.openCashSession({ openingAmountMinor: 10_000 });
+    const { id: customerId } = repo.createCustomer({ name: "Cuenta", phone: "11 4000-1234" });
+    const other = accountSale(repo, customerId);
+    const sale = accountSale(repo, customerId);
+    const profile = () => repo.getCustomerProfile({ customerId, page: 1, pageSize: 10 });
+    const input = { orderId: sale.id, reason: "Pedido duplicado", authorizerPin: "2468" };
+    assert.throws(() => repo.cancelOrder({ ...input, authorizerPin: "0000" }), /PIN/);
+    assert.equal(profile().metrics.outstandingMinor, other.totalMinor + sale.totalMinor);
+    const cancelled = repo.cancelOrder(input);
+    assert.equal(cancelled.operationalStatus, "CANCELLED");
+    assert.equal(cancelled.paidMinor, 0);
+    assert.equal(cancelled.payments[0]!.status, "REFUNDED");
+    assert.throws(() => repo.cancelOrder(input), /finalizado|cancelado/);
+    assert.equal(profile().metrics.outstandingMinor, other.totalMinor);
+    assert.deepEqual(profile().accountCharges.map(c => c.orderId), [other.id]);
+    const report = repo.getCashSessionReport({ cashSessionId: session.id });
+    assert.equal(report.session.salesTotalMinor, other.totalMinor);
+    assert.equal(report.session.expectedAmountMinor, 10_000);
+    assert.equal(report.session.cashRefundMinor, 0);
+    assert.equal(report.session.movements?.filter(m => m.orderId === sale.id && m.type === "REFUND").length, 1);
+  });
+});
+
+test("cancelar mixto exige devolver el dinero real y revierte sólo ACCOUNT pendiente", () => {
+  withRepository((repo) => {
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: customerId } = repo.createCustomer({ name: "Cuenta", phone: "11 4000-1234" });
+    const sale = accountSale(repo, customerId, 200);
+    const input = { orderId: sale.id, reason: "No retira", authorizerPin: "2468" };
+    const debt = () => repo.getCustomerProfile({ customerId, page: 1, pageSize: 10 }).metrics.outstandingMinor;
+    assert.throws(() => repo.cancelOrder(input), /devolución/);
+    assert.equal(debt(), sale.totalMinor - 200);
+    assert.equal(repo.bootstrap().cashSession!.expectedAmountMinor, 200);
+    repo.refundPayment({ ...input, paymentId: sale.payments.find(p => p.methodCode === "CASH")!.id });
+    repo.refundPayment({ ...input, paymentId: sale.payments.find(p => p.methodCode === "ACCOUNT")!.id, amountMinor: 100 });
+    assert.equal(debt(), sale.totalMinor - 300);
+    assert.equal(repo.cancelOrder(input).paidMinor, 0);
+    assert.equal(debt(), 0);
+    assert.equal(repo.bootstrap().cashSession!.expectedAmountMinor, 0);
+    assert.equal(repo.bootstrap().cashSession!.cashRefundMinor, 200);
+  });
+});
+
+test("devolución total de ACCOUNT permite recobrar y cancelar sin un cargo de importe cero", () => {
+  withRepository((repo) => {
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: customerId } = repo.createCustomer({ name: "Cuenta", phone: "11 4000-1234" });
+    const sale = accountSale(repo, customerId);
+    const input = { orderId: sale.id, reason: "Corregir cuenta", authorizerPin: "2468" };
+    const profile = () => repo.getCustomerProfile({ customerId, page: 1, pageSize: 10 });
+    repo.refundPayment({ ...input, paymentId: sale.payments[0]!.id });
+    assert.equal(profile().metrics.outstandingMinor, 0);
+    assert.deepEqual(profile().accountCharges, []);
+    repo.payOrder({ orderId: sale.id, payments: [{ methodCode: "ACCOUNT", amountMinor: sale.totalMinor }] });
+    assert.equal(profile().metrics.outstandingMinor, sale.totalMinor);
+    assert.equal(repo.cancelOrder(input).paidMinor, 0);
+    assert.equal(profile().metrics.outstandingMinor, 0);
+  });
+});
+
+test("cancelar ACCOUNT no borra ajustes ni recibos parciales, ni deja devoluciones a medias", () => {
+  withRepository((repo) => {
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: customerId } = repo.createCustomer({ name: "Cuenta", phone: "11 4000-1234" });
+    const sale = accountSale(repo, customerId);
+    const input = { orderId: sale.id, reason: "No retira", authorizerPin: "2468" };
+    const profile = () => repo.getCustomerProfile({ customerId, page: 1, pageSize: 10 });
+    repo.adjustCustomerAccount({
+      customerId, authorizerPin: "2468", reason: "Recargo autorizado",
+      charges: [{ orderId: sale.id, expectedOutstandingMinor: sale.totalMinor, outstandingMinor: sale.totalMinor + 100 }],
+    });
+    assert.throws(() => repo.cancelOrder(input), /ajust/i);
+    assert.equal(profile().metrics.outstandingMinor, sale.totalMinor + 100);
+    const other = accountSale(repo, customerId);
+    // Two ACCOUNT payments share one charge. A failure on the second must roll back the first.
+    repo.refundPayment({ ...input, orderId: other.id, paymentId: other.payments[0]!.id, amountMinor: 1000 });
+    repo.payOrder({ orderId: other.id, payments: [{ methodCode: "ACCOUNT", amountMinor: 1000 }] });
+    repo.settleCustomerAccount({ customerId, methodCode: "CASH", amountMinor: 500, orderIds: [other.id] });
+    const before = repo.getOrder(other.id);
+    assert.throws(() => repo.cancelOrder({ ...input, orderId: other.id }), /cobrada|cobrado/);
+    assert.equal(profile().metrics.outstandingMinor, sale.totalMinor + 100 + other.totalMinor - 500);
+    assert.equal(profile().accountReceipts[0]!.allocations[0]!.orderId, other.id);
+    assert.deepEqual(repo.getOrder(other.id), before);
+    assert.equal(repo.bootstrap().cashSession!.expectedAmountMinor, 500);
+    assert.deepEqual(repo.db.prepare("SELECT amount_minor FROM payment_refunds").all(), [{ amount_minor: 1000 }]);
+  });
+});
+
+test("cancelar ACCOUNT en un envío no revierte la liquidación del repartidor sin autorización", () => {
+  withRepository((repo) => {
+    repo.saveSettings({ ...repo.bootstrap().settings, deliverySettlementEnabled: true, deliveryFeeBelongsToDriver: true });
+    repo.openCashSession({ openingAmountMinor: 500_000 });
+    const driver = repo.createUser({ fullName: "Repartidor", roleCode: "DELIVERY_DRIVER", pin: "3579", authorizerPin: "2468" });
+    const customer = repo.createCustomer({ name: "Cuenta", phone: "11 4000-1234" });
+    const { id: orderId } = repo.createOrder({
+      type: "DELIVERY", customerId: customer.id, customerName: customer.name, customerPhone: customer.phone,
+      deliveryAddress: "Calle 12", driverUserId: driver.id, deliveryFeeMinor: 100_000,
+    });
+    repo.addOrderItem({ orderId, productId: "starter-muzza-grande" });
+    const { totalMinor } = repo.confirmOrder({ orderId });
+    repo.payOrder({ orderId, payDriverNow: true, payments: [{ methodCode: "ACCOUNT", amountMinor: totalMinor }] });
+    const input = { orderId, reason: "Entrega cancelada", authorizerPin: "2468" };
+    const debt = () => repo.getCustomerProfile({ customerId: customer.id, page: 1, pageSize: 10 }).metrics.outstandingMinor;
+    assert.throws(() => repo.cancelOrder(input), /liquidación/);
+    assert.equal(debt(), totalMinor);
+    assert.equal(repo.bootstrap().cashSession?.expectedAmountMinor, 400_000);
+    const ledger = repo.bootstrap().deliveryLedger.find(row => row.orderId === orderId)!;
+    repo.reverseDeliverySettlement({ ledgerId: ledger.id, reason: input.reason, authorizerPin: input.authorizerPin });
+    assert.equal(repo.cancelOrder(input).operationalStatus, "CANCELLED");
+    assert.equal(debt(), 0);
+    assert.equal(repo.bootstrap().cashSession?.expectedAmountMinor, 500_000);
+    assert.ok(!repo.bootstrap().deliveryLedger.some(row => row.orderId === orderId));
+  });
+});
+
 test("permite devolución parcial de ACCOUNT sólo sobre la deuda no cobrada", () => {
   withRepository((repository) => {
     repository.openCashSession({ openingAmountMinor: 0 });

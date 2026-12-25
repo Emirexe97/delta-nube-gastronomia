@@ -1,4 +1,25 @@
-import type { AdjustCustomerAccountInput, CustomerProfileDto } from "@gastronomy/contracts";
+import type { AdjustCustomerAccountInput, CustomerProfileDto, OrderDto } from "@gastronomy/contracts";
+
+/** Net amount posted to the account by the order, before later receipts or adjustments. */
+export function accountPaymentMinor(order: Pick<OrderDto, "payments">) {
+  return order.payments.reduce((sum, payment) => payment.methodCode === "ACCOUNT"
+    ? sum + payment.amountMinor - (payment.refundedMinor ?? 0) : sum, 0);
+}
+
+export function assertAccountReversal(
+  charge: Pick<CustomerProfileDto["accountCharges"][number], "amountMinor" | "adjustmentMinor" | "settledMinor">,
+  amountMinor: number,
+) {
+  const remaining = charge.amountMinor - amountMinor;
+  if (remaining < 0)
+    throw new Error("El importe no coincide con el cargo de cuenta corriente. Revisá la ficha del cliente.");
+  if (remaining < charge.settledMinor)
+    throw new Error("Hay un importe de la cuenta ya cobrado. Sólo se puede devolver el saldo todavía pendiente. Revisá los recibos del cliente.");
+  if (remaining === 0 && charge.adjustmentMinor !== 0)
+    throw new Error("El cargo tiene un ajuste manual. Restaurá el importe original en la ficha del cliente antes de anularlo.");
+  if (remaining + charge.adjustmentMinor < charge.settledMinor)
+    throw new Error("La devolución supera el saldo ajustado. Revisá la deuda en la ficha del cliente.");
+}
 
 export function resolveCustomerAccountAdjustments(
   input: Pick<AdjustCustomerAccountInput, "charges" | "reason">,

@@ -66,11 +66,11 @@ export function applyOrderPrintState(
     return false;
 
   const extra = delta.confirmation;
-  const table = extra?.table;
+  const table = extra ? extra.table : delta.table;
   if (
-    extra &&
+    (extra || delta.table !== undefined) &&
     (saved.tableId !== (table?.id ?? null) ||
-      (table && !before.tables.some((row) => row.id === table.id)))
+      (table && !before.tables.some((row) => row.id === table.id && row.currentOrderId === table.currentOrderId)))
   )
     return false;
   const stocks = new Map(

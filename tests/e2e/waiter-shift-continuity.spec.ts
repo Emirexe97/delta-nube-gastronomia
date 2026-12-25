@@ -41,6 +41,20 @@ test("turno compartido: corte, recuperación por QR, denegaciones transitorias, 
     const first = await deviceA.newPage();
     await enter(first, address, "5731");
     await check(first, "Moza piloto");
+    await expect(first.locator("#recoveryStatus")).toContainText("Recuperación del turno configurada");
+    const details = await first.evaluate(async () => new Promise(resolve => {
+      const request = indexedDB.open("waiter-turn-v1");
+      request.onsuccess = () => {
+        const db = request.result;
+        const data = db.transaction("device").objectStore("device").get("current");
+        data.onsuccess = () => {
+          const record = data.result;
+          resolve({ fields: Object.keys(record).sort(), extractable: record.key.extractable, usages: record.key.usages });
+          db.close();
+        };
+      };
+    }));
+    expect(details).toEqual({ fields: ["generation", "id", "key", "ticket"], extractable: false, usages: ["sign"] });
     const other = await deviceB.newPage();
     const addressB = await invite("Mozo B", "5732");
     await enter(other, addressB, "5732");
@@ -50,8 +64,24 @@ test("turno compartido: corte, recuperación por QR, denegaciones transitorias, 
     await expect(first.locator("#connection")).toHaveText("Sin conexión");
     await deviceA.setOffline(false);
     await expect(first.locator("#connection")).toHaveText("En línea", { timeout: 15000 });
-    await first.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
     await first.close();
+    // A killed tab loses sessionStorage. Losing the cookie as well must not
+    // require another trip to the POS on the same enrolled browser.
+    await deviceA.clearCookies();
+    const restored = await deviceA.newPage();
+    // The proof itself can also be interrupted. It is safe to ask for a
+    // fresh challenge, but it is never safe to repeat the PIN.
+    let attempts = 0;
+    await restored.route("**/v1/waiter/recovery", route =>
+      ++attempts === 1 ? route.abort("connectionreset") : route.continue());
+    await restored.goto(origin + "/waiter");
+    await check(restored, "Moza piloto");
+    expect(attempts).toBe(2);
+    expect(pairs).toBe(1);
+    expect((await deviceA.cookies()).some(c => c.name === "waiter_session" && c.httpOnly)).toBe(true);
+    expect(await restored.evaluate(() => sessionStorage.getItem("waiter:session:v1"))).toBeNull();
+    await restored.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+    await restored.close();
 
     const phone = await deviceA.newPage();
     // A QR reopening may first reach the relay without a cookie. The same
@@ -121,6 +151,8 @@ test("turno compartido: corte, recuperación por QR, denegaciones transitorias, 
       (await window.gastronomy.getWaiterDeskStatus()).sessions.find(s => s.name === "Mozo B")?.id);
     expect(idB).toBeTruthy();
     await pos.evaluate(sessionId => window.gastronomy.revokeWaiterDevice({ sessionId }), idB!);
+    await other.evaluate(() => sessionStorage.clear());
+    await deviceB.clearCookies();
     await other.reload();
     await expect(other.locator("#pairMessage")).toContainText("QR nuevo", { timeout: 12000 });
     await expect(other.locator("#app")).toBeHidden();

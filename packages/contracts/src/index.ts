@@ -575,6 +575,15 @@ export interface UpdateCustomerInput {
   expectedUpdatedAt: IsoDateTime;
 }
 
+/** Only present for an outstanding printed bill or an open, fully paid table. */
+export interface TableCollectionDto {
+  state: "DUE" | "PARTIAL" | "PAID";
+  balanceMinor: MoneyMinor;
+  paidMinor: MoneyMinor;
+  printedAt: IsoDateTime | null;
+  needsReprint: boolean;
+}
+
 export interface RestaurantTableDto {
   id: Id;
   number: number;
@@ -589,6 +598,7 @@ export interface RestaurantTableDto {
   shape: "ROUND" | "SQUARE" | "RECTANGLE";
   currentOrderId: Id | null;
   currentTotalMinor: MoneyMinor;
+  collection?: TableCollectionDto;
   waiterName: string | null;
   openedAt: IsoDateTime | null;
 }
@@ -646,7 +656,23 @@ export interface OrderItemDto {
   lineTotalMinor: MoneyMinor;
 }
 
+export type TableSplitRequest = { expectedVersion: number } & (
+  | { mode: "ITEMS"; items: { itemId: Id; quarters: number }[] }
+  | { mode: "EQUAL"; parts: number }
+  | { mode: "AMOUNT"; amountMinor: MoneyMinor }
+);
+
+export interface TableSplitReceipt {
+  mode: TableSplitRequest["mode"];
+  parts?: number;
+  items?: { itemId: Id; quarters: number; name: string; amountMinor: MoneyMinor }[];
+  balanceAfterMinor: MoneyMinor;
+  voidRequested?: boolean;
+}
+
 export interface PaymentDto {
+  operatorName?: string;
+  split?: TableSplitReceipt;
   id: Id;
   methodCode: string;
   methodName: string;
@@ -694,6 +720,8 @@ export interface UpdateOrderIntakeInput {
 }
 
 export interface OrderDto {
+  /** Print projection only. Does not turn a payment receipt into a table bill. */
+  receiptPaymentId?: Id;
   intake?: OrderIntake;
   /** Actual people in this dining party, never the capacity of its table. */
   diningGuests?: number | null;
@@ -983,6 +1011,7 @@ export interface PaymentMethodDto {
 }
 
 export interface PrintJobDto {
+  paymentId?: Id;
   id: Id;
   orderId: Id;
   orderNumber: number;
@@ -998,6 +1027,8 @@ export interface PrintJobDto {
 
 export interface OrderPrintStateDto {
   order: OrderDto;
+  /** Current table when a bill changes its collection state without confirmation. */
+  table?: RestaurantTableDto | null;
   cashSessionId: Id | null;
   printJobs: PrintJobDto[];
   confirmation?: {
@@ -1434,6 +1465,8 @@ export interface ChangeOutput {
 }
 
 export interface PayOrderInput extends IdempotentRequest {
+  /** Only on confirmed DINE_IN orders. Never accepted by completeOrder. */
+  split?: TableSplitRequest;
   orderId: Id;
   customerId?: Id | null;
   /** Explicit delivery driver selection, committed atomically with the payment. */
@@ -1885,6 +1918,7 @@ export interface DesktopApi extends WebCommerceApi, WaiterDeskApi, QrPaymentsApi
   changeOrderTable(input: ChangeOrderTableInput): Promise<OrderDto>;
   printOrder(input: {
     orderId: Id;
+    paymentId?: Id;
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL";
     kitchenScope?: KitchenPrintScope;
   }): Promise<{ jobId: Id; status: string }>;

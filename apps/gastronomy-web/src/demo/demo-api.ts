@@ -56,6 +56,7 @@ import { assertTutorialProgressInput, isPriceBookRoundingIncrementMinor, normali
 import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses, sortTableRows } from "@gastronomy/domain";
 import { demoFinanceBookSources, applyDemoFinanceBookChange } from "./finance-book-sources";
 import { createDemoBootstrap, emptyDashboard } from "./demo-data";
+import { billContent, tableCollection } from "@gastronomy/domain";
 import { beginDemoDining, trackDemoRelease, buildDemoDiningPerformance, type DemoDiningVisits } from "./owner-dining";
 import { buildDemoOwnerExceptions } from "./owner-exceptions";
 import { buildDemoOwnerPace } from "./owner-pace";
@@ -69,6 +70,8 @@ import {
   assertOrderTransition,
   assertAppSettings,
   assertOperationalTransition,
+  accountPaymentMinor,
+  assertAccountReversal,
   assertOrderAction,
   assertOrderItemPrice,
   captureKitchenPrint,
@@ -95,6 +98,9 @@ import {
   calculateOrderItemCost,
   planLegacyChannelPrices,
   resolveCustomerAccountAdjustments,
+  validateTableSplitPayment,
+  canAddTableRound,
+  hasActiveTableSplit,
   cashRestockAlerts,
   cashWeeklyComparison,
 } from "@gastronomy/domain";
@@ -162,6 +168,7 @@ export interface DemoStorage {
 }
 
 interface DemoState {
+  splitPaymentReceipts?: Record<string, { fingerprint: string; orderId: string }>;
   diningVisits?: DemoDiningVisits;
   completedOrderReceipts?: Record<string, { fingerprint: string; orderId: string }>;
   version: 13;
@@ -915,6 +922,7 @@ function productBookFromPrices(
 }
 
 function refreshOrder(order: OrderDto) {
+  order.version = (order.version ?? 0) + 1;
   for (const item of order.items) {
     const modifiers = item.modifiers.reduce(
       (sum, modifier) => sum + modifier.unitPriceMinorSnapshot,
@@ -953,7 +961,17 @@ function refreshOrder(order: OrderDto) {
   order.updatedAt = now();
 }
 
-function refreshTables(data: BootstrapDto) {
+// Only additions may extend a partially collected table; existing lines stay locked.
+function assertDemoRound(order: OrderDto) {
+  if (!canAddTableRound(order)) assertOrderAction(order, "EDIT");
+}
+
+function refreshTables({ data, printSnapshots }: DemoState) {
+  const bills = new Map<string, BootstrapDto["printJobs"][number]>();
+  for (const job of data.printJobs) {
+    if (job.kind !== "CUSTOMER_BILL" || job.paymentId || job.status !== "PRINTED" || !job.printedAt) continue;
+    if (job.printedAt > (bills.get(job.orderId)?.printedAt ?? "")) bills.set(job.orderId, job);
+  }
   for (const table of data.tables) {
     const order = data.orders.find(
       (candidate) =>
@@ -962,6 +980,10 @@ function refreshTables(data: BootstrapDto) {
     );
     table.currentOrderId = order?.id ?? null;
     table.currentTotalMinor = order?.totalMinor ?? 0;
+    const bill = order && bills.get(order.id);
+    const ticket = bill && printSnapshots?.[bill.id]?.ticket;
+    table.collection = order ? tableCollection(order, bill?.printedAt ?? null,
+      Boolean(ticket && billContent(ticket) !== billContent(order)), hasActiveTableSplit(order)) : undefined;
     table.waiterName = order?.waiterName ?? null;
     table.openedAt = order?.createdAt ?? null;
   }
@@ -1123,8 +1145,10 @@ function normalize(state: DemoState) {
     // make a persisted order look newly edited. Mutation paths call
     // refreshOrder directly and own updatedAt changes.
     const updatedAt = order.updatedAt;
+    const version = order.version ?? 0;
     refreshOrder(order);
     order.updatedAt = updatedAt;
+    order.version = version;
   }
   state.data.tables.sort((left, right) => left.number - right.number);
   const allSessions = [...state.historicalSessions, ...(state.data.cashSession ? [state.data.cashSession] : [])];
@@ -1210,7 +1234,7 @@ function normalize(state: DemoState) {
       })
       .reverse();
   }
-  refreshTables(state.data);
+  refreshTables(state);
   state.data.dashboard = makeDashboard(state.data);
   state.data.driverDeliveryActivity = makeDriverDeliveryActivity(
     state.data.orders,
@@ -1231,7 +1255,16 @@ function audit(
 ) {
   if (entityType !== "ORDER" && !SENSITIVE_DEMO_AUDIT_ACTIONS.has(action)) return;
   const id = uid("audit", state), timestamp = now();
-  if (entityType === "ORDER") (state.orderEvents ??= []).push({id,timestamp,entityId,action,reason,operatorName:state.data.currentUser.fullName,authorizerName:permissionUsed ? state.data.currentUser.fullName : null,cashSessionId:state.data.cashSession?.id ?? null});
+  if (entityType === "ORDER") {
+    const order = state.data.orders.find((candidate) => candidate.id === entityId);
+    (state.orderEvents ??= []).push({
+      id, timestamp, entityId, action, reason, operatorName: state.data.currentUser.fullName,
+      authorizerName: permissionUsed ? state.data.currentUser.fullName : null,
+      cashSessionId: state.data.cashSession?.id ?? null,
+      status: action === "ESTADO_ACTUALIZADO" || action === "ORDER_REOPENED" ? order?.operationalStatus : undefined,
+      amountMinor: action === "DESCUENTO_APLICADO" ? order?.discountMinor : undefined,
+    });
+  }
   if (!SENSITIVE_DEMO_AUDIT_ACTIONS.has(action)) return;
   state.audit.unshift({
     id, timestamp,
@@ -1796,9 +1829,7 @@ export function createDemoApi(
     return category;
   };
   const customerAccountCharge = (order: OrderDto): CustomerProfileDto["accountCharges"][number] => {
-    const amountMinor = order.payments
-      .filter((payment) => payment.methodCode === "ACCOUNT")
-      .reduce((sum, payment) => sum + payment.amountMinor - (payment.refundedMinor ?? 0), 0);
+    const amountMinor = accountPaymentMinor(order);
     const adjustmentMinor = state.customerAccountAdjustments?.[order.id] ?? 0;
     const settledMinor = (state.accountReceipts ?? []).reduce(
       (sum, receipt) => sum + receipt.allocations
@@ -1822,12 +1853,32 @@ export function createDemoApi(
     state.data.orders.filter((order) => order.customerId === customerId &&
       order.lifecycleStatus === "CONFIRMED" && order.operationalStatus !== "CANCELLED"),
   ).reduce((sum, charge) => sum + charge.outstandingMinor, 0);
-  const assertAccountRefund = (order: OrderDto, refundMinor: number) => {
-    const charge = customerAccountCharge(order);
-    if (refundMinor > charge.amountMinor - charge.settledMinor)
-      throw new Error("No se puede devolver un cargo de cuenta ya cobrado; sólo se puede reducir la deuda pendiente.");
-    if (refundMinor > charge.outstandingMinor)
-      throw new Error("La devolución supera el saldo ajustado. Revisá la deuda en la ficha del cliente.");
+  const recordRefund = (order: OrderDto, payment: OrderDto["payments"][number], amountMinor: number, reason: string) => {
+    const cash = state.data.cashSession;
+    const method = state.data.paymentMethods.find(candidate => candidate.code === payment.methodCode);
+    const affectsCash = Boolean(payment.methodCode !== "ACCOUNT" && method?.affectsCash && !order.collectedByDriver);
+    if (payment.methodCode === "ACCOUNT") {
+      if (!cash || cash.status !== "OPEN") throw new Error("Abrí la caja antes de devolver el cargo de cuenta corriente.");
+      assertAccountReversal(customerAccountCharge(order), amountMinor);
+    }
+    if (affectsCash && (!cash || amountMinor > cash.expectedAmountMinor))
+      throw new Error("La caja no tiene efectivo suficiente para esta devolución. Registrá un ingreso de fondos antes de continuar.");
+    payment.refundedMinor = (payment.refundedMinor ?? 0) + amountMinor;
+    payment.refundableMinor -= amountMinor;
+    payment.status = payment.refundableMinor === 0 ? "REFUNDED" : "ACTIVE";
+    refreshOrder(order);
+    if (cash && method) {
+      if (affectsCash) {
+        cash.expectedAmountMinor -= amountMinor;
+        cash.cashRefundMinor = (cash.cashRefundMinor ?? 0) + amountMinor;
+      }
+      state.movements.push({
+        id: uid("movement", state), sessionId: cash.id, type: "REFUND", amountMinor, affectsCash,
+        paymentMethodCode: payment.methodCode, orderId: order.id, userId: state.data.currentUser.id,
+        reason, authorizerName: state.data.currentUser.fullName, createdAt: now(),
+      });
+    }
+    audit(state, "PAYMENT", payment.id, "PAGO_DEVUELTO", reason, "payments.refund");
   };
   const customerOrderMetrics = (customerId: string) => {
     const metricOrders = state.data.orders.filter(
@@ -2208,6 +2259,10 @@ export function createDemoApi(
       const recentPrinted = new Set(state.data.printJobs.filter((job) => job.status === "PRINTED").sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, 100).map((job) => job.id));
       const printJobs = state.data.printJobs.filter((job) => job.orderId === orderId && (job.status !== "PRINTED" || recentPrinted.has(job.id)));
       const result: OrderPrintStateDto = { order, cashSessionId: state.data.cashSession?.id ?? null, printJobs: clone(printJobs) };
+      if (!includeConfirmation && order.tableId) {
+        const table = state.data.tables.find(table => table.id === order.tableId);
+        if (table?.collection) result.table = clone(table);
+      }
       if (includeConfirmation) {
         const ids = new Set<string>();
         for (const item of order.items) {
@@ -2502,6 +2557,7 @@ export function createDemoApi(
       const orderNumber = lastNumber + 1;
       const order: OrderDto = {
         id: uid("order", state),
+        version: 0,
         number: orderNumber,
         type: input.type,
         operationalStatus: "PENDING",
@@ -2695,7 +2751,7 @@ export function createDemoApi(
             throw new Error(
               "La devolución indicada no corresponde a un pago vigente.",
             );
-          if (payment.methodCode === "ACCOUNT") assertAccountRefund(order, refund.amountMinor);
+          if (payment.methodCode === "ACCOUNT") assertAccountReversal(customerAccountCharge(order), refund.amountMinor);
         }
         if (changingType) {
           const ledger = state.data.deliveryLedger.find(
@@ -3019,7 +3075,7 @@ export function createDemoApi(
         return output(previous.result);
       }
       const order = orderById(input.orderId);
-      assertOrderAction(order, "EDIT");
+      assertDemoRound(order);
       const combo = productById(input.comboProductId);
       const definition = combo.comboDefinition;
       if (!definition?.slots?.length) throw new Error("El producto no está configurado como combo.");
@@ -3063,7 +3119,7 @@ export function createDemoApi(
           throw new Error("La clave de idempotencia fue reutilizada con datos diferentes.");
         return output(order);
       }
-      assertOrderAction(order, "EDIT");
+      assertDemoRound(order);
       const product = productById(input.productId);
       if (product.comboDefinition) throw new Error("Los combos deben agregarse con addComboItem.");
       if (!product.active) throw new Error("El producto está inactivo.");
@@ -3089,6 +3145,8 @@ export function createDemoApi(
       const normalizedNotes = input.notes?.trim() || null;
       const existingItem = order.items.find(
         (candidate) =>
+          order.paidMinor === 0 &&
+          !candidate.comboComponents?.length &&
           candidate.productId === product.id &&
           candidate.unitPriceMinorSnapshot === unit &&
           candidate.modifiers.length === 0 &&
@@ -3232,6 +3290,7 @@ export function createDemoApi(
       const before = item.notes;
       item.notes = notes;
       order.updatedAt = now();
+      order.version = (order.version ?? 0) + 1;
       audit(
         state,
         "ORDER_ITEM",
@@ -3249,7 +3308,7 @@ export function createDemoApi(
           "La opción mitad y mitad está deshabilitada en Configuración.",
         );
       const order = orderById(input.orderId);
-      assertOrderAction(order, "EDIT");
+      assertDemoRound(order);
       const first = productById(input.firstProductId);
       const second = productById(input.secondProductId);
       if (first.comboDefinition || second.comboDefinition) throw new Error("Los combos no pueden agregarse como mitad y mitad.");
@@ -3319,6 +3378,7 @@ export function createDemoApi(
         modifiers: [],
         lineTotalMinor: unit * quantity,
       });
+      refreshOrder(order);
       registerServiceConsumption(order);
       audit(state, "ORDER", order.id, "MITAD_Y_MITAD_AGREGADA");
       save();
@@ -3344,7 +3404,7 @@ export function createDemoApi(
         order.servedAt = null;
         order.serviceRevision = (order.serviceRevision ?? 0) + 1;
       }
-      audit(state, "ORDER", order.id, "PRODUCTO_QUITADO");
+      audit(state, "ORDER", order.id, "PRODUCTO_QUITADO", `${removed.quantity} × ${removed.productNameSnapshot}`);
       save();
       return output(order);
     },
@@ -3366,6 +3426,7 @@ export function createDemoApi(
         unitPriceMinorSnapshot: modifier.priceMinor,
         scope: input.scope,
       });
+      refreshOrder(order);
       audit(state, "ORDER", order.id, "MODIFICADOR_AGREGADO");
       save();
       return output(order);
@@ -3378,6 +3439,7 @@ export function createDemoApi(
         item.modifiers = item.modifiers.filter(
           (modifier) => modifier.id !== input.modifierId,
         );
+      refreshOrder(order);
       audit(state, "ORDER", order.id, "MODIFICADOR_QUITADO");
       save();
       return output(order);
@@ -3394,7 +3456,7 @@ export function createDemoApi(
           ? Math.round((order.subtotalMinor * input.value) / 100)
           : input.value;
       refreshOrder(order);
-      refreshTables(state.data);
+      refreshTables(state);
       audit(
         state,
         "ORDER",
@@ -3422,7 +3484,7 @@ export function createDemoApi(
       )
         order.deliveryFeeBelongsToDriver ??=
           state.data.settings.deliveryFeeBelongsToDriver ?? true;
-      refreshTables(state.data);
+      refreshTables(state);
       audit(
         state,
         "ORDER",
@@ -3540,6 +3602,7 @@ export function createDemoApi(
           "Revertí la liquidación del repartidor antes de reasignar este pedido.",
         );
       if (input.driverRemunerationMinor !== undefined && input.driverRemunerationMinor !== (order.driverRemunerationMinor ?? null) && (order.payments.length || order.depositMinor || order.paymentStatus === "PAID")) throw new Error("La remuneración sólo se puede cambiar antes del primer cobro.");
+      const previousDriverName = order.driverName;
       const previousDriverUserId = order.driverUserId;
       order.driverUserId = input.driverUserId;
       order.driverName = input.driverUserId
@@ -3558,7 +3621,9 @@ export function createDemoApi(
         "ORDER",
         order.id,
         input.driverUserId ? "REPARTIDOR_ASIGNADO" : "REPARTIDOR_DESASIGNADO",
-        `${previousDriverUserId ?? "Sin asignar"} → ${input.driverUserId ?? "Sin asignar"}`,
+        previousDriverUserId && previousDriverUserId !== order.driverUserId
+          ? `${previousDriverName ?? "No registrado"} → ${order.driverName ?? "Sin asignar"}`
+          : null,
       );
       save();
       return output(order);
@@ -3606,8 +3671,10 @@ export function createDemoApi(
             throw new Error("No se puede deshacer el cobro de un pedido con seña o vuelto.");
           const paymentSessions = resolvePaymentSessionAssignments(state);
           const active = order.payments.filter((payment) => payment.status === "ACTIVE" && payment.amountMinor - payment.refundedMinor > 0);
-          if (!active.length || active.some((payment) => payment.methodCode === "ACCOUNT" || payment.refundedMinor > 0 || paymentSessions.get(payment.id) !== cash.id))
-            throw new Error("Solo se pueden deshacer cobros simples positivos de esta caja, sin cuenta corriente ni devoluciones previas.");
+          if (!active.length || active.some((payment) => payment.refundedMinor > 0 || paymentSessions.get(payment.id) !== cash.id))
+            throw new Error("Solo se pueden deshacer cobros simples positivos de esta caja, sin devoluciones previas.");
+          const accountMinor = accountPaymentMinor(order);
+          if (accountMinor > 0) assertAccountReversal(customerAccountCharge(order), accountMinor);
           const usedMovementIds = new Set<string>();
           const originals = active.map((payment) => {
             const movement = state.movements.find((candidate) => candidate.type === "SALE" && candidate.orderId === order.id && candidate.sessionId === cash.id && candidate.paymentMethodCode === payment.methodCode && candidate.amountMinor === payment.amountMinor && !usedMovementIds.has(candidate.id) && !state.movements.some((voided) => voided.type === "SALE_VOID" && voided.referenceId === candidate.id));
@@ -3636,7 +3703,7 @@ export function createDemoApi(
         order.reopenedInCashSessionId = cash.id;
         order.version = (order.version ?? 0) + 1;
         order.updatedAt = now();
-        refreshTables(state.data);
+        refreshTables(state);
         audit(state, "ORDER", order.id, "ORDER_REOPENED", input.reason.trim(), "orders.edit");
         const entry = state.audit[0];
         if (entry?.entityId === order.id && entry.action === "ORDER_REOPENED") { entry.beforeJson = JSON.stringify(beforeState.data.orders.find((candidate) => candidate.id === order.id)); entry.afterJson = JSON.stringify(order); }
@@ -3648,10 +3715,27 @@ export function createDemoApi(
     },
 
     async payOrder(input) {
+      const splitKey = input.split ? input.idempotencyKey?.trim() : undefined;
+      const splitFingerprint = splitKey ? JSON.stringify({ ...input, idempotencyKey: undefined }) : "";
+      if (input.split && !splitKey) throw new Error("El cobro por partes requiere una clave de idempotencia.");
+      if (splitKey && state.splitPaymentReceipts?.[splitKey]) {
+        const previous = state.splitPaymentReceipts[splitKey]!;
+        if (previous.fingerprint !== splitFingerprint) throw new Error("La clave de idempotencia fue reutilizada con datos diferentes.");
+        return output(orderById(previous.orderId));
+      }
       const before = clone(state);
       try {
         const order = orderById(input.orderId);
         assertOrderAction(order, "PAY");
+        const splitReceipt = input.split ? validateTableSplitPayment(order, input) : undefined;
+        if (splitReceipt) {
+          const payment = input.payments[0];
+          const method = state.data.paymentMethods.find(m => m.code === payment?.methodCode && m.active);
+          if (!payment || input.payments.length !== 1 || !method || ["ACCOUNT", "MP_QR"].includes(payment.methodCode) ||
+              (payment.receivedMinor ?? payment.amountMinor) !== payment.amountMinor ||
+              input.change?.amountMinor || input.collectedByDriver || input.driverUserId)
+            throw new Error("El cobro por partes requiere un único medio activo y el importe exacto, sin vuelto.");
+        }
         const amountAlreadyPaid = order.paidMinor;
         const driverCollected = input.collectedByDriver === true;
         if (input.driverUserId && (order.type !== "DELIVERY" || !state.data.users.some((user) => user.id === input.driverUserId && user.active && user.roleCode === "DELIVERY_DRIVER")))
@@ -3730,7 +3814,7 @@ export function createDemoApi(
         );
         const remaining = order.totalMinor - order.paidMinor;
         const netPayment = amount - changeAmountMinor;
-        if (input.payments.length && netPayment !== remaining)
+        if (input.payments.length && netPayment !== (splitReceipt ? input.payments[0]!.amountMinor : remaining))
           throw new Error(
             "La suma de los pagos menos el vuelto debe coincidir con el saldo pendiente.",
           );
@@ -3773,6 +3857,8 @@ export function createDemoApi(
             refundedMinor: 0,
             refundableMinor: payment.amountMinor,
             status: "ACTIVE",
+            operatorName: state.data.currentUser.fullName,
+            ...(splitReceipt ? { split: splitReceipt } : {}),
           });
         }
         order.changeAmountMinor =
@@ -3967,6 +4053,7 @@ export function createDemoApi(
           }
         }
         audit(state, "ORDER", order.id, "PEDIDO_COBRADO");
+        if (splitKey) (state.splitPaymentReceipts ??= {})[splitKey] = { fingerprint: splitFingerprint, orderId: order.id };
         save();
         return output(order);
       } catch (error) {
@@ -4008,29 +4095,15 @@ export function createDemoApi(
         if (payment.refundableMinor <= 0)
           throw new Error("El pago ya fue devuelto.");
         const amountMinor = input.amountMinor ?? payment.refundableMinor;
+        if (payment.split && amountMinor !== payment.refundableMinor)
+          throw new Error("El pago por partes debe anularse por su importe completo.");
         if (
           !Number.isSafeInteger(amountMinor) ||
           amountMinor <= 0 ||
           amountMinor > payment.refundableMinor
         )
           throw new Error("El importe de devolución no es válido.");
-        if (payment.methodCode === "ACCOUNT") assertAccountRefund(order, amountMinor);
-        const method = state.data.paymentMethods.find(
-          (candidate) => candidate.code === payment.methodCode,
-        );
-        if (
-          method?.affectsCash &&
-          !order.collectedByDriver &&
-          (!state.data.cashSession ||
-            amountMinor > state.data.cashSession.expectedAmountMinor)
-        )
-          throw new Error(
-            "La caja no tiene efectivo suficiente para esta devolución. Registrá un ingreso de fondos antes de continuar.",
-          );
-        payment.refundedMinor += amountMinor;
-        payment.refundableMinor -= amountMinor;
-        payment.status = payment.refundableMinor === 0 ? "REFUNDED" : "ACTIVE";
-        refreshOrder(order);
+        recordRefund(order, payment, amountMinor, input.reason);
         if (ledger) {
           // The refund has no line allocation. Once delivered, the earned driver fee
           // survives food refunds, even when the cash balance crosses through zero.
@@ -4090,54 +4163,6 @@ export function createDemoApi(
             }
           }
         }
-        if (
-          state.data.cashSession &&
-          method?.affectsCash &&
-          !order.collectedByDriver
-        ) {
-          state.data.cashSession.expectedAmountMinor -= amountMinor;
-          state.data.cashSession.cashRefundMinor =
-            (state.data.cashSession.cashRefundMinor ?? 0) + amountMinor;
-          state.movements.push({
-            id: uid("movement", state),
-            sessionId: state.data.cashSession.id,
-            type: "REFUND",
-            amountMinor,
-            affectsCash: true,
-            paymentMethodCode: payment.methodCode,
-            orderId: order.id,
-            userId: state.data.currentUser.id,
-            reason: input.reason,
-            authorizerName: state.data.currentUser.fullName,
-            createdAt: now(),
-          });
-        }
-        if (
-          state.data.cashSession &&
-          method &&
-          (!method.affectsCash || order.collectedByDriver)
-        )
-          state.movements.push({
-            id: uid("movement", state),
-            sessionId: state.data.cashSession.id,
-            type: "REFUND",
-            amountMinor,
-            affectsCash: false,
-            paymentMethodCode: payment.methodCode,
-            orderId: order.id,
-            userId: state.data.currentUser.id,
-            reason: input.reason,
-            authorizerName: state.data.currentUser.fullName,
-            createdAt: now(),
-          });
-        audit(
-          state,
-          "PAYMENT",
-          payment.id,
-          "PAGO_DEVUELTO",
-          input.reason,
-          "payments.refund",
-        );
         save();
         return output(order);
       } catch (error) {
@@ -4147,6 +4172,7 @@ export function createDemoApi(
     },
 
     async completeOrder(input) {
+      if (input.split) throw new Error("El cobro por partes no completa el pedido.");
       const run = async () => {
         const key = input.idempotencyKey;
         const fingerprint = key ? JSON.stringify(input) : "";
@@ -4196,19 +4222,28 @@ export function createDemoApi(
         throw new Error("Indicá el motivo de la cancelación.");
       const order = orderById(input.orderId);
       assertOrderAction(order, "CANCEL");
-      if (order.lifecycleStatus === "CONFIRMED") releaseOrderStock(order);
-      order.operationalStatus = "CANCELLED";
-      trackDemoRelease(state.diningVisits, order.id, false, now());
-      audit(
-        state,
-        "ORDER",
-        order.id,
-        "PEDIDO_CANCELADO",
-        input.reason,
-        "orders.cancel",
-      );
-      save();
-      return output(order);
+      const before = clone(state);
+      try {
+        if (order.paidMinor > 0) {
+          requireOwnerPermission("payments.collect");
+          if (state.data.deliveryLedger.some(row => row.orderId === order.id && row.status === "SETTLED"))
+            throw new Error("Revertí primero la liquidación del repartidor para poder cancelar el pedido.");
+          for (const payment of order.payments) {
+            if (payment.methodCode === "ACCOUNT" && payment.refundableMinor > 0)
+              recordRefund(order, payment, payment.refundableMinor, input.reason);
+          }
+          state.data.deliveryLedger = state.data.deliveryLedger.filter(row => row.orderId !== order.id);
+        }
+        releaseOrderStock(order);
+        order.operationalStatus = "CANCELLED";
+        trackDemoRelease(state.diningVisits, order.id, false, now());
+        audit(state, "ORDER", order.id, "PEDIDO_CANCELADO", input.reason, "orders.cancel");
+        save();
+        return output(order);
+      } catch (error) {
+        restore(before);
+        throw error;
+      }
     },
 
     async changeOrderTable(input) {
@@ -4245,7 +4280,7 @@ export function createDemoApi(
       if (justSeated && state.data.cashSession)
         beginDemoDining(state.diningVisits ??= {}, order, state.data.cashSession.businessDate, order.updatedAt);
 
-      refreshTables(state.data);
+      refreshTables(state);
       audit(
         state,
         "ORDER",
@@ -4260,6 +4295,9 @@ export function createDemoApi(
 
     async printOrder(input) {
       const order = orderById(input.orderId);
+      const splitPayment = input.paymentId ? order.payments.find(payment => payment.id === input.paymentId) : undefined;
+      if (input.paymentId !== undefined && (input.kind !== "CUSTOMER_BILL" || !splitPayment?.split || !splitPayment.refundableMinor))
+        throw new Error("No se encontró el pago por partes para imprimir.");
       assertOrderAction(
         order,
         input.kind === "KITCHEN_ORDER" ? "PRINT_KITCHEN" : "PRINT_BILL",
@@ -4279,6 +4317,7 @@ export function createDemoApi(
         orderId: order.id,
         orderNumber: order.number,
         kind: input.kind,
+        ...(splitPayment ? { paymentId: splitPayment.id } : {}),
         status: "PRINTED" as const,
         printerName:
           (input.kind === "KITCHEN_ORDER"
@@ -4294,14 +4333,16 @@ export function createDemoApi(
         printedAt: now(),
       };
       (state.printSnapshots ??= {})[job.id] = output({
-        ticket: kitchen?.order ?? { ...order, kitchenChanges: undefined },
+        ticket: kitchen?.order ?? { ...order, kitchenChanges: undefined, ...(splitPayment ? { receiptPaymentId: splitPayment.id } : {}) },
         kitchenQuantities: kitchen?.quantities ?? {},
         baseline: kitchen?.baseline,
       });
       state.data.printJobs.unshift(job);
-      order.printCount += 1;
-      order.printAttemptCount = (order.printAttemptCount ?? 0) + 1;
-      order.printedAt ??= job.printedAt;
+      if (!splitPayment) {
+        order.printCount += 1;
+        order.printAttemptCount = (order.printAttemptCount ?? 0) + 1;
+        order.printedAt ??= job.printedAt;
+      }
       audit(state, "PRINT_JOB", job.id, "IMPRESION_SIMULADA");
       save();
       return { jobId: job.id, status: job.status };
@@ -4318,16 +4359,18 @@ export function createDemoApi(
         );
       const order = orderById(job.orderId);
       (state.printSnapshots ??= {})[job.id] ??= {
-        ticket: output({ ...order, ...(job.kind === "KITCHEN_ORDER" ? { kitchenPrintScope: "FULL" as const } : {}) }),
+        ticket: output({ ...order, ...(job.kind === "KITCHEN_ORDER" ? { kitchenPrintScope: "FULL" as const } : {}), ...(job.paymentId ? { receiptPaymentId: job.paymentId } : {}) }),
         kitchenQuantities: Object.fromEntries(order.items.map((item) => [item.id, item.quantity])),
       };
       job.status = "PRINTED";
       job.attempts += 1;
       job.lastError = null;
       job.printedAt = now();
-      order.printCount += 1;
-      order.printAttemptCount = (order.printAttemptCount ?? 0) + 1;
-      order.printedAt ??= job.printedAt;
+      if (!job.paymentId) {
+        order.printCount += 1;
+        order.printAttemptCount = (order.printAttemptCount ?? 0) + 1;
+        order.printedAt ??= job.printedAt;
+      }
       audit(state, "PRINT_JOB", job.id, "REIMPRESION_SIMULADA");
       save();
       return { jobId: job.id, status: job.status };

@@ -1,5 +1,18 @@
 import type Database from "better-sqlite3-multiple-ciphers";
-import { sortShiftMovements, sortShiftOrders } from "@gastronomy/domain";
+import { readAuditEvidence } from "./shift-audit-evidence";
+import {
+  legacyOrderContext,
+  orderContexts,
+  participantNames,
+  namesByShift,
+  type NamesByShift,
+  type SavedOrder,
+} from "./shift-audit-context";
+import {
+  queryShiftOrders,
+  sortShiftMovements,
+  sortShiftOrders,
+} from "@gastronomy/domain";
 import type {
   CashSessionDto,
   OrderDto,
@@ -55,8 +68,17 @@ export function captureShiftOrders(
     db.prepare(`INSERT OR IGNORE INTO shift_order_closures(cash_session_id,order_id,order_json,settlement_status)
     VALUES (?,?,?,(SELECT status FROM delivery_ledger WHERE order_id=?))`);
   for (let start = 0; start < ids.length; start += 100) {
-    for (const order of load(ids.slice(start, start + 100)))
-      insert.run(session, order.id, JSON.stringify(order), order.id);
+    const batch = ids.slice(start, start + 100);
+    const contexts = orderContexts(db, batch);
+    const names = participantNames(db, batch);
+    for (const order of load(batch)) {
+      const copy: SavedOrder = {
+        ...order,
+        auditContext: contexts.get(order.id),
+        auditNames: names.get(order.id) ?? [],
+      };
+      insert.run(session, order.id, JSON.stringify(copy), order.id);
+    }
   }
 }
 
@@ -74,7 +96,7 @@ const kinds: Record<string, string> = {
   REFUND: "Devolución",
   ADJUSTMENT: "Ajuste",
 };
-function moneyRows(db: Db, scope: Scope): Money[] {
+function moneyRows(db: Db, scope: Scope, directory?: NamesByShift): Money[] {
   const perOrder = "order" in scope;
   const predicate = (alias: string) =>
     perOrder ? alias + ".order_id=@order" : alias + ".cash_session_id=@session";
@@ -126,6 +148,7 @@ function moneyRows(db: Db, scope: Scope): Money[] {
   const sales = queues(tenders),
     returns = queues(refunds);
   return rows.map((r) => {
+    const names = directory?.get(String(r.cash_session_id));
     const kind = String(r.type),
       reason = str(r.reason),
       change =
@@ -150,6 +173,7 @@ function moneyRows(db: Db, scope: Scope): Money[] {
           : (kinds[kind] ?? kind);
     return {
       id: String(r.id),
+      isCharge: kind === "SALE",
       occurredAt: String(r.created_at),
       cashSessionId: String(r.cash_session_id),
       sessionNumber: Number(r.session_number),
@@ -159,14 +183,21 @@ function moneyRows(db: Db, scope: Scope): Money[] {
       method: str(r.method),
       amountMinor: amount,
       cashEffectMinor: inDrawer ? amount : 0,
-      operator: str(r.operator),
-      authorizer: str(record?.authorizer),
+      operator: names
+        ? (names.get(String(r.user_id)) ?? null)
+        : str(r.operator),
+      authorizer: names
+        ? (names.get(String(record?.authorized_by_user_id)) ?? null)
+        : str(record?.authorizer),
       reason,
       receivedMinor: num(record?.received_minor),
       reference: str(record?.reference ?? r.receipt_reference),
       kind,
       collected:
-        (kind === "SALE" || kind === "SALE_VOID" || kind === "REFUND" || r.receipt_id) &&
+        (kind === "SALE" ||
+          kind === "SALE_VOID" ||
+          kind === "REFUND" ||
+          r.receipt_id) &&
         r.method_code !== "ACCOUNT"
           ? amount
           : 0,
@@ -196,8 +227,8 @@ const states: Record<string, string> = {
   CANCELLED: "Anulado",
   COMPLETED: "Completado",
 };
-function operationLabel(row: Row) {
-  const payload = JSON.parse(String(row.payload_json)) as Row;
+function operationLabel(row: Row, payload: Row) {
+  if (row.event_type === "OrderCreated") return operational.OrderCreated!;
   if (row.event_type === "OrderReopened") return operational.OrderReopened!;
   if (payload.operationalStatus)
     return (
@@ -209,35 +240,53 @@ function operationLabel(row: Row) {
   if ("depositMinor" in payload) return "Seña actualizada";
   return operational[String(row.event_type)] ?? "Pedido actualizado";
 }
-function operationRows(db: Db, scope: Scope): ShiftAuditEvent[] {
+function operationRows(
+  db: Db,
+  scope: Scope,
+  directory?: NamesByShift,
+): ShiftAuditEvent[] {
   const rows = db
     .prepare(
       `SELECT e.*,cs.id shift_id,cs.number session_number,COALESCE(o.shift_number,o.number) order_number,
     u.full_name operator FROM domain_events e JOIN orders o ON o.id=e.aggregate_id
     LEFT JOIN users u ON u.id=e.actor_user_id LEFT JOIN cash_sessions cs ON cs.id=${eventSession}
-    WHERE e.aggregate_type='Order' AND ${"order" in scope ? "e.aggregate_id=@order" : "cs.id=@session AND (e.cash_session_id=@session OR (e.cash_session_id IS NULL AND e.occurred_at BETWEEN cs.opened_at AND COALESCE(cs.closed_at,'9999')))"}`,
+    WHERE e.aggregate_type='Order' AND ${"order" in scope ? "e.aggregate_id=@order" : "cs.id=@session AND (e.cash_session_id=@session OR (e.cash_session_id IS NULL AND e.occurred_at BETWEEN cs.opened_at AND COALESCE(cs.closed_at,'9999')))"} ORDER BY e.occurred_at,e.rowid`,
     )
     .all(scope) as Row[];
-  return rows.map((r) => ({
-    id: String(r.id),
-    orderId: String(r.aggregate_id),
-    orderNumber: num(r.order_number),
-    occurredAt: String(r.occurred_at),
-    cashSessionId: str(r.shift_id),
-    sessionNumber: num(r.session_number),
-    label: operationLabel(r),
-    method: null,
-    amountMinor: null,
-    cashEffectMinor: null,
-    operator: str(r.operator),
-    reason: str((JSON.parse(String(r.payload_json)) as Row).reason),
-  }));
+  return rows.map((r) => {
+    const names = directory?.get(String(r.shift_id));
+    const payload = JSON.parse(String(r.payload_json)) as Row;
+    return {
+      id: String(r.id),
+      orderId: String(r.aggregate_id),
+      orderNumber: num(r.order_number),
+      occurredAt: String(r.occurred_at),
+      cashSessionId: str(r.shift_id),
+      sessionNumber: num(r.session_number),
+      label: operationLabel(r, payload),
+      status: str(payload.operationalStatus) ?? undefined,
+      method: null,
+      amountMinor: null,
+      cashEffectMinor: null,
+      operator: names
+        ? (names.get(String(r.actor_user_id)) ?? null)
+        : str(r.operator),
+      reason: str(payload.reason),
+    };
+  });
 }
 function orderRows(
   db: Db,
   session: string,
   movements: Money[],
 ): ShiftAuditOrder[] {
+  const methods = new Map<string, Set<string>>();
+  function addMethod(id: string, name: string | null) {
+    if (!name) return;
+    const values = methods.get(id) ?? new Set<string>();
+    values.add(name);
+    methods.set(id, values);
+  }
   const reasons = new Map<string, Set<string>>(),
     totals = new Map<string, number>();
   function reason(id: string, label: string) {
@@ -250,27 +299,38 @@ function orderRows(
   for (const m of movements)
     if (m.orderId) {
       reason(m.orderId, m.label);
+      if (
+        ["SALE", "SALE_VOID", "REFUND"].includes(m.kind) &&
+        m.label !== "Vuelto"
+      )
+        addMethod(m.orderId, m.method);
       totals.set(m.orderId, (totals.get(m.orderId) ?? 0) + m.collected);
     }
   const allocations = db
     .prepare(
-      `SELECT a.order_id,sum(a.amount_minor) amount FROM customer_account_allocations a
-    JOIN customer_account_receipts r ON r.id=a.receipt_id WHERE r.cash_session_id=? GROUP BY a.order_id`,
+      `SELECT a.order_id,a.amount_minor amount, pm.name method FROM customer_account_allocations a
+    JOIN customer_account_receipts r ON r.id=a.receipt_id LEFT JOIN payment_methods pm ON pm.id=r.payment_method_id WHERE r.cash_session_id=?`,
     )
     .all(session) as Row[];
   for (const a of allocations) {
     const id = String(a.order_id);
     reason(id, "Cobro de cuenta corriente");
+    addMethod(id, str(a.method));
     totals.set(id, (totals.get(id) ?? 0) + Number(a.amount));
   }
   const rows = db
     .prepare(
       `WITH ids AS (${involved})
-    SELECT o.*,ids.id audit_order_id,u.full_name driver_name,x.order_json,x.settlement_status,dl.status current_settlement
+    SELECT o.*,ids.id audit_order_id,u.full_name driver_name,w.full_name waiter_name,t.number table_number,
+      x.order_json,x.settlement_status,dl.status current_settlement,
+      CASE WHEN x.order_json IS NULL THEN (SELECT json_group_array(DISTINCT pm.name)
+        FROM payments p JOIN payment_methods pm ON pm.id=p.payment_method_id
+        WHERE p.order_id=o.id AND p.voided_at IS NULL) END payment_names
     FROM ids LEFT JOIN orders o ON o.id=ids.id LEFT JOIN users u ON u.id=o.driver_user_id
+    LEFT JOIN users w ON w.id=o.waiter_user_id LEFT JOIN restaurant_tables t ON t.id=o.table_id
     LEFT JOIN delivery_ledger dl ON dl.order_id=ids.id
     LEFT JOIN shift_order_closures x ON x.order_id=ids.id AND x.cash_session_id=@session
-    WHERE o.id IS NOT NULL OR x.order_json IS NOT NULL ORDER BY o.created_at DESC,o.number DESC`,
+    WHERE o.id IS NOT NULL OR x.order_json IS NOT NULL ORDER BY o.created_at DESC,o.number DESC,ids.id`,
     )
     .all({ session }) as Row[];
   return rows.map((r) => {
@@ -299,6 +359,21 @@ function orderRows(
         ? snap.customerNameSnapshot
         : str(r.customer_name_snapshot),
       driverName: snap ? snap.driverName : str(r.driver_name),
+      waiterName: snap ? snap.waiterName : str(r.waiter_name),
+      customerPhone: snap
+        ? snap.customerPhoneSnapshot
+        : str(r.customer_phone_snapshot),
+      tableNumber: snap ? snap.tableNumber : num(r.table_number),
+      paymentStatus:
+        snap?.paymentStatus ?? (r.payment_status as OrderDto["paymentStatus"]),
+      methods: [
+        ...(methods.get(id) ??
+          new Set<string>(
+            snap
+              ? snap.payments.map((p) => p.methodName)
+              : JSON.parse(String(r.payment_names)),
+          )),
+      ],
       totalMinor: snap?.totalMinor ?? Number(r.total_minor),
       collectedMinor: totals.get(id) ?? 0,
       reasons: [...(reasons.get(id) ?? [])],
@@ -344,22 +419,10 @@ export function readShiftAudit(
     values.some(
       (v) => v != null && String(v).toLocaleLowerCase("es").includes(needle),
     );
-  const orders =
-    input.section === "movements"
-      ? []
-      : orderRows(db, session.id, money).filter(
-          (o) =>
-            (input.section !== "deliveries" || o.type === "DELIVERY") &&
-            matches([
-              o.number,
-              o.type,
-              o.status,
-              o.customerName,
-              o.driverName,
-              ...o.reasons,
-              o.settlementLabel,
-            ]),
-        );
+  const { orders, options } = queryShiftOrders(
+    input.section === "movements" ? [] : orderRows(db, session.id, money),
+    input,
+  );
   const events =
     input.section === "movements"
       ? money
@@ -383,10 +446,16 @@ export function readShiftAudit(
       pageNumber(input.page, 1),
     );
   const start = (page - 1) * pageSize;
+  const sorted = sortShiftOrders(orders, input.sort);
   return {
     session,
-    orders: sortShiftOrders(orders, input.sort).slice(start, start + pageSize),
-    movements: sortShiftMovements(events, input.sort).slice(start, start + pageSize),
+    options,
+    orders: sorted.slice(start, start + pageSize),
+    orderIds: sorted.map((o) => o.orderId),
+    movements: sortShiftMovements(events, input.sort).slice(
+      start,
+      start + pageSize,
+    ),
     page,
     pageSize,
     totalCount,
@@ -406,22 +475,36 @@ export function readShiftOrderAudit(
     throw new Error("El pedido no tuvo actividad en este turno.");
   const copy = db
     .prepare(
-      "SELECT order_json FROM shift_order_closures WHERE cash_session_id=? AND order_id=?",
+      "SELECT order_json, settlement_status FROM shift_order_closures WHERE cash_session_id=? AND order_id=?",
     )
     .get(session.id, input.orderId) as Row | undefined;
-  const orderAtClose: OrderDto | null = copy
+  const saved: SavedOrder | null = copy
     ? JSON.parse(String(copy.order_json))
     : null;
+  const { auditContext, auditNames, ...snapshot } = saved ?? {};
+  const orderAtClose = saved ? (snapshot as OrderDto) : null;
   const order =
     orderAtClose &&
     !db.prepare("SELECT 1 FROM orders WHERE id=?").get(input.orderId)
       ? orderAtClose
       : deps.order(input.orderId);
-  const scope = { order: order.id },
-    events = [...operationRows(db, scope), ...moneyRows(db, scope)];
-  events.sort(
-    (a, b) =>
-      a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id),
+  const context = orderAtClose
+    ? (auditContext ??
+      legacyOrderContext(orderAtClose, copy?.settlement_status))
+    : orderContexts(db, [order.id]).get(order.id);
+  const scope = { order: order.id };
+  const names = namesByShift(db, order.id);
+  const money = moneyRows(db, scope, names);
+  const collectedMinor = money.reduce(
+    (sum, m) => sum + (m.cashSessionId === session.id ? m.collected : 0),
+    0,
   );
-  return { session, order, orderAtClose, events };
+  const events = readAuditEvidence(
+    db,
+    orderAtClose ?? order,
+    [...operationRows(db, scope, names), ...money],
+    names,
+  );
+  events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  return { session, order, orderAtClose, events, collectedMinor, context };
 }

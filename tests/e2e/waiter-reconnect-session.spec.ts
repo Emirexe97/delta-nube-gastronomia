@@ -16,16 +16,17 @@ test("Mis mesas muestra solo mesas asignadas y permite abrir una", async ({ brow
   await addSession(page);
   try {
     await page.goto(`${mock.origin}/waiter`);
-    const myTables = page.locator("#myTables");
+    await page.locator("#tableFilters").getByRole("button", { name: "Mis mesas", exact: true }).click();
+    const myTables = page.locator("#otherTables");
     await expect(myTables.getByRole("button", { name: "Mesa 4", exact: true })).toBeVisible();
     await expect(myTables.getByRole("button", { name: "Mesa 5", exact: true })).toHaveCount(0);
     await myTables.getByRole("button", { name: "Mesa 4", exact: true }).click();
     await expect(page.locator("#table")).toHaveValue("table-owned");
     await expect.poll(() => mock.calls.some(call => call.method === "waiter.getTable" && call.params?.tableId === "table-owned")).toBe(true);
-    await page.locator("#openMenu").click();
+    await expect(page.locator("#menuCard")).toBeVisible();
     const search = page.getByRole("searchbox", { name: "Buscar productos" });
     await expect(search).toBeVisible();
-    await expect(search).toBeFocused();
+    await expect(page.locator("#catalogTitle")).toBeFocused();
     await expect(page.locator("#products")).toBeInViewport();
     expect(await page.locator("#products").evaluate(node => node.previousElementSibling?.id)).toBe("categories");
     await expect(search).toBeInViewport();
@@ -136,8 +137,9 @@ test("un 401 de infraestructura conserva el vínculo y permite reintentar sin QR
 
     mock.authModes.push("infra-unauthorized-once");
     const stateCallsBefore = mock.calls.filter(call => call.method === "waiter.getState").length;
-    await page.locator("#myTables").getByRole("button", { name: "Mesa 4", exact: true }).click();
-    await page.locator("#openMenu").click();
+    await page.locator("#tableFilters").getByRole("button", { name: "Mis mesas", exact: true }).click();
+    await page.locator("#otherTables").getByRole("button", { name: "Mesa 4", exact: true }).click();
+    await expect(page.locator("#menuCard")).toBeVisible();
     await page.locator("#sessionMenuTrigger").click();
     await page.locator("#sessionRefresh").click();
     await expect(page.locator("#app")).toBeVisible();

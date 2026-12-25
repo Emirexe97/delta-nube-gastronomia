@@ -3,6 +3,7 @@ import type {
   OrderDto,
   OrderOperationalStatus,
 } from "@gastronomy/contracts";
+import { accountPaymentMinor } from "./customer-account";
 
 export type OrderAction =
   | "CONFIRM"
@@ -113,9 +114,12 @@ export function guardOrderAction(
   }
   if (action === "CANCEL") {
     if (terminal) return deny("El pedido ya está finalizado.");
-    if (order.paidMinor > 0)
+    const accountMinor = accountPaymentMinor(order);
+    if (order.paidMinor !== accountMinor)
       return deny(
-        "El pedido tiene pagos; primero debe registrarse una devolución.",
+        accountMinor > 0
+          ? "Registrá primero la devolución de los otros medios de pago. Al cancelar se descontará la cuenta corriente."
+          : "El pedido tiene pagos; primero debe registrarse una devolución.",
       );
     return allow();
   }
@@ -136,7 +140,7 @@ export function assertOperationalTransition(
 ) {
   if (to === "CANCELLED")
     throw new Error(
-      "Usá Cancelar pedido con motivo y PIN; si tiene pagos, devolvelos antes de cancelar.",
+      "Usá Cancelar pedido con motivo y PIN; devolvé antes los pagos que no sean de cuenta corriente.",
     );
   if (order.lifecycleStatus === "DRAFT")
     throw new Error("Confirmá el borrador antes de cambiar su estado.");

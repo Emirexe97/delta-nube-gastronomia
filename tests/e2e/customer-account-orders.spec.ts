@@ -77,6 +77,65 @@ for (const type of ["TAKEAWAY", "DELIVERY"] as const) {
   });
 }
 
+for (const cash of [0, 10_000]) {
+  test(`Retiro a cuenta${cash ? " con efectivo" : ""}: cancelar descuenta la deuda sin duplicar devoluciones`, async () => {
+    const setup = await seed("TAKEAWAY", true);
+    const before = await page.evaluate(async ({ id, customerId, sessionId, total, cash }) => {
+      const api = window.gastronomy;
+      const order = await api.payOrder({ orderId: id, payments: [
+        { methodCode: "ACCOUNT", amountMinor: total - cash },
+        ...(cash ? [{ methodCode: "CASH", amountMinor: cash }] : []),
+      ] });
+      const profile = await api.getCustomerProfile({ customerId, page: 1, pageSize: 10 });
+      const report = await api.getCashSessionReport({ cashSessionId: sessionId });
+      return { order, debt: profile.metrics.outstandingMinor, expectedCash: report.session.expectedAmountMinor };
+    }, { ...setup, cash });
+    expect(before.order.operationalStatus).toBe("IN_PREPARATION");
+    expect(before.order.paymentStatus).toBe("PAID");
+    expect(before.debt).toBe(setup.total - cash);
+    expect(before.expectedCash).toBe(1_000_000 + cash);
+
+    await page.reload();
+    await page.getByRole("link", { name: "Pedidos", exact: true }).click();
+    await page.getByRole("row").filter({ hasText: "Cliente cuenta E2E" }).click();
+    await page.getByRole("button", { name: "Cancelar pedido", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Cancelar pedido", exact: true });
+    if (cash) {
+      await expect(dialog.getByText(/devolución de los otros medios/i)).toBeVisible();
+      await dialog.getByRole("button", { name: "Devolver pago" }).click();
+      const refund = page.getByRole("dialog", { name: "Devolver o anular pago" });
+      await expect(refund.getByLabel(/Importe a devolver/)).toHaveValue(String(cash / 100));
+      await refund.getByLabel("Motivo").fill("Efectivo devuelto al cliente");
+      await refund.getByLabel("PIN de autorización").fill("748259");
+      await refund.getByRole("button", { name: "Confirmar devolución" }).click();
+      await expect(refund).toBeHidden();
+      await page.getByRole("button", { name: "Cancelar pedido", exact: true }).click();
+    }
+    await expect(dialog.getByText(/la deuda/i)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Cancelar definitivamente" })).toBeDisabled();
+    await dialog.getByLabel("Motivo", { exact: true }).fill("Cliente canceló el retiro");
+    await expect(dialog.getByRole("button", { name: "Cancelar definitivamente" })).toBeDisabled();
+    await dialog.getByLabel("PIN de autorización", { exact: true }).fill("748259");
+    await dialog.getByRole("button", { name: "Cancelar definitivamente" }).click();
+    await expect(dialog).not.toBeVisible();
+
+    const after = await page.evaluate(async ({ id, customerId, sessionId }) => {
+      const api = window.gastronomy;
+      const order = await api.getOrder({ orderId: id });
+      const profile = await api.getCustomerProfile({ customerId, page: 1, pageSize: 10 });
+      const report = await api.getCashSessionReport({ cashSessionId: sessionId });
+      return { order, debt: profile.metrics.outstandingMinor, expectedCash: report.session.expectedAmountMinor,
+        cashRefund: report.session.cashRefundMinor, sales: report.session.salesTotalMinor };
+    }, setup);
+    expect(after.order.operationalStatus).toBe("CANCELLED");
+    expect(after.order.paidMinor).toBe(0);
+    expect(after.debt).toBe(0);
+    expect(after.expectedCash).toBe(1_000_000);
+    expect(after.cashRefund).toBe(cash);
+    expect(after.sales).toBe(0);
+  });
+}
+
 test("Envío: efectivo intencional + cuenta permite cobrar y entregar; recibo no duplica venta", async () => {
   const setup = await seed("DELIVERY", true, true);
   await page.getByRole("button", { name: "Entregar", exact: true }).click();

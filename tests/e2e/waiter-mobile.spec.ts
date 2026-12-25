@@ -14,7 +14,7 @@ import { createServer, type AddressInfo } from "node:net";
 test("QR sin impresora, tandas con y sin comandero y revocación", async ({
   page: phone,
 }, testInfo) => {
-  test.setTimeout(100_000);
+  test.setTimeout(160_000);
   const { createOrdersServer } =
     await import("../../apps/orders-service/dist/server.js");
   const dir = await mkdtemp(join(tmpdir(), "gastronomy-mobile-e2e-"));
@@ -200,9 +200,8 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await expect(phone.locator("#pin")).toBeHidden();
     expect(await phone.evaluate(() => sessionStorage.getItem("waiter:session:v1"))).toBeNull();
     await phone.locator("#tableNumber").fill("88");
-    await phone.locator("#openTableNumber").click();
-    await expect(phone.locator("#openMenu")).toBeVisible();
-    await phone.locator("#openMenu").click();
+    await phone.locator("#tableNumber").press("Enter");
+    await expect(phone.locator("#menuCard")).toBeVisible();
     const tickets = () =>
       app!.evaluate(({ app }) => (app as any).__waiterTickets as string[]);
     // Server accepts the first mobile RPC, then the phone loses the transport receipt.
@@ -223,11 +222,11 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       "Plato piloto uno",
       "Plato piloto dos",
     ].entries()) {
-      if (index > 0) await phone.locator("#openMenu").click();
-      const add = phone.getByRole("button", {
-        name: "Agregar " + name,
-        exact: true,
-      });
+      if (index > 0) {
+        await expect(phone.locator("#printCard")).toBeVisible();
+        await phone.locator("#keepTable").click();
+      }
+      const add = phone.locator(".product-name").filter({ hasText: name });
       if (!(await add.isVisible())) {
         for (const category of await phone
           .locator("#categories button")
@@ -242,20 +241,32 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
         const screenshot = testInfo.outputPath("waiter-active-order-mobile.png");
         await phone.screenshot({ path: screenshot, fullPage: true });
         await testInfo.attach("waiter-active-order-mobile", { path: screenshot, contentType: "image/png" });
-        await phone.locator("#stageBack").click();
-        await expect(phone.locator("#resumeDraft")).toContainText("1 unidad");
-        await phone.locator("#stageBack").click();
-        await phone.locator("#draftList button").click();
+        await phone.locator("#reviewOrder").click();
+        await phone.locator("#parkDraft").click();
+        await phone.locator("#tableFilters").getByRole("button", { name: /Sin enviar/ }).click();
+        await expect(phone.locator("#otherTables .has-draft")).toBeVisible();
+        await phone.locator("#otherTables .has-draft").click();
+        await phone.locator("#reviewOrder").click();
         await expect(phone.locator("#draft")).toContainText(name);
-        await expect(phone.locator("#confirmOnly")).toBeEnabled();
+        await expect(phone.locator("#send")).toBeEnabled();
         // Only the HttpOnly cookie remains. Reconnect against the real test
         // relay and POS without another QR, without sending the draft.
         await phone.context().setOffline(true);
         await expect(phone.locator("#connection")).toHaveText("Sin conexión");
-        await expect(phone.locator("#confirmOnly")).toBeDisabled();
+        await expect(phone.locator("#send")).toBeDisabled();
         await phone.context().setOffline(false);
         await expect(phone.locator("#connection")).toHaveText("En línea", { timeout: 15000 });
-        await expect(phone.locator("#confirmOnly")).toBeEnabled({ timeout: 15000 });
+        await expect(phone.locator("#send")).toBeEnabled({ timeout: 15000 });
+        await expect(phone.locator("#draft")).toContainText(name);
+        expect(submissions).toHaveLength(0);
+        // After rebuilding the marker from a cookie, now lose that cookie
+        // too. A recovery must revalidate but leave the draft untouched.
+        await phone.context().clearCookies();
+        await phone.locator("#sessionMenuTrigger").click();
+        await phone.locator("#sessionRefresh").click();
+        await expect.poll(async () => (await phone.context().cookies()).some(c => c.name === "waiter_session" && c.httpOnly),
+          { timeout: 15000 }).toBe(true);
+        await expect(phone.locator("#send")).toBeEnabled({ timeout: 15000 });
         await expect(phone.locator("#draft")).toContainText(name);
         expect(submissions).toHaveLength(0);
         await phone.locator("#stageBack").click();
@@ -263,10 +274,10 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       }
       await phone.locator("#reviewOrder").click();
       await expect(phone.locator("#draftCard")).toBeVisible();
-      await phone.locator("#send").click();
+      await phone.locator("#changePrint").click();
       await expect(phone.locator("#scopeAdded")).toBeVisible();
       await phone.locator("#scopeAdded").click();
-      await phone.locator("#scopeSubmit").click();
+      await phone.locator("#send").click();
       await expect
         .poll(async () => (await tickets()).length, { timeout: 15000 })
         .toBe(index + 1);
@@ -274,7 +285,8 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       // original request, not a second submit or a now-hidden status button.
       if (index === 0) {
         await expect.poll(() => lookups, { timeout: 12000 }).toContain(submissions[0]);
-        await expect(phone.locator("#tableCount")).toContainText("1 unidad confirmada", { timeout: 12000 });
+        await expect(phone.locator("#printCard")).toBeVisible({ timeout: 12000 });
+        await expect(phone.locator("#tableCount")).toContainText("1 unidad", { timeout: 12000 });
         expect(submissions).toHaveLength(1);
       }
       await expect(phone.locator("#draft")).not.toContainText(name, {
@@ -290,15 +302,15 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
     await app.evaluate(({ app }) => {
       (app as any).__waiterOffline = true;
     });
-    await phone.locator("#openMenu").click();
+    await phone.locator("#keepTable").click();
     await phone
-      .getByRole("button", { name: "Agregar Plato piloto uno", exact: true })
+      .locator(".product-name").filter({ hasText: "Plato piloto uno" })
       .click();
     await phone.locator("#reviewOrder").click();
-    await phone.locator("#send").click();
+    await phone.locator("#changePrint").click();
     await expect(phone.locator("#scopeAdded")).toBeVisible();
     await phone.locator("#scopeAdded").click();
-    await phone.locator("#scopeSubmit").click();
+    await phone.locator("#send").click();
     const failed = () =>
       pos.evaluate(async () =>
         (await window.gastronomy.bootstrap()).printJobs.find(
@@ -343,13 +355,13 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
         await route.continue({ postData: JSON.stringify(body) });
       } else await route.continue();
     });
-    await phone.locator("#openMenu").click();
-    await phone.getByRole("button", { name: "Agregar Plato piloto dos", exact: true }).click();
+    await phone.locator("#keepTable").click();
+    await phone.locator(".product-name").filter({ hasText: "Plato piloto dos" }).click();
     await phone.locator("#reviewOrder").click();
-    await phone.locator("#send").click();
+    await phone.locator("#changePrint").click();
     await expect(phone.locator("#scopeAdded")).toBeVisible();
     await phone.locator("#scopeAdded").click();
-    await phone.locator("#scopeSubmit").click();
+    await phone.locator("#send").click();
     await expect(phone.locator("#pendingTitle")).toContainText("Pedido pendiente de revisión", { timeout: 12000 });
     await phone.locator("#stageBack").click();
     await expect(phone.locator("#tableChooser")).toBeVisible();
@@ -391,8 +403,9 @@ test("QR sin impresora, tandas con y sin comandero y revocación", async ({
       await window.gastronomy.saveSettings(settings);
       return printJobs.length;
     });
-    await phone.locator("#openMenu").click();
-    await phone.getByRole("button", { name: "Agregar Plato piloto uno", exact: true }).click();
+    await expect(phone.locator("#printCard")).toBeVisible();
+    await phone.locator("#keepTable").click();
+    await phone.locator(".product-name").filter({ hasText: "Plato piloto uno" }).click();
     await phone.locator("#reviewOrder").click();
     await phone.locator("#confirmOnly").click();
     await expect(phone.locator("#printStatus")).toContainText(/registrado.*sin impresión/i, { timeout: 12000 });

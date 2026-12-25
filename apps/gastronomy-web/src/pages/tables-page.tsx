@@ -39,6 +39,7 @@ import { DiningGuestsInput, parseDiningGuests } from "../components/dining-guest
 import { TableFloorPlan } from "../components/table-floor-plan";
 import { OperationDialog, OperationFooter, OperationNote, OperationSection } from "../components/operation-dialog";
 import { OperationReview } from "../components/operation-review";
+import { isAwaitingCollection, salonTableState, SalonCollectionInfo, SalonStateBadge } from "../components/salon-collection";
 import { SalonClassicTables } from "../components/salon-classic-tables";
 import { navigateSalonTabs, SalonToolbar, type SalonView, type TableAvailability } from "../components/salon-toolbar";
 import "./salon-workspace.css";
@@ -101,7 +102,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   const [filter, setFilter] = useState<TableAvailability>(() => {
     try {
       const stored = localStorage.getItem("gastronomy.salon.availability");
-      if (stored === "ALL" || stored === "FREE" || stored === "OCCUPIED") return stored;
+      if (stored === "ALL" || stored === "FREE" || stored === "OCCUPIED" || stored === "DUE") return stored;
       return localStorage.getItem("gastronomy.salon.onlyOccupied") === "true" ? "OCCUPIED" : "ALL";
     } catch {
       return "ALL";
@@ -245,8 +246,25 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   const tables = data.tables
     .filter((table) => table.active)
     .sort((left, right) => left.number - right.number);
-  const occupiedCount = tables.filter((table) => table.currentOrderId).length;
-  const visibleTables = filter === "ALL" ? tables : tables.filter(table => Boolean(table.currentOrderId) === (filter === "OCCUPIED"));
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!workspaceActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, [workspaceActive]);
+  const dueCount = tables.filter(isAwaitingCollection).length;
+  const occupiedCount = tables.filter(table => Boolean(table.currentOrderId) && !isAwaitingCollection(table)).length;
+  const pendingOrderIds = new Set<string>();
+  const pendingBalance = tables.reduce((sum, table) => {
+    if (!table.currentOrderId || !isAwaitingCollection(table) || pendingOrderIds.has(table.currentOrderId)) return sum;
+    pendingOrderIds.add(table.currentOrderId);
+    return sum + Math.max(0, table.collection?.balanceMinor ?? 0);
+  }, 0);
+  const visibleTables = tables.filter(table => filter === "ALL" ||
+    (filter === "FREE" && salonTableState(table) === "FREE") ||
+    (filter === "OCCUPIED" && Boolean(table.currentOrderId) && !isAwaitingCollection(table)) ||
+    (filter === "DUE" && isAwaitingCollection(table)));
 
   const requestOpen = (table: RestaurantTableDto) => {
     setError(null);
@@ -301,11 +319,11 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
 
   const toolbar = <SalonToolbar view={view} setView={next => {
     if (next !== view) { viewFocus.current = true; setView(next); }
-  }} filter={filter} setFilter={setFilter} count={tables.length} occupied={occupiedCount}
+  }} filter={filter} setFilter={setFilter} count={tables.length} occupied={occupiedCount} due={dueCount}
     manage={canManageTables ? () => { setManageSearch(""); setManaging(true); } : undefined} />;
-  const freeCount = tables.length - occupiedCount;
+  const freeCount = tables.filter(table => !table.currentOrderId).length;
   const emptyMessage = filter === "OCCUPIED" ? "No hay mesas ocupadas."
-    : filter === "FREE" ? "No hay mesas libres." : "No hay mesas configuradas.";
+    : filter === "FREE" ? "No hay mesas libres." : filter === "DUE" ? "No hay mesas por cobrar." : "No hay mesas configuradas.";
   const managedTables = managing ? tables.filter(table =>
     `Mesa ${table.number} ${table.name ?? ""}`.toLocaleLowerCase().includes(manageSearch.trim().toLocaleLowerCase())) : [];
 
@@ -315,7 +333,12 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         <div>
           <p className="salon-kicker">Operación &nbsp;/&nbsp; Servicio de mesas</p>
           <h2>Salón</h2>
-          <p>{tables.length} {tables.length === 1 ? "mesa" : "mesas"} en el turno &nbsp;·&nbsp; <strong>{occupiedCount} {occupiedCount === 1 ? "ocupada" : "ocupadas"}</strong> &nbsp;·&nbsp; {freeCount} {freeCount === 1 ? "libre" : "libres"}</p>
+          <div className="salon-summary" role="region" aria-label="Resumen del salón">
+            <span data-state="FREE"><b>{freeCount}</b> Libres</span>
+            <span data-state="OCCUPIED"><b>{occupiedCount}</b> Ocupadas</span>
+            <span data-state="DUE"><b>{dueCount}</b> Por cobrar</span>
+            <span className="salon-summary-balance">Saldo pendiente <b>{formatMoney(pendingBalance)}</b></span>
+          </div>
         </div>
         <div className="salon-tabs" role="tablist" aria-label="Salón">
           <button id="salon-tab-mesas" aria-controls="salon-panel-mesas" type="button" role="tab" aria-selected={activeSalonTab === "TABLES"} tabIndex={activeSalonTab === "TABLES" ? 0 : -1} onKeyDown={navigateSalonTabs} onClick={() => setSalonTab("TABLES")}><SquaresFour size={16}/>Mesas</button>
@@ -352,13 +375,14 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
 
       {view !== "CLASSIC" && <div className="salon-standalone-toolbar">{toolbar}</div>}
       {view === "CLASSIC" ? (
-        <SalonClassicTables tables={visibleTables} orders={data.orders} canOpenTables={Boolean(data.cashSession) && canStartSales}
+        <SalonClassicTables tables={visibleTables} orders={data.orders} now={now} canOpenTables={Boolean(data.cashSession) && canStartSales}
           onOpenTable={activateTable} toolbar={toolbar} emptyMessage={emptyMessage} />
       ) : view === "PLAN" ? (
         <TableFloorPlan
           data={data}
           tables={tables}
           availability={filter}
+          now={now}
           canManageTables={canManageTables}
           onActivateTable={activateTable}
           onRequestDeleteTable={requestDeleteTable}
@@ -366,6 +390,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
       ) : (
         <SalonServiceList
           tables={visibleTables}
+          now={now}
           orders={data.orders}
           canEditOrders={data.currentUser.permissions.includes("orders.edit") || data.currentUser.permissions.includes("*")}
           canOpenTables={Boolean(data.cashSession) && canStartSales}
@@ -565,6 +590,7 @@ type ServiceTrackedOrder = OrderDto & {
 
 function SalonServiceList({
   tables,
+  now,
   orders,
   canEditOrders,
   canOpenTables,
@@ -573,6 +599,7 @@ function SalonServiceList({
   onMarkServed,
 }: {
   tables: RestaurantTableDto[];
+  now: number;
   orders: OrderDto[];
   canEditOrders: boolean;
   canOpenTables: boolean;
@@ -581,14 +608,6 @@ function SalonServiceList({
   onMarkServed(orderId: string, expectedServiceRevision: number): void;
 }) {
   const sort = useTableSort();
-  const workspaceActive = useWorkspaceActive();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!workspaceActive) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
-  }, [workspaceActive]);
 
   const rows = useMemo(() => {
     const occupied = tables.flatMap((table) => {
@@ -604,7 +623,7 @@ function SalonServiceList({
         return row ? [row] : [];
       }),
       ...tables
-        .filter((table) => !table.currentOrderId)
+        .filter((table) => !table.currentOrderId || !occupied.some(row => row.table.id === table.id))
         .sort((a, b) => a.number - b.number)
         .map((table) => ({ table, order: null as ServiceTrackedOrder | null })),
     ];
@@ -638,7 +657,7 @@ function SalonServiceList({
           </thead>
           <tbody>
             {sortedRows.map(({ table, order }) => {
-              const occupied = Boolean(order);
+              const occupied = Boolean(table.currentOrderId);
               const age = order ? getServiceAge(order, now) : "neutral";
               const hasItems = Boolean(order?.items?.length);
               const canMark = Boolean(
@@ -655,8 +674,12 @@ function SalonServiceList({
                   : "bg-slate-50 text-slate-700";
               return (
                 <tr key={table.id} className={age === "late" ? "bg-rose-50/70" : age === "pending" ? "bg-amber-50/70" : undefined}>
-                  <td className="font-extrabold">Mesa {table.number}{table.name ? <p className="text-xs font-medium text-slate-600">{table.name}</p> : null}</td>
-                  <td>{order ? <><strong>#{order.number}</strong><p className="text-xs text-slate-600">{table.waiterName || "Sin mozo"} · <span className="whitespace-nowrap">{formatTime(order.createdAt)}</span></p></> : <Badge tone="green">Libre</Badge>}</td>
+                  <td className="font-extrabold">
+                    <span>Mesa {table.number}</span>
+                    {table.name ? <p className="text-xs font-medium text-slate-600">{table.name}</p> : null}
+                    <div className="mt-1"><SalonStateBadge table={table} /></div>
+                  </td>
+                  <td>{order ? <><strong>#{order.number}</strong><p className="text-xs text-slate-600">{table.waiterName || "Sin mozo"} · <span className="whitespace-nowrap">{formatTime(order.createdAt)}</span></p></> : <span>—</span>}</td>
                   <td>{hasItems ? <div className="space-y-0.5 text-xs">{order!.items!.map((item) => <p key={item.id}>{item.quantity}× {item.productNameSnapshot}</p>)}</div> : <span className="text-xs italic text-slate-600">{occupied ? "Sin productos" : "—"}</span>}</td>
                   <td>
                     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${color}`}>
@@ -668,7 +691,10 @@ function SalonServiceList({
                           : "Sin consumo"}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap text-right font-mono font-bold">{occupied ? formatMoney(table.currentTotalMinor) : "—"}</td>
+                  <td className="text-right">
+                    <span className="whitespace-nowrap font-mono font-bold">{occupied ? formatMoney(table.currentTotalMinor) : "—"}</span>
+                    <SalonCollectionInfo table={table} now={now} />
+                  </td>
                   <td className="whitespace-nowrap text-right">
                     <div className="flex justify-end gap-2">
                       <Button type="button" variant="secondary" disabled={!occupied && !canOpenTables} aria-label={occupied ? `Abrir pedido de mesa ${table.number}` : `Abrir mesa ${table.number}`} onClick={() => onOpenTable(table)}>{occupied ? "Abrir pedido" : "Abrir mesa"}</Button>

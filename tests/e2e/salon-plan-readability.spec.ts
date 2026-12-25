@@ -11,15 +11,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { formatMoney } from "../../packages/domain/src/money";
 
-const evidence = join(
-  process.cwd(),
-  "docs/qa/evidence/release-readiness-20261115/salon-plan-readability-rerun",
-);
+let evidence: string;
 let app: ElectronApplication;
 let page: Page;
 let profile = "";
 
 test.beforeEach(async () => {
+  evidence = test.info().outputPath("salon-plan-readability");
   await mkdir(evidence, { recursive: true });
   profile = await mkdtemp(join(tmpdir(), "gastronomy-salon-readability-"));
   app = await launchConfiguredPos({
@@ -274,7 +272,7 @@ test("Salón clásico y carga rápida: estados de mesa y ayudas siguen legibles 
       BrowserWindow.getAllWindows()[0]!.getSize(),
     ),
   ).toEqual([1100, 820]);
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await settle();
   await expect(page.getByRole("heading", { name: "Mesas del local", exact: true })).toBeVisible();
   const tablesRegion = page.getByRole("region", { name: "Mesas del salón", exact: true });
@@ -284,8 +282,8 @@ test("Salón clásico y carga rápida: estados de mesa y ayudas siguen legibles 
   await expect(table).toBeVisible();
   const readings = [
     await metrics(
-      page.locator(".salon-heading p").filter({ hasText: "en el turno" }),
-      "salon subtitle",
+      page.getByRole("region", { name: "Resumen del salón" }).getByText(/Saldo pendiente/),
+      "salon outstanding balance",
     ),
     await metrics(
       tablesRegion.getByText(fixture.table.name!, { exact: true }),
@@ -347,7 +345,7 @@ test("Plano por sectores: mesa libre/ocupada y controles alcanzables a 1100/1366
   const fixture = await setupOccupiedTable();
   const before = await baseline();
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByRole("tab", { name: "Plano por sectores" }).click();
   const tablesRegion = page.locator("[data-floor-canvas]");
   const items: Awaited<ReturnType<typeof metrics>>[] = [];
@@ -586,7 +584,7 @@ test("Salón: historial de mesa cerrada muestra cierre y datos, busca y permite 
   });
   const before = await baseline();
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   const historyToggle = page.getByRole("button", { name: "Ver historial", exact: true });
   await expect(historyToggle).toBeVisible();
   await historyToggle.click();
@@ -639,7 +637,7 @@ test("Carga rápida abre editor: búsqueda y Escape no agregan productos y devue
     window.gastronomy.openCashSession({ openingAmountMinor: 0 }),
   );
   await page.reload();
-  await page.getByRole("link", { name: "Salón" }).click();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
   await page.getByLabel("Número de mesa").fill("12");
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await page

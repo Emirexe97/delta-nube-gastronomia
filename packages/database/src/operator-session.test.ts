@@ -124,6 +124,31 @@ test("una comparación por identificación y por autorización habitual, sin con
   } finally { bcrypt.compare = original; repo.close(); }
 });
 
+test("cancelar ACCOUNT exige autorización de devolución además de cancelación y conserva la autoría", async () => {
+  const repo = setup();
+  try {
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const customer = repo.createCustomer({ name: "Ana", phone: "1144445555" });
+    const { id: orderId } = repo.createOrder({ type: "TAKEAWAY", customerId: customer.id, customerName: customer.name, customerPhone: customer.phone });
+    repo.addOrderItem({ orderId, productId: "starter-muzza-grande" });
+    const { totalMinor } = repo.confirmOrder({ orderId });
+    const paid = repo.payOrder({ orderId, payments: [{ methodCode: "ACCOUNT", amountMinor: totalMinor }] });
+    const input = { orderId, reason: "Venta duplicada", authorizerPin: "3691" };
+    await repo.switchOperator({ userId: "manager", pin: "3691" });
+    assert.throws(() => repo.cancelOrder({ ...input, authorizerPin: "" }), /PIN/);
+    await repo.switchOperator({ userId: "waiter", pin: "5432" });
+    assert.throws(() => repo.cancelOrder(input), /permiso/);
+    await repo.switchOperator({ userId: "cashier", pin: "4637" });
+    repo.db.prepare("DELETE FROM role_permissions WHERE role_id='role-manager' AND permission_code='payments.refund'").run();
+    assert.throws(() => repo.cancelOrder(input), /permiso/);
+    assert.equal(repo.getOrder(orderId).paidMinor, totalMinor);
+    repo.cancelOrder({ ...input, authorizerPin: "2468" });
+    const approvals = repo.db.prepare(`SELECT operator_user_id, authorizer_user_id FROM audit_log
+      WHERE entity_id IN (?, ?) AND action IN ('PAYMENT_REFUNDED', 'ORDER_CANCELLED')`).all(orderId, paid.payments[0]!.id);
+    assert.deepEqual(approvals, Array(2).fill({ operator_user_id: "cashier", authorizer_user_id: "user-admin" }));
+  } finally { repo.close(); }
+});
+
 test("cancelación autorizada una sola vez y bloqueo si cambia el operador o sus credenciales", async () => {
   const repo = setup();
   try {

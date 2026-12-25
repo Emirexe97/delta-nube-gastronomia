@@ -10,6 +10,19 @@ export function rewindPurchaseTestSchema(
   db: InstanceType<typeof Database>,
   targetVersion: number,
 ) {
+  if (targetVersion < 72) {
+    db.exec(`
+      DROP TABLE waiter_table_payment_requests;
+      ALTER TABLE waiter_sessions DROP COLUMN allow_table_payments;
+      ALTER TABLE waiter_challenges DROP COLUMN allow_table_payments;
+      ALTER TABLE print_jobs DROP COLUMN payment_id;
+      ALTER TABLE payments DROP COLUMN operator_name_snapshot;
+      ALTER TABLE payments DROP COLUMN table_split_json;
+    `);
+  }
+  if (targetVersion < 71) {
+    db.exec("DROP INDEX IF EXISTS print_jobs_last_bill; ALTER TABLE print_jobs DROP COLUMN bill_content_hash;");
+  }
   if (targetVersion < 70) {
     db.exec(`
       ALTER TABLE order_items DROP COLUMN fiscal_parts_json;

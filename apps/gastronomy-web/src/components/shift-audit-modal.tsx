@@ -2,16 +2,16 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type {
   CashSessionDto,
-  OrderDto,
+  ShiftOrderFilters,
+  ShiftOrderOptions,
   ShiftAuditEvent,
   ShiftAuditOrder,
   ShiftAuditSection,
-  ShiftOrderAuditDto,
 } from "@gastronomy/contracts";
-import { Button, Field, Input } from "@gastronomy/ui";
+import { Button, Field, Input, Select } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
 import { OperationReview } from "./operation-review";
-import { sortShiftMovements } from "@gastronomy/domain";
+import { ShiftAuditDetail } from "./shift-audit-detail";
 import { SortHeader, useTableSort, type TableSort } from "./table-sort";
 import {
   formatMoney,
@@ -50,7 +50,7 @@ export function ShiftAuditModal({
       onClose={onClose}
       title="Auditar turno"
       headingBadge="Consulta"
-      width={990}
+      width={1140}
     >
       {open && sessionId && <Audit key={sessionId} sessionId={sessionId} />}
     </OperationDialog>
@@ -62,15 +62,29 @@ function Audit({ sessionId }: { sessionId: string }) {
   );
   const [query, setQuery] = useState(""),
     [page, setPage] = useState(1),
-    [orderId, setOrderId] = useState<string | null>(null);
+    [filters, setFilters] = useState<ShiftOrderFilters>({}),
+    [selection, setSelection] = useState<{
+      ids: string[];
+      index: number;
+    } | null>(null);
+  const orderId = selection?.ids[selection.index];
   const sort = useTableSort(() => setPage(1));
   const result = useQuery({
-    queryKey: ["shift-audit", sessionId, section, query, page, sort.request],
+    queryKey: [
+      "shift-audit",
+      sessionId,
+      section,
+      query,
+      filters,
+      page,
+      sort.request,
+    ],
     queryFn: () =>
       window.gastronomy.getShiftAudit({
         cashSessionId: sessionId,
         section: section === "closing" ? "movements" : section,
         search: query,
+        filters,
         page,
         pageSize: section === "closing" ? 1 : 12,
         sort: sort.request,
@@ -78,130 +92,268 @@ function Audit({ sessionId }: { sessionId: string }) {
     networkMode: "always",
   });
   const session = result.data?.session;
+  function select(id: string) {
+    const ids = result.data?.orderIds ?? [];
+    const index = ids.indexOf(id);
+    setSelection(index < 0 ? { ids: [id], index: 0 } : { ids, index });
+  }
+  function back() {
+    if (selection && section !== "movements" && result.data) {
+      setPage(Math.floor(selection.index / result.data.pageSize) + 1);
+    }
+    setSelection(null);
+  }
+  function clear() {
+    setFilters({});
+    setQuery("");
+    setPage(1);
+  }
   return (
-    <OperationReview id="caja-auditar-turno" facts={session ? [
-      { label: "Turno", value: `Caja #${session.number}` },
-      { label: "Estado", value: session.status === "OPEN" ? "Abierta" : "Cerrada" },
-    ] : []}>
-    <div className="space-y-4">
-      {session && (
-        <p className="text-sm font-bold">
-          Caja #{session.number} · {session.businessDate} ·{" "}
-          {session.status === "OPEN" ? "Abierta" : "Cerrada"}
-        </p>
-      )}
-      {orderId ? (
-        <>
-          <Button variant="secondary" onClick={() => setOrderId(null)}>
-            Volver al turno
-          </Button>
-          <OrderDetail sessionId={sessionId} orderId={orderId} />
-        </>
-      ) : (
-        <>
-          <nav
-            role="tablist"
-            aria-label="Vistas de auditoría"
-            className="flex flex-wrap gap-1"
-          >
-            {tabs.map(([id, name]) => (
-              <Button
-                key={id}
-                role="tab"
-                aria-selected={section === id}
-                variant={section === id ? "primary" : "secondary"}
-                onClick={() => {
-                  setSection(id);
-                  setQuery("");
-                  setPage(1);
-                  sort.reset();
-                }}
-              >
-                {name}
+    <OperationReview
+      id="caja-auditar-turno"
+      facts={
+        session
+          ? [
+              { label: "Turno", value: `Caja #${session.number}` },
+              {
+                label: "Fecha",
+                value: session.businessDate.split("-").reverse().join("/"),
+              },
+              {
+                label: "Estado",
+                value: session.status === "OPEN" ? "Abierta" : "Cerrada",
+              },
+            ]
+          : []
+      }
+    >
+      <div className="space-y-3">
+        {orderId && selection ? (
+          <>
+            <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white pb-2">
+              <Button variant="secondary" onClick={back}>
+                Volver al turno
               </Button>
-            ))}
-          </nav>
-          {section !== "closing" && (
-            <Field
-              label={
-                section === "movements"
-                  ? "Buscar por pedido, movimiento, medio u operador"
-                  : "Buscar por pedido, cliente o repartidor"
-              }
-            >
-              <Input
-                type="search"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </Field>
-          )}
-          {result.isError ? (
-            <p role="alert">
-              {humanError(result.error)}{" "}
-              <Button variant="secondary" onClick={() => void result.refetch()}>
-                Reintentar
-              </Button>
-            </p>
-          ) : !result.data ? (
-            <p role="status">Cargando turno…</p>
-          ) : section === "closing" ? (
-            <Closing session={result.data.session} />
-          ) : (
-            <>
-              {result.data.totalCount === 0 ? (
-                <p className="py-5 text-sm text-slate-600">
-                  No se encontraron registros.
-                </p>
-              ) : section === "movements" ? (
-                <Events rows={result.data.movements} select={setOrderId} sort={sort} />
-              ) : (
-                <OrderList
-                  rows={result.data.orders}
-                  deliveries={section === "deliveries"}
-                  closed={session?.status === "CLOSED"}
-                  select={setOrderId}
-                  sort={sort}
-                />
-              )}
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span>
-                  {result.data.totalCount} registros · Página {result.data.page}{" "}
-                  de{" "}
-                  {Math.max(
-                    1,
-                    Math.ceil(result.data.totalCount / result.data.pageSize),
-                  )}
-                </span>
-                <div className="flex gap-1">
+              {section !== "movements" && (
+                <nav
+                  aria-label="Recorrer pedidos"
+                  className="flex flex-wrap items-center gap-2"
+                >
                   <Button
                     variant="secondary"
-                    disabled={result.data.page <= 1}
-                    onClick={() => setPage(page - 1)}
-                  >
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={
-                      result.data.page * result.data.pageSize >=
-                      result.data.totalCount
+                    disabled={!selection.index}
+                    onClick={() =>
+                      setSelection({ ...selection, index: selection.index - 1 })
                     }
-                    onClick={() => setPage(page + 1)}
                   >
-                    Siguiente
+                    Pedido anterior
                   </Button>
+                  <span
+                    aria-live="polite"
+                    className="text-sm font-semibold tabular-nums"
+                  >
+                    {selection.index + 1} de {selection.ids.length}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    disabled={selection.index + 1 >= selection.ids.length}
+                    onClick={() =>
+                      setSelection({ ...selection, index: selection.index + 1 })
+                    }
+                  >
+                    Pedido siguiente
+                  </Button>
+                </nav>
+              )}
+            </div>
+            <OrderDetail
+              key={orderId}
+              sessionId={sessionId}
+              orderId={orderId}
+            />
+          </>
+        ) : (
+          <>
+            <nav
+              role="tablist"
+              aria-label="Vistas de auditoría"
+              className="flex flex-wrap gap-1"
+            >
+              {tabs.map(([id, name]) => (
+                <Button
+                  key={id}
+                  role="tab"
+                  className="!transition-none"
+                  aria-selected={section === id}
+                  variant={section === id ? "primary" : "secondary"}
+                  onClick={() => {
+                    setSection(id);
+                    clear();
+                    sort.reset();
+                  }}
+                >
+                  {name}
+                </Button>
+              ))}
+            </nav>
+            {section !== "closing" && (
+              <Field
+                label={
+                  section === "movements"
+                    ? "Buscar por pedido, movimiento, medio u operador"
+                    : "Buscar por pedido, cliente, teléfono, mesa, mozo o repartidor"
+                }
+              >
+                <Input
+                  type="search"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </Field>
+            )}
+            {(section === "orders" || section === "deliveries") && (
+              <OrderFilters
+                filters={filters}
+                options={result.data?.options}
+                deliveries={section === "deliveries"}
+                change={(next) => {
+                  setFilters(next);
+                  setPage(1);
+                }}
+                clear={clear}
+              />
+            )}
+            {result.isError ? (
+              <p role="alert">
+                {humanError(result.error)}{" "}
+                <Button
+                  variant="secondary"
+                  onClick={() => void result.refetch()}
+                >
+                  Reintentar
+                </Button>
+              </p>
+            ) : !result.data ? (
+              <p role="status">Cargando turno…</p>
+            ) : section === "closing" ? (
+              <Closing session={result.data.session} />
+            ) : (
+              <>
+                {result.data.totalCount === 0 ? (
+                  <p className="py-5 text-sm text-slate-600">
+                    No se encontraron registros.
+                  </p>
+                ) : section === "movements" ? (
+                  <Events
+                    rows={result.data.movements}
+                    select={select}
+                    sort={sort}
+                  />
+                ) : (
+                  <OrderList
+                    rows={result.data.orders}
+                    deliveries={section === "deliveries"}
+                    closed={session?.status === "CLOSED"}
+                    select={select}
+                    sort={sort}
+                  />
+                )}
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span>
+                    {result.data.totalCount}{" "}
+                    {result.data.totalCount === 1 ? "registro" : "registros"} ·
+                    Página {result.data.page} de{" "}
+                    {Math.max(
+                      1,
+                      Math.ceil(result.data.totalCount / result.data.pageSize),
+                    )}
+                  </span>
+                  <div className="flex gap-1">
+                    <Button
+                      variant="secondary"
+                      disabled={result.data.page <= 1}
+                      onClick={() => setPage(page - 1)}
+                    >
+                      Anterior
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={
+                        result.data.page * result.data.pageSize >=
+                        result.data.totalCount
+                      }
+                      onClick={() => setPage(page + 1)}
+                    >
+                      Siguiente
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            </>
-          )}
-        </>
-      )}
-    </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </OperationReview>
+  );
+}
+function OrderFilters({
+  options,
+  filters,
+  deliveries,
+  change,
+  clear,
+}: {
+  options?: ShiftOrderOptions;
+  filters: ShiftOrderFilters;
+  deliveries: boolean;
+  change: (next: ShiftOrderFilters) => void;
+  clear: () => void;
+}) {
+  const control = (
+    key: keyof ShiftOrderFilters,
+    name: string,
+    values: string[] = [],
+    format: (v: string) => string = (v) => v,
+  ) => (
+    <Field label={name}>
+      <Select
+        aria-label={name}
+        value={filters[key] ?? ""}
+        onChange={(e) =>
+          change({ ...filters, [key]: e.target.value || undefined })
+        }
+      >
+        <option value="">Todos</option>
+        {values.map((value) => (
+          <option key={value} value={value}>
+            {format(value)}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+  return (
+    <div
+      className={`grid grid-cols-2 items-end gap-2 ${deliveries ? "md:grid-cols-4" : "md:grid-cols-3 lg:grid-cols-6"}`}
+    >
+      {!deliveries &&
+        control(
+          "type",
+          "Canal",
+          options?.types,
+          (v) => typeLabels[v as keyof typeof typeLabels],
+        )}
+      {control("driverName", "Repartidor", options?.drivers)}
+      {!deliveries && control("waiterName", "Mozo", options?.waiters)}
+      {control("method", "Medio de pago", options?.methods)}
+      {control("status", "Estado", options?.statuses, label)}
+      <Button variant="secondary" onClick={clear}>
+        Limpiar filtros
+      </Button>
+    </div>
   );
 }
 function Facts({ values }: { values: Array<[string, string]> }) {
@@ -264,11 +416,38 @@ function OrderList({
       <table className="dn-table w-full">
         <thead>
           <tr>
-            <SortHeader sort={sort} column="number">Pedido</SortHeader>
-            <SortHeader sort={sort} column={deliveries ? "driverName" : "customerName"}>{deliveries ? "Repartidor" : "Cliente y canal"}</SortHeader>
-            <SortHeader sort={sort} column={deliveries ? "deliveryFeeMinor" : "totalMinor"}>{deliveries ? "Envío al cliente" : "Total del pedido"}</SortHeader>
-            <SortHeader sort={sort} column={deliveries ? "driverPayMinor" : "collectedMinor"}>{deliveries ? "Pago al repartidor" : "Cobrado en el turno"}</SortHeader>
-            <SortHeader sort={sort} column={deliveries ? "settlementLabel" : "reasons"}>{deliveries ? "Rendición" : "Actividad en el turno"}</SortHeader>
+            <SortHeader sort={sort} column="number">
+              Pedido
+            </SortHeader>
+            <SortHeader
+              sort={sort}
+              column={deliveries ? "driverName" : "customerName"}
+            >
+              {deliveries ? "Repartidor" : "Cliente y canal"}
+            </SortHeader>
+            <SortHeader
+              sort={sort}
+              column={deliveries ? "deliveryFeeMinor" : "totalMinor"}
+            >
+              {deliveries ? "Envío al cliente" : "Total del pedido"}
+            </SortHeader>
+            <SortHeader
+              sort={sort}
+              column={deliveries ? "driverPayMinor" : "collectedMinor"}
+            >
+              {deliveries ? "Pago al repartidor" : "Cobrado en el turno"}
+            </SortHeader>
+            <SortHeader
+              sort={sort}
+              column={deliveries ? "settlementLabel" : "reasons"}
+            >
+              {deliveries ? "Rendición" : "Actividad en el turno"}
+            </SortHeader>
+            {!deliveries && (
+              <SortHeader sort={sort} column="methods">
+                Pago
+              </SortHeader>
+            )}
             <th />
           </tr>
         </thead>
@@ -277,7 +456,15 @@ function OrderList({
             <tr key={r.orderId}>
               <td>
                 <strong>#{r.number}</strong>
-                <small className="block">{label(r.status)}</small>
+                <small
+                  className={
+                    r.status === "CANCELLED"
+                      ? "block font-bold text-red-700"
+                      : "block"
+                  }
+                >
+                  {label(r.status)}
+                </small>
                 {closed && !r.hasClosingSnapshot && (
                   <small>Estado actual</small>
                 )}
@@ -285,16 +472,50 @@ function OrderList({
               <td>
                 {deliveries
                   ? (r.driverName ?? "Sin asignar")
-                  : (r.customerName ?? "Sin cliente")}
+                  : (r.customerName ??
+                    (r.tableNumber != null
+                      ? `Mesa ${r.tableNumber}`
+                      : "Sin cliente"))}
                 <small className="block">
-                  {deliveries ? r.customerName : typeLabels[r.type]}
+                  {deliveries
+                    ? r.customerName
+                    : [
+                        typeLabels[r.type],
+                        r.customerName && r.tableNumber != null
+                          ? `Mesa ${r.tableNumber}`
+                          : null,
+                        r.type === "DELIVERY"
+                          ? (r.driverName ?? "Sin asignar")
+                          : r.waiterName,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                 </small>
               </td>
               <td>{money(deliveries ? r.deliveryFeeMinor : r.totalMinor)}</td>
               <td>{money(deliveries ? r.driverPayMinor : r.collectedMinor)}</td>
               <td>
-                {deliveries ? r.settlementLabel : r.reasons.join(" · ") || "—"}
+                {deliveries ? (
+                  r.settlementLabel
+                ) : (
+                  <details>
+                    <summary className="cursor-pointer text-xs font-semibold">
+                      {r.reasons.length ? "Ver actividad" : "Sin actividad"}
+                    </summary>
+                    <div className="max-w-48 whitespace-normal text-xs">
+                      {r.reasons.join(" · ")}
+                    </div>
+                  </details>
+                )}
               </td>
+              {!deliveries && (
+                <td className="max-w-40 whitespace-normal">
+                  {r.methods.join(" + ") || "—"}
+                  <small className="block">
+                    {paymentStatusLabels[r.paymentStatus]}
+                  </small>
+                </td>
+              )}
               <td>
                 <Button
                   variant="secondary"
@@ -311,11 +532,6 @@ function OrderList({
     </div>
   );
 }
-function LocalEvents({ rows }: { rows: ShiftAuditEvent[] }) {
-  const sort = useTableSort();
-  return <Events sort={sort} rows={sortShiftMovements(rows, sort.request)} />;
-}
-
 function Events({
   rows,
   select,
@@ -332,11 +548,21 @@ function Events({
       <table className="dn-table w-full">
         <thead>
           <tr>
-            <SortHeader sort={sort} column="occurredAt">Fecha y turno</SortHeader>
-            <SortHeader sort={sort} column="label">Operación</SortHeader>
-            <SortHeader sort={sort} column="amountMinor">Importe</SortHeader>
-            <SortHeader sort={sort} column="cashEffectMinor">Efectivo en caja</SortHeader>
-            <SortHeader sort={sort} column="operator">Responsable</SortHeader>
+            <SortHeader sort={sort} column="occurredAt">
+              Fecha y turno
+            </SortHeader>
+            <SortHeader sort={sort} column="label">
+              Operación
+            </SortHeader>
+            <SortHeader sort={sort} column="amountMinor">
+              Importe
+            </SortHeader>
+            <SortHeader sort={sort} column="cashEffectMinor">
+              Efectivo en caja
+            </SortHeader>
+            <SortHeader sort={sort} column="operator">
+              Responsable
+            </SortHeader>
           </tr>
         </thead>
         <tbody>
@@ -407,129 +633,8 @@ function OrderDetail({
   });
   if (query.isError) return <p role="alert">{humanError(query.error)}</p>;
   return query.data ? (
-    <Detail data={query.data} />
+    <ShiftAuditDetail data={query.data} />
   ) : (
     <p role="status">Cargando pedido…</p>
-  );
-}
-function Detail({ data }: { data: ShiftOrderAuditDto }) {
-  const order: OrderDto = data.orderAtClose ?? data.order;
-  const inShift = data.events.filter(
-    (e) => e.cashSessionId === data.session.id,
-  );
-  const outside = data.events.filter(
-    (e) => e.cashSessionId !== data.session.id,
-  );
-  return (
-    <div className="space-y-3">
-      <h3 className="font-bold">
-        Pedido #{order.number} · {typeLabels[order.type]}
-      </h3>
-      <p className="text-sm">
-        {data.orderAtClose
-          ? "Detalle guardado al cierre."
-          : data.session.status === "OPEN"
-            ? "Estado actual del pedido."
-            : "Este cierre es anterior al guardado de copias. Se muestra el pedido actual."}
-      </p>
-      <Facts
-        values={[
-          ["Estado", label(order.operationalStatus)],
-          ["Pago", paymentStatusLabels[order.paymentStatus]],
-          ["Cliente", order.customerNameSnapshot ?? "—"],
-          ["Subtotal", money(order.subtotalMinor)],
-          ["Descuento", money(order.discountMinor)],
-          ["Total", money(order.totalMinor)],
-          ["Seña", money(order.depositMinor)],
-          ["Cobrado", money(order.paidMinor)],
-          ["Vuelto", money(order.changeAmountMinor ?? 0)],
-          ...(order.type === "DELIVERY"
-            ? ([
-                ["Repartidor", order.driverName ?? "Sin asignar"],
-                ["Cargo al cliente", money(order.deliveryFeeMinor)],
-                [
-                  "Pago al repartidor",
-                  money(
-                    order.driverRemunerationMinor ??
-                      (order.deliveryFeeBelongsToDriver === undefined &&
-                      order.deliveryFeeMinor > 0
-                        ? null
-                        : order.deliveryFeeBelongsToDriver
-                          ? order.deliveryFeeMinor
-                          : 0),
-                  ),
-                ],
-                [
-                  "Cobró el pedido",
-                  order.paidMinor === 0
-                    ? "—"
-                    : order.collectedByDriver
-                      ? "Repartidor"
-                      : "Local",
-                ],
-                ["Dirección", order.deliveryAddressSnapshot ?? "—"],
-              ] as Array<[string, string]>)
-            : []),
-        ]}
-      />
-      <h4 className="text-sm font-bold">Productos</h4>
-      {order.items.length ? (
-        <ul className="divide-y text-sm">
-          {order.items.map((i) => (
-            <li className="flex justify-between gap-2 py-1" key={i.id}>
-              <span>
-                {i.quantity} × {i.productNameSnapshot}
-                {i.halves.map((h) => (
-                  <small className="block" key={h.position}>
-                    {h.nameSnapshot}
-                  </small>
-                ))}
-                {i.modifiers.map((m) => (
-                  <small className="block" key={m.id}>
-                    {m.nameSnapshot}
-                  </small>
-                ))}
-                {i.notes && <small className="block">{i.notes}</small>}
-              </span>
-              <strong>{money(i.lineTotalMinor)}</strong>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-sm">Sin productos.</p>
-      )}
-      <h4 className="text-sm font-bold">Pagos del pedido</h4>
-      {order.payments.length ? (
-        <ul className="divide-y text-sm">
-          {order.payments.map((p) => (
-            <li key={p.id} className="py-1">
-              <strong>
-                {p.methodName} · {money(p.amountMinor)}
-              </strong>{" "}
-              · {when(p.createdAt)}
-              {p.receivedMinor != null && (
-                <span> · Recibido {money(p.receivedMinor)}</span>
-              )}
-              {p.refundedMinor > 0 && (
-                <span> · Devuelto {money(p.refundedMinor)}</span>
-              )}
-              {p.reference && <span> · Ref. {p.reference}</span>}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-sm">Sin pagos registrados.</p>
-      )}
-      <h4 className="text-sm font-bold">
-        Actividad en la caja #{data.session.number}
-      </h4>
-      <LocalEvents rows={inShift} />
-      {outside.length > 0 && (
-        <>
-          <h4 className="text-sm font-bold">Actividad en otros turnos</h4>
-          <LocalEvents rows={outside} />
-        </>
-      )}
-    </div>
   );
 }

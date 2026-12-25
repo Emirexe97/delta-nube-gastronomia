@@ -7,7 +7,7 @@ import {
 import type { KeyboardEvent } from "react";
 
 export type SalonView = "CLASSIC" | "PLAN" | "LIST";
-export type TableAvailability = "ALL" | "OCCUPIED" | "FREE";
+export type TableAvailability = "ALL" | "OCCUPIED" | "FREE" | "DUE";
 const views = [
   { id: "CLASSIC", short: "Clásica", name: "Vista clásica", Icon: SquaresFour },
   { id: "PLAN", short: "Plano", name: "Plano por sectores", Icon: MapTrifold },
@@ -45,6 +45,7 @@ export function SalonToolbar({
   setFilter,
   count,
   occupied,
+  due,
   manage,
 }: {
   view: SalonView;
@@ -53,6 +54,7 @@ export function SalonToolbar({
   setFilter(v: TableAvailability): void;
   count: number;
   occupied: number;
+  due: number;
   manage?: () => void;
 }) {
   return (
@@ -96,7 +98,8 @@ export function SalonToolbar({
             [
               ["ALL", "Todas", count],
               ["OCCUPIED", "Ocupadas", occupied],
-              ["FREE", "Libres", count - occupied],
+              ["FREE", "Libres", count - occupied - due],
+              ["DUE", "Por cobrar", due],
             ] as const
           ).map(([value, label, n]) => (
             <button

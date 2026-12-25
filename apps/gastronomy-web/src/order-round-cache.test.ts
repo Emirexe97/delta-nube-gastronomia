@@ -26,16 +26,6 @@ async function fixture() {
   const client = new QueryClient();
   clients.push(client);
   client.setQueryData(bootstrapKey, await api.bootstrap());
-  const raw = client.getQueryData<BootstrapDto>(bootstrapKey)!;
-  // The demo bridge intentionally has no optimistic version counter. Model the
-  // authoritative native contract here; absent versions correctly take fallback.
-  const before: BootstrapDto = {
-    ...raw,
-    orders: raw.orders.map((o) =>
-      o.id === order.id ? { ...o, version: 1 } : o,
-    ),
-  };
-  client.setQueryData(bootstrapKey, before);
   const cachedBefore = client.getQueryData<BootstrapDto>(bootstrapKey)!;
   const original = cachedBefore.orders.find((o) => o.id === order.id)!;
   const response = await api.addOrderItem({
@@ -52,8 +42,8 @@ async function fixture() {
     client,
     before: cachedBefore,
     original,
-    response: { ...response, version: 2 },
-    delta: { ...delta, order: { ...delta.order, version: 2 } },
+    response,
+    delta,
     product,
   };
 }
@@ -70,7 +60,7 @@ describe("confirmed dine-in second-round cache", () => {
     ).toBe(true);
     const next = client.getQueryData<BootstrapDto>(bootstrapKey)!;
     const full = await api.bootstrap();
-    expect(next.orders.map(({ version: _v, ...o }) => o)).toEqual(full.orders);
+    expect(next.orders).toEqual(full.orders);
     for (const key of ["products", "tables", "dashboard", "printJobs"] as const)
       expect(next[key]).toEqual(full[key]);
     expect(next.cashSession).toBe(before.cashSession);
@@ -87,7 +77,7 @@ describe("confirmed dine-in second-round cache", () => {
         original,
         {
           ...delta,
-          order: { ...delta.order, version: delta.order.version + 2 },
+          order: { ...delta.order, version: delta.order.version! + 2 },
         },
         response,
         { productId: product.id, quantity: 2 },

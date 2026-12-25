@@ -6,6 +6,7 @@ import {
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { useRef } from "react";
+import { hasActiveTableSplit, tableCollection } from "@gastronomy/domain";
 import type { BootstrapDto, DeliveryProjectionDto, OrderDto } from "@gastronomy/contracts";
 import { bootstrapKey, updateDraftOrderCache } from "./order-entry-cache";
 import { applySecondRoundOrderCache } from "./order-round-cache";
@@ -39,7 +40,7 @@ export function useBootstrap() {
   });
 }
 
-/** Reconcile a confirmed DINE_IN payment that keeps the table open (tables row unchanged). */
+/** A payment keeps the table open, but changes its outstanding bill. */
 function applyDineInPaymentProjection(
   client: QueryClient,
   before: BootstrapDto,
@@ -99,6 +100,9 @@ function applyDineInPaymentProjection(
   client.setQueryData<BootstrapDto>(bootstrapKey, {
     ...before,
     orders,
+    tables: before.tables.map(table => table.currentOrderId === saved.id
+      ? { ...table, collection: tableCollection(saved, table.collection?.printedAt ?? null, table.collection?.needsReprint, hasActiveTableSplit(saved)) }
+      : table),
     cashSession: delta.financials.cashSession,
     dashboard: delta.financials.dashboard,
   });

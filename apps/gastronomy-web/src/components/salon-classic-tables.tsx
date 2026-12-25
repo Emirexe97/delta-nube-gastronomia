@@ -20,11 +20,13 @@ import { bootstrapKey } from "../api";
 import { useWorkspaceActive } from "@gastronomy/ui";
 import { useQuery } from "@tanstack/react-query";
 import "./salon-classic-tables.css";
+import { SalonCollectionInfo, SalonStateBadge, salonTableState, salonTableDescription } from "./salon-collection";
 
 export interface SalonClassicTablesProps {
   tables: BootstrapDto["tables"];
   orders: BootstrapDto["orders"];
   canOpenTables: boolean;
+  now: number;
   onOpenTable: (table: BootstrapDto["tables"][number]) => void;
   toolbar?: ReactNode;
   emptyMessage?: string;
@@ -45,6 +47,7 @@ export function SalonClassicTables({
   tables,
   orders,
   canOpenTables,
+  now,
   onOpenTable,
   toolbar,
   emptyMessage = "No hay mesas para mostrar.",
@@ -87,6 +90,7 @@ export function SalonClassicTables({
             return (
               <article
                 key={table.id}
+                data-state={salonTableState(table)}
                 className={`salon-classic-card${isOccupied ? " is-occupied" : ""}${isFocused ? " is-focused" : ""}`}
                 onMouseEnter={() => setFocusedTableId(table.id)}
                 onFocus={() => setFocusedTableId(table.id)}
@@ -95,20 +99,13 @@ export function SalonClassicTables({
                   type="button"
                   className="salon-classic-card-action"
                   aria-label={tableAriaLabel(table)}
+                  aria-description={salonTableDescription(table, now)}
                   disabled={!isOccupied && !canOpenTables}
                   onClick={() => onOpenTable(table)}
                 >
                   <span className="salon-classic-card-heading">
                     <span className="salon-classic-eyebrow">Mesa</span>
-                    <span
-                      className={`salon-classic-state${isOccupied ? " occupied" : ""}`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="salon-classic-state-dot"
-                      />{" "}
-                      {isOccupied ? "Ocupada" : "Libre"}
-                    </span>
+                    <SalonStateBadge table={table} />
                   </span>
                   <strong className="salon-classic-number">
                     {String(table.number).padStart(2, "0")}
@@ -124,13 +121,14 @@ export function SalonClassicTables({
                         {table.waiterName || "Sin mozo"} ·{" "}
                         {formatElapsed(table.openedAt)}
                       </span>
-                      <b>{formatMoney(table.currentTotalMinor)}</b>
+                      {!table.collection && <b>{formatMoney(table.currentTotalMinor)}</b>}
                     </span>
                   ) : (
                     <span className="salon-classic-open-label">
                       Abrir mesa <ArrowUpRight size={13} aria-hidden="true" />
                     </span>
                   )}
+                  <SalonCollectionInfo table={table} now={now} />
                 </button>
               </article>
             );
@@ -148,6 +146,7 @@ export function SalonClassicTables({
       </section>
 
       <aside
+        data-state={focusedTable ? salonTableState(focusedTable) : "FREE"}
         className={`salon-classic-focus-panel${focusedOccupied ? " is-occupied" : ""}`}
         aria-label="Mesa en foco"
         role="region"
@@ -158,9 +157,7 @@ export function SalonClassicTables({
               <span className="salon-classic-eyebrow">Mesa en foco</span>
               <div className="salon-classic-focus-title-row">
                 <h2>Mesa {String(focusedTable.number).padStart(2, "0")}</h2>
-                <span className="salon-classic-focus-badge">
-                  {focusedOccupied ? "Ocupada" : "Libre"}
-                </span>
+                <SalonStateBadge table={focusedTable} />
               </div>
               <p>
                 {focusedOrder ? (
@@ -187,6 +184,7 @@ export function SalonClassicTables({
                     : "—"}
                 </strong>
               </div>
+              <SalonCollectionInfo table={focusedTable} now={now} />
               <button
                 type="button"
                 aria-label={`${focusedOccupied ? "Abrir pedido" : "Abrir mesa"} desde el detalle de la mesa ${focusedTable.number}`}

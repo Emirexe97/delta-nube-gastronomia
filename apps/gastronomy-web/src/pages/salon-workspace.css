@@ -261,3 +261,52 @@
     padding-right: 32px;
   }
 }
+
+
+/* Shared collection states: text and shape accompany color in every view. */
+.salon-workspace [data-state="FREE"] { --state-ink: #17613d; --state-bg: #eaf7ee; --state-border: #79b991; }
+.salon-workspace [data-state="OCCUPIED"],
+.salon-workspace [data-state="PARTIAL_OPEN"] { --state-ink: #914016; --state-bg: #fff0e2; --state-border: #d99058; }
+.salon-workspace [data-state="DUE"],
+.salon-workspace [data-state="PARTIAL"] { --state-ink: #66349a; --state-bg: #f2eafa; --state-border: #aa83cf; }
+.salon-workspace [data-state="PAID"] { --state-ink: #185b93; --state-bg: #e7f2fd; --state-border: #80b2dc; }
+.salon-state-badge {
+  display: inline-flex; align-items: center; gap: 5px; border-radius: 999px;
+  padding: 3px 7px; background: var(--state-bg); color: var(--state-ink);
+  font-size: 11px; font-weight: 750; line-height: 1.25; text-align: left;
+}
+.salon-state-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.salon-workspace .salon-classic-card[data-state],
+.salon-workspace .salon-plan-table[data-state] {
+  background: var(--state-bg); border-color: var(--state-border); color: var(--state-ink);
+}
+.salon-workspace .salon-classic-card[data-state] .salon-classic-number { color: var(--state-ink); }
+.salon-workspace .salon-classic-card.is-focused { box-shadow: 0 0 0 2px var(--state-ink); }
+.salon-workspace .salon-classic-focus-panel[data-state] .salon-classic-focus-header { background: var(--state-bg); }
+.salon-collection-info { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: center; font-size: 12px; font-weight: 600; line-height: 1.35; }
+.salon-classic-card .salon-collection-info { margin-top: 8px; }
+.salon-classic-focus-footer .salon-collection-info { margin-bottom: 9px; }
+.salon-collection-amount { font-weight: 800; color: #60338b; }
+.salon-collection-time svg, .salon-collection-warning svg { flex-shrink: 0; }
+.salon-service-list-table .salon-state-badge { white-space: nowrap; }
+.salon-collection-time, .salon-collection-warning { display: inline-flex; align-items: center; gap: 4px; }
+.salon-collection-time[data-late="true"], .salon-collection-warning { color: #a11926; font-weight: 750; }
+.salon-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: #445864; }
+.salon-summary > [data-state] { color: var(--state-ink); }
+.salon-summary-balance { border-left: 1px solid #cbd5db; padding-left: 12px; }
+.salon-summary-balance b { color: #66349a; }
+.salon-filters button[data-filter="DUE"]::before { background: #7545a4; }
+.salon-filters button[data-filter="DUE"][aria-pressed="true"]::before { background: currentColor; }
+.salon-service-list-table .salon-collection-info { justify-content: flex-end; min-width: 130px; }
+.salon-plan-alert {
+  position: absolute; top: 4px; right: 6px; display: flex; align-items: center;
+  gap: 2px; color: #a11926; font-weight: 800; font-size: 14px; line-height: 1;
+}
+.salon-plan-table:focus-visible { outline: 3px solid #1d6f8c; outline-offset: 2px; }
+.salon-plan-collection-list { display: grid; gap: 7px; margin-top: 12px; }
+.salon-plan-collection-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; border: 1px solid #d5dde1; border-radius: 8px; padding: 8px 10px; background: white; }
+.salon-plan-collection-row button { color: #344f62; font-size: 13px; font-weight: 750; text-decoration: underline; }
+@media (max-width: 600px) {
+  .salon-summary-balance { border: 0; padding-left: 0; width: 100%; }
+  .salon-classic-card-heading { flex-wrap: wrap; gap: 3px; }
+}

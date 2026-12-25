@@ -1,4 +1,5 @@
 export interface WaiterDevice {
+  allowTablePayments?: boolean;
   id: string;
   name: string;
   /** null means valid until the current cash session closes or is revoked. */
@@ -40,6 +41,7 @@ export interface WaiterDeskApi {
   getWaiterDeskStatus(input?: { mode?: "WAITER" | "CASHIER" }): Promise<WaiterDeskStatus>;
   issueWaiterQr(input: {
     waiterId: string;
+    allowTablePayments?: boolean;
     mode?: "WAITER" | "CASHIER";
   }): Promise<{ image: string; expiresAt: string }>;
   revokeWaiterDevice(input: { sessionId: string }): Promise<void>;

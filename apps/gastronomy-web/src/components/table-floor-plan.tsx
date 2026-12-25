@@ -15,6 +15,7 @@ import type {
 import {
   ArrowCounterClockwise,
   ArrowsOutCardinal,
+  Clock,
   CornersOut,
   FloppyDisk,
   MagnifyingGlassMinus,
@@ -56,6 +57,7 @@ import {
   type ResizeHandle,
 } from "../floor-plan-geometry";
 import { formatElapsed, formatMoney, humanError } from "../lib";
+import { SalonCollectionInfo, SalonStateBadge, salonTableState, salonStateLabels, compactStateLabels, salonTableDescription, collectionMinutes } from "./salon-collection";
 
 type TableDraft = Pick<
   RestaurantTableDto,
@@ -230,6 +232,7 @@ export function TableFloorPlan({
   data,
   tables,
   availability = "ALL",
+  now,
   canManageTables,
   onActivateTable,
   onRequestDeleteTable,
@@ -237,6 +240,7 @@ export function TableFloorPlan({
   data: BootstrapDto;
   tables: RestaurantTableDto[];
   availability?: import("./salon-toolbar").TableAvailability;
+  now: number;
   canManageTables: boolean;
   onActivateTable(table: RestaurantTableDto): void;
   onRequestDeleteTable(table: RestaurantTableDto): void;
@@ -689,7 +693,12 @@ export function TableFloorPlan({
   const filtering = availability !== "ALL" && !editing;
   const visibleSectorTables =
     filtering
-      ? sectorTables.filter((table) => Boolean(table.currentOrderId) === (availability === "OCCUPIED"))
+      ? sectorTables.filter((table) => {
+          const state = salonTableState(table);
+          return availability === "FREE" ? state === "FREE"
+            : availability === "DUE" ? state === "DUE" || state === "PARTIAL"
+            : state === "OCCUPIED" || state === "PARTIAL_OPEN" || state === "PAID";
+        })
       : sectorTables;
   const sectorShapes = data.floorPlanShapes.filter(
     (shape) => shape.sectorId === activeSectorId,
@@ -1720,7 +1729,7 @@ export function TableFloorPlan({
                   <div>
                     <p className="text-sm font-bold text-slate-700">
                       {filtering
-                        ? (availability === "OCCUPIED" ? "No hay mesas ocupadas en este sector." : "No hay mesas libres en este sector.")
+                        ? (availability === "OCCUPIED" ? "No hay mesas ocupadas en este sector." : availability === "DUE" ? "No hay mesas por cobrar en este sector." : "No hay mesas libres en este sector.")
                         : "Este sector todavía no tiene elementos"}
                     </p>
                     {canManageTables && !filtering ? (
@@ -1978,6 +1987,9 @@ export function TableFloorPlan({
               })}
               {visibleSectorTables.map((table) => {
                 const occupied = Boolean(table.currentOrderId);
+                const state = salonTableState(table);
+                const collection = occupied ? table.collection : undefined;
+                const late = collection && state !== "PAID" && (collectionMinutes(table, now) ?? 0) >= 10;
                 const position = positions[table.id] ?? {
                   x: table.layoutX,
                   y: table.layoutY,
@@ -1988,6 +2000,7 @@ export function TableFloorPlan({
                 const height =
                   selected && draft ? draft.layoutHeight : table.layoutHeight;
                 const compact = zoom < 0.8;
+                const showBalance = !editing && !compact && height >= 6 && width >= 5;
                 const isDraggingTable =
                   drag?.tableId === table.id ||
                   (resize?.target === "TABLE" && resize.id === table.id);
@@ -2005,7 +2018,9 @@ export function TableFloorPlan({
                     <button
                       type="button"
                       aria-label={`${editing ? "Editar" : occupied ? "Abrir pedido de" : "Abrir"} mesa ${table.number}`}
-                      title={`Mesa ${table.number}${table.name ? ` · ${table.name}` : ""} · ${occupied ? `${formatMoney(table.currentTotalMinor)} · ${table.waiterName ?? "Sin mesero"} · ${formatElapsed(table.openedAt)}` : "Libre"}`}
+                      aria-description={salonTableDescription(table, now)}
+                      data-state={state}
+                      title={`Mesa ${table.number}${table.name ? ` · ${table.name}` : ""} · ${salonTableDescription(table, now)}${occupied ? ` · Total ${formatMoney(table.currentTotalMinor)} · ${table.waiterName ?? "Sin mesero"} · ${formatElapsed(table.openedAt)}` : ""}`}
                       disabled={!editing && !occupied && !data.cashSession}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -2127,7 +2142,7 @@ export function TableFloorPlan({
                         }));
                         persistPosition(table, next);
                       }}
-                      className={`absolute inset-0 grid place-items-center overflow-hidden border-2 px-1 text-center shadow-sm ${isDraggingTable ? "" : "transition "}focus:outline-none focus:ring-4 focus:ring-brand-200 disabled:cursor-not-allowed disabled:opacity-60 ${table.shape === "ROUND" ? "rounded-full" : table.shape === "SQUARE" ? "rounded-xl" : "rounded-lg"} ${occupied ? "border-brand-500 bg-brand-700 text-white" : "border-emerald-400 bg-white text-slate-700"} ${selected ? "ring-4 ring-amber-300" : ""} ${editing ? "cursor-grab select-none active:cursor-grabbing" : "hover:shadow-md"}`}
+                      className={`salon-plan-table absolute inset-0 grid place-items-center overflow-hidden border-2 px-1 text-center shadow-sm ${isDraggingTable ? "" : "transition "}focus:outline-none focus:ring-4 focus:ring-brand-200 disabled:cursor-not-allowed disabled:opacity-60 ${table.shape === "ROUND" ? "rounded-full" : table.shape === "SQUARE" ? "rounded-xl" : "rounded-lg"} ${selected ? "ring-4 ring-amber-300" : ""} ${editing ? "cursor-grab select-none active:cursor-grabbing" : "hover:shadow-md"}`}
                       style={{ touchAction: "none" }}
                     >
                       <span className="min-w-0 max-h-full max-w-full overflow-hidden">
@@ -2145,7 +2160,7 @@ export function TableFloorPlan({
                         >
                           {compact ? table.number : `Mesa ${table.number}`}
                         </strong>
-                        {table.name && !compact ? (
+                        {table.name && !compact && !collection ? (
                           <span className="block truncate text-xs leading-tight">
                             {table.name}
                           </span>
@@ -2156,21 +2171,27 @@ export function TableFloorPlan({
                             compact ? { fontSize: `${10 / zoom}px` } : undefined
                           }
                         >
-                          {compact
-                            ? occupied
-                              ? "En uso"
-                              : "Libre"
-                            : occupied
-                              ? formatMoney(table.currentTotalMinor)
-                              : "Libre"}
+                          {compact ? compactStateLabels[state] : state === "OCCUPIED"
+                            ? formatMoney(table.currentTotalMinor)
+                            : state === "PAID" ? "Cobrada" : salonStateLabels[state]}
                         </span>
-                        {occupied && !compact ? (
+                        {collection ? (
+                          showBalance && state !== "PAID" && (
+                            <span className="block truncate text-xs font-bold">{formatMoney(collection.balanceMinor)}</span>
+                          )
+                        ) : occupied && !compact ? (
                           <span className="block truncate text-xs leading-tight">
                             {table.waiterName ?? "Sin mesero"} ·{" "}
                             {formatElapsed(table.openedAt)}
                           </span>
                         ) : null}
                       </span>
+                      {!editing && (late || collection?.needsReprint) && (
+                        <span aria-hidden="true" className="salon-plan-alert">
+                          {late && <Clock size={14} weight="bold" />}
+                          {collection?.needsReprint && "!"}
+                        </span>
+                      )}
                     </button>
                     {editing && selected ? (
                       <ResizeHandles
@@ -2198,6 +2219,19 @@ export function TableFloorPlan({
             </div>
           </div>
         </Card>
+
+        {!editing && visibleSectorTables.some(table => table.currentOrderId && table.collection) && (
+          <section className="salon-plan-collection-list" aria-label="Cuentas del sector">
+            <h3 className="text-sm font-bold">Cuentas del sector</h3>
+            {visibleSectorTables.filter(table => table.currentOrderId && table.collection).map(table => (
+              <div className="salon-plan-collection-row" key={table.id}>
+                <button type="button" onClick={() => onActivateTable(table)}>Mesa {table.number}</button>
+                <SalonStateBadge table={table} />
+                <SalonCollectionInfo table={table} now={now} />
+              </div>
+            ))}
+          </section>
+        )}
 
         {editing ? (
           <Card className="h-fit p-4">
@@ -2571,7 +2605,7 @@ export function TableFloorPlan({
             <div className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-600">
               <Badge tone="green">Libre</Badge> se puede abrir ·{" "}
               <Badge tone="orange">Ocupada</Badge> conserva su pedido mientras
-              la movés.
+              la movés. Violeta: por cobrar o pago parcial · Azul: cobrada sin finalizar.
             </div>
           </Card>
         ) : null}

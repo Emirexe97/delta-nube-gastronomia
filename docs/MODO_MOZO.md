@@ -4,37 +4,41 @@
 
 ### Elegir una mesa
 
-1. En **Mesas**, tocá una mesa de **Mis mesas** para volver a un pedido abierto que tengas asignado.
-2. Para trabajar en otra mesa, elegila en **Otras mesas** o escribí su número y tocá **Abrir mesa**. Caja sólo muestra y acepta mesas habilitadas para vos.
-3. Revisá el número de mesa seleccionado antes de cargar productos. Si ya tiene un pedido, la sección **Ya confirmado** muestra lo que caja recibió; no hace falta volver a agregarlo.
+1. Tocá el número de mesa. La carta se abre directamente después de consultar a caja. Si hay muchas mesas, escribí el número en **Buscar por número** y elegí la mesa. Si hay dos con el mismo número, distinguí el nombre del sector.
+2. **Todas** muestra las mesas habilitadas. **Mis mesas** reúne pedidos propios abiertos y borradores. **Sin enviar** muestra lo que dejaste a medias en este navegador. «Sin pedido» no garantiza que la mesa esté libre.
+3. Revisá la mesa que figura arriba. Si ya tiene consumos, abrí **Ya confirmado** para verlos; no los cargues de nuevo.
 
 ### Agregar productos de la carta
 
-1. En el detalle de la mesa, tocá **Agregar productos** para abrir **Carta**. La carta es la misma para todas las mesas; el destino seleccionado permanece identificado.
-2. Buscá por nombre o elegí una categoría. Tocá **+** para sumar una unidad. Para dejar una observación en una unidad, usá **Nota**. Para combinar dos variedades, tocá **Mitad y mitad** en un producto compatible, elegí la otra mitad y tocá **Agregar al pedido**.
-3. Revisá las cantidades y observaciones en **Revisar pedido → Por confirmar**. El aviso breve al agregar confirma que el producto entró al borrador, no que caja ya recibió la tanda.
+1. Elegí la categoría, usá **Más** si hay otras o buscá el producto por nombre en toda la carta.
+2. Tocá el **nombre del producto** o **+** una vez por unidad. Si te pasaste, tocá **−**. Si hay distintas notas o mitades, corregí la línea exacta en **Ver pedido**.
+3. Después de sumar el producto, **Agregar nota** se aplica a una unidad: si hay dos milanesas y anotás «sin sal», queda una común y otra sin sal.
+4. Para combinar dos variedades, tocá **Mitad y mitad** en un producto compatible, elegí la otra mitad y tocá **Agregar al pedido**.
+5. Tocá **Ver pedido**. «Agregaste» significa que el producto entró al borrador, no que llegó a caja.
 
 ### Volver y retomar un pedido
 
-- Usá el botón de arriba a la izquierda o **Atrás** del navegador. El recorrido es **Revisar pedido → Carta → Detalle de mesa → Mesas**. Si hay un diálogo abierto, primero se cierra sin confirmar. Guardá las notas que quieras conservar antes de salir del diálogo.
-- Volver no envía ni vacía el pedido. En **Mesas → Borradores sin enviar**, tocá **Retomar** en la mesa correspondiente. También podés abrirla por número. Los productos, cantidades, notas y mitades se guardan por mesa, mozo y turno en ese navegador. Podés preparar otro borrador en otra mesa.
+- Usá el botón de arriba a la izquierda o **Atrás** del navegador. El recorrido es **Revisá el pedido → Carta → Mesas**. Si hay un diálogo abierto, primero se cierra sin confirmar. Guardá las notas que quieras conservar antes de salir del diálogo.
+- Desde la carta, tocá **Mesas**. Desde la revisión, tocá **Volver a mesas sin enviar**. Para continuar, elegí **Sin enviar** y tocá la mesa correspondiente. Los productos, cantidades, notas y mitades se guardan por mesa, mozo y turno en ese navegador.
 - Si no se puede abrir la mesa, **Actualizar mesa** vuelve a consultar y **Mesas** te permite salir sin descartar el borrador. Si cambió el pedido en caja, verificá el cambio antes de continuar: las líneas no se transfieren a otro pedido.
 - Si ya confirmaste y falta la respuesta de caja, podés volver a **Mesas → Ver seguimiento**. Hasta resolver ese envío no se habilita otra mesa. Usá **Ver estado**; no vuelvas a cargar los productos. Si caja rechazó el pedido, revisá el borrador antes de intentar otra vez.
 
 ### Revisar, confirmar e imprimir
 
-En **Revisar pedido**, compará **Ya confirmado** con **Por confirmar**: lo primero ya está registrado en caja; lo segundo es la tanda nueva. Corregí el borrador antes de continuar.
+En **Revisá el pedido**, verificá la mesa y corregí cantidades o notas. Si falta algo, tocá **Agregar más productos**. Si hay consumos anteriores, podés desplegar **Ya confirmado** para verlos. No se vuelven a cargar.
 
-1. Tocá **Elegir qué imprimir** para seleccionar el alcance: **Sólo lo último agregado** imprime esta tanda (`ADDED`); **Comanda completa** imprime el pedido completo de la mesa (`FULL`).
-2. Después del alcance, tocá **Confirmar e imprimir** para registrar la tanda y solicitar la impresión.
-3. Si no hay impresora o no querés imprimir, elegí **Confirmar sin imprimir** (`NONE`). La tanda queda registrada en la mesa y no sale papel; conectar una impresora más tarde no imprime esa tanda automáticamente.
-4. Para imprimir de nuevo un pedido ya recibido, usá la acción de impresión del detalle y elegí el alcance disponible. Si hay duda de si salió papel, consultá cocina antes de pedir otra copia.
+1. Con impresora, **Confirmar e imprimir** registra el pedido y solicita la impresión de **Solo lo nuevo** (`ADDED`) por defecto. Ejemplo de cuatro toques: **mesa → producto → Ver pedido → Confirmar e imprimir**.
+2. Si necesitás otra opción, usá **Cambiar** antes de confirmar. **Comanda completa** (`FULL`) incluye los consumos anteriores en el papel. **Sin imprimir** (`NONE`) no solicita papel. Cambiar la opción nunca envía el pedido.
+3. Si no hay impresora o seleccionaste **Sin imprimir**, tocá **Confirmar sin imprimir**. Conectar una impresora más tarde no imprime esa tanda automáticamente.
+4. Esperá la confirmación de caja. Después elegí **Volver a mesas** o seguir en la misma mesa. Para pedir una copia abrí **Ya confirmado** en la carta y usá la acción de impresión disponible. Si hay duda de si salió papel, consultá cocina antes de pedir otra copia.
 
 ### Sesión y problemas de conexión
 
 Si bloqueás el celular o cambiás de Wi-Fi a datos móviles, **no te desvincules ni escanees otro QR**. Volvé a la misma pestaña o abrí [Comandas](https://pedidos.deltanubeweb.com/waiter) en el mismo navegador y perfil. La página vuelve a comprobar el turno automáticamente. Si aparece **Recuperando tu sesión**, no tenés que ingresar el PIN. Si no vuelven tus mesas, tocá **Reintentar conexión** o, desde el menú de tu nombre, **Actualizar conexión**.
 
-Sin señal podés conservar el borrador, pero para confirmar necesitás conexión con caja. Recuperar la sesión no vuelve a enviar pedidos ni a imprimir. Un cierre de caja, una revocación o la pérdida de las credenciales del navegador sí requieren una nueva vinculación.
+Sin señal podés conservar el borrador, pero para confirmar necesitás conexión con caja. Recuperar la sesión no vuelve a enviar pedidos ni a imprimir. Un cierre de caja, una revocación o la pérdida de **todas** las credenciales del navegador sí requieren una nueva vinculación.
+
+**Al vincularte**, usá el navegador habitual del teléfono, fuera de una ventana privada o del visor temporal de otra aplicación. Guardá [Comandas](https://pedidos.deltanubeweb.com/waiter) en favoritos, sin el QR. En el menú de tu nombre, **Recuperación del turno configurada** indica que ese navegador guardó un respaldo del acceso. Si aparece **Verificando acceso**, dejá que reintente o tocá **Reintentar conexión**. No hace falta reenviar el PIN.
 
 Si la confirmación queda **Por confirmar**, usá **Ver estado** para consultar la misma tanda. No vuelvas a cargar los productos ni crees otra tanda: si caja aún no recibió la solicitud, **Volver a intentar** reutiliza el mismo envío. Si está **Esperando aprobación de caja**, caja debe resolverlo desde **Salón → Mozos**. Ante error de impresión luego de confirmar, la tanda puede estar ya registrada: verificá el papel y recuperá sólo la impresión.
 
@@ -56,8 +60,8 @@ En escritorios anteriores que no ofrecen el flujo nuevo de mesas y revisión, Co
 - Al desbloquear el teléfono, volver desde otra aplicación o abrir de nuevo el enlace original en el mismo navegador, Comandas comprueba el acceso con caja sin volver a pedir el PIN. Un QR nuevo es una invitación distinta y sí pide el PIN de la persona elegida en caja.
 - Si saliste por accidente, abrí [Comandas](https://pedidos.deltanubeweb.com/waiter) en el mismo navegador y perfil. Guardá **ese enlace sin QR** en favoritos. No borres los datos del sitio ni uses una ventana privada. Si el navegador perdió todas las credenciales, se necesita otra vinculación. No compartas el QR ni el PIN.
 - **Mozo y Cajero son accesos independientes**, incluso si se abren en el mismo navegador. Si aparece «Estamos verificando tu acceso», esperá la reconexión; el teléfono no confirma ni reimprime mientras verifica. Si habías enviado una tanda, consultá el estado sin repetir el pedido. Si se pide una vinculación nueva, informá a soporte la hora, el texto y la referencia que aparezca, sin enviar el PIN ni el QR.
-- Para abrir una mesa, elegila en **Mesas** o escribí su número y tocá **Abrir mesa**. La búsqueda es exacta: 2 no selecciona 20; si no existe, se avisa sin cambiar la mesa actual. **Mis mesas** permite volver con un toque a las mesas con pedidos abiertos asignados a ese mozo; **Otras mesas** sólo incluye opciones habilitadas. En **Carta**, **+** suma una unidad y la acción de nota personaliza una unidad pendiente sin sumar otra: si hay dos superpanchos y anotás «mayonesa», queda uno común y uno con mayonesa. También podés agregar la primera unidad con su observación. En **Revisar pedido**, **Ya confirmado** muestra lo que caja recibió y **Por confirmar** contiene sólo la tanda nueva.
-- Para imprimir, tocá **Elegir qué imprimir**, seleccioná el alcance y confirmá con **Confirmar e imprimir**. **Comanda completa** incluye lo ya confirmado en esa mesa más los productos nuevos; **Sólo lo último agregado** imprime únicamente las cantidades de esta tanda. Si no querés imprimir, tocá **Confirmar sin imprimir**. Si tu versión de caja todavía muestra el flujo anterior, pueden aparecer los controles antiguos; **Cancelar** vuelve al borrador sin confirmar nada.
+- La búsqueda por número es exacta: 2 no selecciona 20; si no existe, se avisa sin cambiar la mesa actual. **Mis mesas** muestra pedidos abiertos asignados a ese mozo; la lista restante sólo incluye mesas habilitadas.
+- **Continuar con impresión** permite elegir el alcance antes de confirmar. **Cancelar** vuelve al borrador sin enviar nada. Si tu versión de caja todavía muestra el flujo anterior, pueden aparecer los controles antiguos.
 - Desde el detalle, **Imprimir comanda** o **Reimprimir comanda** permite imprimir sin agregar productos de nuevo. Para una copia se puede elegir entre el pedido completo y la última tanda móvil disponible. Ante una impresión fallida, verificar el trabajo en caja antes de intentar otra copia.
 - El buscador está por encima de las categorías y la lista de productos. Al sumar un producto, su tarjeta muestra cuántas unidades hay en el pedido pendiente y un aviso de tres segundos confirma qué se agregó. Ese aviso no indica que la tanda ya se haya enviado a cocina.
 - **Mitad y mitad:** activá **Habilitar mitad y mitad** en **Configuración → General** y asigná al menos dos variedades distintas de una misma categoría a un grupo de mitades en **Catálogo**. Deben estar disponibles en la carta de Salón. El grupo puede ser de pizzas, arepas u otros productos que el comercio ofrezca en mitades. Si la función está desactivada o no hay otra variedad compatible, no aparece el botón.
@@ -108,7 +112,22 @@ La autoridad entrega un ticket de cinco minutos al equipo aprobado que demuestra
 - **Proxy y escritorio.** En el host de pedidos permitir la ruta exacta `POST /v1/waiter-connections` además del relay; no abrir rutas de administración. Luego actualizar Licencias y el escritorio. Para un entorno distinto, fijar `GASTRONOMY_WAITER_PROVISION_URL` al origen de Pedidos en la distribución (por defecto `https://pedidos.deltanubeweb.com`). No hace falta configurar cada cuenta.
 - **Comprobación.** En una caja de prueba sin carta ni impresora, activar una cuenta, abrir caja y emitir un QR. Repetir con una cuenta ya activa mediante validación de licencia sin volver a ingresar credenciales. Confirmar que la tienda sigue sin publicar. Ante falta de acceso, comprobar versión, secreto compartido, proxy y HTTPS antes de tocar la cuenta.
 
-## Continuidad por turno · 20 de diciembre de 2026
+## Modo Mozo para teléfonos · publicado el 24 de diciembre de 2026
+
+- Desde las 20:47:16 ART, [Comandas](https://pedidos.deltanubeweb.com/waiter) sirve `mozo-directo-131c841a9e45-20261224-r1`. Quien ya tiene la página abierta puede recargarla en el mismo navegador, con conexión y **entre pedidos**, una vez resuelto cualquier envío pendiente. No hace falta desvincular el teléfono ni actualizar el instalador. El simulador de práctica es local.
+- **Próxima publicación:** Caddy prioriza una página estática para GET y HEAD de `/waiter` y `/waiter/`. Cambiar la imagen de personal por sí sola no la reemplaza. Actualizar juntos HTML y CSP o retirar el bloque cuando la nueva imagen incorpore esta interfaz y la recuperación del turno. Comprobar las dos rutas y que Cajero y la API sigan sin cambios.
+- **Reversión de esta interfaz:** la carpeta privada `operations/mozo-directo-131c841a9e45-20261224-r1` conserva el comprobante, las configuraciones y el procedimiento con guardas para volver a `mozo-responsive-87a56c484c02-20261224-r1`. No restaurar datos ni reiniciar el servicio de personal. Si hubo cambios de terceros no sobrescribir la configuración actual.
+
+## Recuperación del navegador · publicada el 22 de diciembre de 2026
+
+- Desde las 14:27:36 ART el servidor de personal usa `mozo-respaldo-772fece86148-20261222-r1`. Se retiró la página estática del 20/12. **No requiere actualizar el instalador.** La recarga de una pestaña vieja no crea el respaldo: se ofrece al completar la próxima vinculación normal. No desvincular a nadie para activarlo.
+- **Operación vigente**: proyecto `gastronomy_staff_recovery`, servicio `orders`, destino privado `gastronomy-waiter-recovery-api:8098`. Se mantiene el volumen original. El trabajador anterior quedó detenido tras verificar que no recibía solicitudes. El directorio privado de operaciones de la publicación guarda el comprobante, el respaldo y las configuraciones del proxy.
+- El servicio sigue exigiendo la sesión original. La respuesta de vinculación de Mozo ofrece un comprobante cifrado y una clave de firma que el navegador importa como no exportable en IndexedDB. En SQLite sólo se agrega una clave de apertura por sesión, no el comprobante ni el token. El marcador del navegador, por sí solo, no autoriza nada. No registrar cuerpos de vinculación ni de recuperación.
+- Si faltan pestaña y cookie, se solicita un desafío de un uso válido 30 segundos. El servicio comprueba la firma y la sesión vigente, y repone la misma cookie HttpOnly. Antes de mostrar las mesas, caja vuelve a validar al mozo y al turno. No se repite una escritura. Cerrar caja o revocar anula también el respaldo. El acceso de Cajero queda separado.
+- Si no se puede usar IndexedDB, siguen disponibles la pestaña y la cookie. Cambiar de navegador, borrar todos los datos o cerrar una ventana privada puede dejar al teléfono sin ninguna prueba de identidad. En ese caso, volver al perfil original o vincularse en caja. No compartir el PIN ni el QR.
+- Para revertir, restaurar la versión anterior del servicio y la página sin restaurar la base. La columna adicional es nullable y compatible con el lector anterior. Aplican las mismas precauciones de conmutación del apartado siguiente.
+
+## Histórico: continuidad por turno · 20 de diciembre de 2026
 
 Desde las 12:18 ART, el servidor de personal y Cajero usan `mozo-turno-ee14224397d8-20261220-r1`. A las 12:34 ART se actualizó sólo la página de Mozo a `mozo-continuidad-f87df023b984-20261220-r1`. Si quedó una pestaña anterior, guardá los cambios y recargala **entre pedidos**, en el mismo navegador y con conexión. No es necesario reinstalar la caja.
 
@@ -118,7 +137,7 @@ Desde las 12:18 ART, el servidor de personal y Cajero usan `mozo-turno-ee1422439
 
 - La sesión del mozo usa `waiter_session` y la del cajero `cashier_session`, ambas HttpOnly. El modo elige la credencial; el POS sigue verificando permisos, persona y turno. El servidor guarda el modo y la huella de la invitación, no el PIN ni el QR. La huella permite reconocer el enlace original si falta el almacenamiento de JavaScript, pero nunca reemplaza la credencial.
 - Los errores HTTP ambiguos, incluso repetidos, no equivalen a una revocación. Se reintentan lecturas, no el PIN, la confirmación ni la impresión. La caja puede cerrar el turno, revocar o denegar el acceso. Una desvinculación fallida ya no elimina el vínculo en el intermediario. El registro de fin de sesión incluye hora, motivo, modo y referencia aleatoria, sin identificar a la persona; la referencia puede mostrarse durante 15 minutos.
-- **Operación**: proyecto activo `gastronomy_staff_shift`, servicio `orders`, destino privado `gastronomy-waiter-shift-api:8098`. El volumen persistente original se conserva como externo. La tienda va por otro servicio. Las dos instancias no pueden alternarse: la cola y los recibos son de proceso. Revisar la configuración activa, esperar que no haya sesiones ni solicitudes en curso, validar la imagen y la configuración del proxy y conmutar sólo el tráfico de personal. Conservar la base actual, nunca restaurar una instantánea para deshacer un cambio de aplicación. La carpeta privada de operaciones de la publicación contiene el comprobante, ambas configuraciones y la verificación de la copia.
+- **Operación anterior**: proyecto `gastronomy_staff_shift`, servicio `orders`, destino privado `gastronomy-waiter-shift-api:8098`. El volumen persistente original se conserva como externo. La tienda va por otro servicio. Las dos instancias no pueden alternarse: la cola y los recibos son de proceso. Revisar la configuración activa, esperar que no haya sesiones ni solicitudes en curso, validar la imagen y la configuración del proxy y conmutar sólo el tráfico de personal. Conservar la base actual, nunca restaurar una instantánea para deshacer un cambio de aplicación. La carpeta privada de operaciones de la publicación contiene el comprobante, ambas configuraciones y la verificación de la copia.
 
 ## Histórico: publicación de la reconexión móvil · 19 de diciembre de 2026
 

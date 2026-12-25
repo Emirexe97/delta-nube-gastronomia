@@ -54,7 +54,7 @@ async function openWaiter(page: import("@playwright/test").Page) {
   await page.locator("#tableNumber").waitFor();
   await page.locator("#otherTables").getByRole("button", { name: "Mesa 1", exact: true }).click();
   await expect.poll(() => calls.some(call => call.method === "waiter.getTable")).toBe(true);
-  await page.locator("#openMenu").click();
+  await expect(page.locator("#menuCard")).toBeVisible();
   return { server, calls };
 }
 
@@ -62,13 +62,13 @@ for (const units of [0, 1, 2]) {
   test(`anotar mayonesa con ${units} superpanchos previos conserva la cantidad correcta al enviar`, async ({ page }) => {
     const { server, calls } = await openWaiter(page);
     try {
-      const add = page.getByRole("button", { name: "Agregar Superpancho", exact: true });
-      for (let i = 0; i < units; i++) await add.click();
+      const add = page.locator(".product-name").filter({ hasText: "Superpancho" });
+      for (let i = 0; i < Math.max(1, units); i++) await add.click();
       const openNote = page.getByRole("button", { name: "Observaciones: Superpancho", exact: true });
       const dialog = page.locator("#itemDialog");
       await openNote.click();
       await dialog.getByLabel("Observaciones").fill("mayonesa");
-      await dialog.getByRole("button", { name: units ? "Guardar nota" : "Agregar al pedido" }).click();
+      await dialog.getByRole("button", { name: "Guardar nota" }).click();
       // With no plain units left, reopen the existing note; cancel is non-mutating.
       if (units <= 1) {
         await openNote.click();
@@ -78,9 +78,9 @@ for (const units of [0, 1, 2]) {
       }
       await page.locator("#reviewOrder").click();
       await expect(page.locator("#draftCard")).toBeVisible();
-      await page.locator("#send").click();
+      await page.locator("#changePrint").click();
       await page.locator("#scopeAdded").click();
-      await page.locator("#scopeSubmit").click();
+      await page.locator("#send").click();
       const expected = [{ productId: "superpancho", quantity: 1, note: "mayonesa" }];
       if (units === 2) expected.unshift({ productId: "superpancho", quantity: 1, note: "" });
       await expect.poll(() => calls.filter(call => call.method === "waiter.submitBatch").map(call => call.params?.lines))

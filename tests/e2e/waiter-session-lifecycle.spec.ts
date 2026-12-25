@@ -114,12 +114,14 @@ test("denegaciones genéricas repetidas de descubrimiento no agotan el vínculo 
   expect(denied).toBe(2);
 });
 
-test("perder ambas credenciales exige identificación aunque quede el marcador del turno", async ({ page, shift }) => {
+test("sin respaldo, un marcador no da acceso aunque diga que hubo una vinculación", async ({ page, shift }) => {
   await page.evaluate(() => sessionStorage.clear());
   await page.context().clearCookies();
   await page.reload();
   await expect(page.locator("#app")).toBeHidden();
-  await expect(page.locator("#pairMessage")).toContainText("QR nuevo");
+  await expect(page.locator("#pairMessage")).toContainText("pedí una vinculación en caja");
+  await expect(page.locator("#retrySession")).toBeVisible();
+  await expect(page.locator("#app")).toBeHidden();
   expect(shift.calls).toHaveLength(1);
 });
 
@@ -140,6 +142,67 @@ for (const path of ["rpc", "session"] as const) {
     await expect(page.locator("#pin")).toBeHidden();
   });
 }
+
+for (const marker of [true, false]) {
+  test(`al reabrir sin cookie en las primeras consultas se recupera solo (marca: ${marker})`, async ({ page, shift }) => {
+    await page.evaluate(keep => { sessionStorage.clear(); if (!keep) localStorage.clear(); }, marker);
+    let misses = 0;
+    await page.route("**/v1/waiter/**", route => {
+      if (misses >= 4) return route.continue();
+      misses++;
+      return route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } });
+    });
+    shift.state.waiter.name = "Ana de vuelta";
+    await page.reload();
+    await expect(page.locator("#retrySession")).toBeVisible();
+    await expect(page.locator("#pairMessage")).not.toContainText("QR nuevo");
+    await expect(page.locator("#app")).toBeHidden();
+    await expect(page.locator("#welcome")).toHaveText("Ana de vuelta", { timeout: 9500 });
+    expect(misses).toBe(4);
+  });
+}
+
+test("si se omite la cabecera de la pestaña usa la cookie antes de pedir respaldo", async ({ page, shift }) => {
+  let lost = 0;
+  await page.route("**/v1/waiter/rpc", route => {
+    if (!route.request().headers().authorization) return route.continue();
+    lost++;
+    return route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } });
+  });
+  shift.state.waiter.name = "Ana con cookie";
+  await page.locator("#reconnect").click();
+  await expect(page.locator("#welcome")).toHaveText("Ana con cookie", { timeout: 7000 });
+  expect(lost).toBe(3);
+  expect(shift.authEvidence.at(-1)).toBe("cookie");
+});
+
+test("bloquear IndexedDB no impide vincular ni volver por la cookie", async ({ page }) => {
+  const mock = await fixture(sampleState());
+  try {
+    await page.addInitScript(() => Object.defineProperty(window, "indexedDB", {
+      get: () => { throw new DOMException("Bloqueado", "SecurityError"); },
+    }));
+    await page.route("**/v1/waiter/pair/*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), recovery: {
+        id: "a".repeat(64), ticket: "b".repeat(144), secret: Buffer.alloc(32, 1).toString("base64"),
+      } } });
+    });
+    await page.goto(mock.origin + "/waiter#tenant=test-tenant&terminal=test-terminal&challenge=demo");
+    await page.locator("#pin").fill("1234");
+    await page.locator("#pairSubmit").click();
+    await expect(page.locator("#welcome")).toHaveText("Ana");
+    await expect(page.locator("#recoveryStatus")).not.toContainText("configurada");
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload();
+    await expect(page.locator("#welcome")).toHaveText("Ana");
+    expect(mock.authEvidence.at(-1)).toBe("cookie");
+    expect(mock.pairSubmits).toHaveLength(1);
+  } finally {
+    mock.server.closeAllConnections();
+    await new Promise<void>(resolve => mock.server.close(() => resolve()));
+  }
+});
 
 for (const storage of ["sessionStorage", "localStorage"] as const) {
   test(`si el navegador bloquea ${storage}, se puede recuperar con la cookie`, async ({ page, shift }) => {

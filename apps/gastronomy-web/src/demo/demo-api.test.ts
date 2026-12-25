@@ -514,6 +514,38 @@ describe("API de demostración", () => {
         .expenses,
     ).toHaveLength(0);
   });
+  it("cancela una venta a cuenta o deshace su cobro al reabrir sin tocar efectivo", async () => {
+    const storage = new MemoryStorage();
+    const api = createDemoApi(storage);
+    const customer = await api.createCustomer({ name: "Prueba cuenta", phone: "11 4000-4321" });
+    const original = (await api.bootstrap()).cashSession!;
+    const profile = () => api.getCustomerProfile({ customerId: customer.id, page: 1, pageSize: 10 });
+    for (const delivered of [false, true]) {
+      const { id: orderId } = await api.createOrder({
+        type: "TAKEAWAY", customerId: customer.id, customerName: customer.name, customerPhone: customer.phone,
+      });
+      await api.addOrderItem({ orderId, productId: "prod-muzza" });
+      const { totalMinor } = await api.confirmOrder({ orderId });
+      const paid = await api.payOrder({ orderId, payments: [{ methodCode: "ACCOUNT", amountMinor: totalMinor }] });
+      const input = { orderId, reason: "Venta duplicada", authorizerPin: "1234" };
+      expect((await profile()).metrics.outstandingMinor).toBe(totalMinor);
+      if (delivered) {
+        await api.updateOrderStatus({ orderId, status: "DELIVERED" });
+        await api.reopenOrder({ ...input, undoPayment: true, expectedVersion: paid.version ?? 0 });
+        expect((await profile()).metrics.outstandingMinor).toBe(0);
+      }
+      const cancelled = await api.cancelOrder(input);
+      expect(cancelled).toMatchObject({ operationalStatus: "CANCELLED", paidMinor: 0 });
+      expect((await profile()).metrics.outstandingMinor).toBe(0);
+      const reloaded = createDemoApi(storage);
+      const session = (await reloaded.bootstrap()).cashSession!;
+      expect(session.expectedAmountMinor).toBe(original.expectedAmountMinor);
+      expect(session.salesTotalMinor).toBe(original.salesTotalMinor);
+      const movements = session.movements?.filter(m => m.orderId === orderId && m.type !== "SALE");
+      expect(movements).toMatchObject([{ type: delivered ? "SALE_VOID" : "REFUND", affectsCash: false, amountMinor: totalMinor }]);
+    }
+  });
+
   it("mantiene deuda de cuenta corriente y registra cobro posterior", async () => {
     const api = createDemoApi(new MemoryStorage());
     const customer = await api.createCustomer({
@@ -561,6 +593,8 @@ describe("API de demostración", () => {
     });
     expect(after.metrics.outstandingMinor).toBe(withItem.totalMinor - 100);
     expect(after.accountReceipts[0]?.allocations[0]?.orderId).toBe(draft.id);
+    await expect(api.cancelOrder({ orderId: draft.id, authorizerPin: "1234", reason: "No debe anular" }))
+      .rejects.toThrow(/ya cobrado/);
     const searchAfter = await api.searchCustomersPage({
       query: "Cliente fiado",
       page: 1,

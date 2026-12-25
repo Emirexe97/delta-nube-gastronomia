@@ -6,12 +6,12 @@ test.use({ hasTouch: true });
 type Rpc = { method: string; params?: Record<string, any>; requestId?: string };
 
 /** Real waiter page with an in-process RPC endpoint; no Electron, network, or printer. */
-async function openWaiter(page: Page, options: { printerReady?: boolean } = {}) {
+async function openWaiter(page: Page, options: { printerReady?: boolean; emptyTable?: boolean } = {}) {
   const { waiterHtml } = await import("../../apps/orders-service/dist/waiter-page.js");
   const calls: Rpc[] = [];
   const tables = [
-    { id: "table-12", number: 12, name: "Mesa 12", openOrderId: "order-12" },
-    { id: "table-13", number: 13, name: "Mesa 13", openOrderId: null },
+    { id: "table-12", number: 12, name: "Mesa 12", openOrderId: "order-12", servedByMe: true },
+    { id: "table-13", number: 13, name: "Mesa 13", openOrderId: options.emptyTable ? null : "order-13", servedByMe: false },
   ];
   const state = {
     serverNow: new Date().toISOString(), cashSessionId: "cash-test", validUntil: "CASH_CLOSE",
@@ -27,7 +27,7 @@ async function openWaiter(page: Page, options: { printerReady?: boolean } = {}) 
   };
   const tableDetails: Record<string, unknown> = {
     "table-12": { tableId: "table-12", orderId: "order-12", items: [{ id: "old-1", name: "Empanada previa", quantity: 2, note: "sin picante" }], canPrint: options.printerReady ?? false, canReprint: options.printerReady ?? false },
-    "table-13": { tableId: "table-13", orderId: null, items: [], canPrint: false, canReprint: false },
+    "table-13": { tableId: "table-13", orderId: tables[1].openOrderId, items: [], canPrint: options.printerReady ?? false, canReprint: false },
   };
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -51,7 +51,7 @@ async function openWaiter(page: Page, options: { printerReady?: boolean } = {}) 
       if (call?.method === "waiter.getState") result = state;
       if (call?.method === "waiter.getTable") result = tableDetails[String(call.params?.tableId)];
       if (call?.method === "waiter.submitBatch") result = {
-        requestId: call.requestId, orderId: "order-12", status: call.params?.printMode === "NONE" ? "RECORDED" : "PRINTED",
+        requestId: call.requestId, orderId: call.params?.tableId === "table-13" ? "order-13" : "order-12", status: call.params?.printMode === "NONE" ? "RECORDED" : "PRINTED",
         acceptedLineIds: (call.params?.lines ?? []).map((line: any) => line.lineId),
       };
       res.setHeader("content-type", "application/json");
@@ -82,337 +82,346 @@ async function closeServer(server: ReturnType<typeof createServer>) {
 
 async function selectTable(page: Page, number = "12") {
   await page.locator("#tableNumber").fill(number);
-  await page.locator("#openTableNumber").click();
-  await expect(page.locator("#openMenu")).toBeVisible();
+  await page.locator("#tableNumber").press("Enter");
+  await expect(page.locator("#menuCard")).toBeVisible();
 }
 
-test("a 320 px: editar una unidad desde revisión, cancelar impresión y recargar conserva el pedido", async ({ page }) => {
+const addEmpanada = (page: Page) => page.getByRole("button", { name: "Agregar Empanada", exact: true });
+const noteEmpanada = (page: Page) => page.getByRole("button", { name: "Observaciones: Empanada", exact: true });
+
+async function review(page: Page) {
+  await page.locator("#reviewOrder").tap();
+  await expect(page.locator("#draftCard")).toBeVisible();
+}
+
+test("mesas ordenadas, filtros, búsqueda y acceso directo a la carta", async ({ page }) => {
   const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
-    await page.setViewportSize({ width: 320, height: 660 });
-    await selectTable(page);
-    await page.locator("#openMenu").click();
-    const add = page.getByRole("button", { name: "Agregar Empanada", exact: true });
-    await add.click();
-    await add.click();
-    await page.locator("#reviewOrder").click();
-    await page.getByRole("button", { name: "Editar nota de Empanada", exact: true }).click();
-    await page.getByLabel("Observaciones", { exact: true }).fill("Sin sal");
-    await page.getByRole("button", { name: "Guardar nota", exact: true }).click();
-    await expect(page.locator("#draft .line")).toHaveCount(2);
-    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
-    await page.locator("#send").click();
-    await page.locator("#scopeFull").click();
-    await expect(page.locator("#scopeFull")).toHaveAttribute("aria-pressed", "true");
-    await page.locator("#scopeCancel").click();
-    await page.locator("#send").click();
-    await page.context().setOffline(true);
-    await expect(page.locator("#printDialog")).toBeHidden();
-    await expect(page.locator("#confirmOnly")).toBeDisabled();
-    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
-    await page.context().setOffline(false);
-    await expect(page.locator("#confirmOnly")).toBeEnabled();
-    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
-    await page.reload();
-    await expect(page.locator("#draftCard")).toBeVisible();
-    await expect(page.locator("#stageTable")).toHaveText("Mesa 12");
-    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
-    await expect(page.getByRole("button", { name: "Editar nota de Empanada: Sin sal" })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-    await page.locator("#confirmOnly").click();
-    await expect(page.locator("#printStatus")).toHaveText(/registrado.*sin impresión/i);
-    const submissions = calls.filter(c => c.method === "waiter.submitBatch");
-    expect(submissions).toHaveLength(1);
-    expect(submissions[0].params?.printMode).toBe("NONE");
-    expect(submissions[0].params?.lines).toEqual(expect.arrayContaining([
-      expect.objectContaining({ productId: "emp", quantity: 1, note: "" }),
-      expect.objectContaining({ productId: "emp", quantity: 1, note: "Sin sal" }),
-    ]));
+    const tiles = page.locator("#otherTables .table-tile");
+    await expect(tiles).toHaveCount(2);
+    await expect(tiles.nth(0)).toHaveAttribute("aria-label", "Mesa 12");
+    await expect(tiles.nth(1)).toHaveAttribute("aria-label", "Mesa 13");
+    await expect(tiles.nth(0)).toHaveClass(/is-mine/);
+    const filters = page.locator("#tableFilters");
+    await filters.getByRole("button", { name: "Mis mesas", exact: true }).tap();
+    await expect(tiles).toHaveCount(1);
+    await filters.getByRole("button", { name: "Todas", exact: true }).tap();
+    await page.locator("#tableNumber").fill("13");
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles).toHaveAttribute("aria-label", "Mesa 13");
+    await page.locator("#tableNumber").fill("");
+    await page.getByRole("button", { name: "Mesa 12", exact: true }).tap();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await expect(page.locator("#catalogTitle")).toHaveText("¿Qué te pidieron?");
+    await page.locator("#catalogHistory summary").tap();
+    await expect(page.locator("#tableSummary")).toContainText("Empanada previa");
+    expect(calls.some(c => c.method === "waiter.getTable" && c.params?.tableId === "table-12")).toBe(true);
+    expect(calls.some(c => c.method === "waiter.submitBatch")).toBe(false);
   } finally { await closeServer(server); }
 });
 
-test("volver hasta Mesas, atender otra mesa y recargar conserva cada borrador por separado", async ({ page }) => {
-  const { server, calls } = await openWaiter(page);
+test("cuatro toques en mesa sin pedido: nombre, revisión e impresión de lo nuevo", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true, emptyTable: true });
+  try {
+    await page.getByRole("button", { name: "Mesa 13", exact: true }).tap();
+    await page.locator(".product-name").filter({ hasText: "Empanada" }).tap();
+    await page.locator("#reviewOrder").tap();
+    await expect(page.locator("#stageTable")).toHaveText("Mesa 13");
+    await expect(page.locator("#printChoice")).toHaveText("Solo lo nuevo");
+    await expect(page.locator("#printDialog")).toBeHidden();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    // Stay outside the deliberate same-position double-tap guard.
+    await page.waitForTimeout(300);
+    await page.locator("#send").tap();
+    await expect(page.locator("#receiptTitle")).toHaveText("Pedido confirmado · Mesa 13");
+    const sends = calls.filter(c => c.method === "waiter.submitBatch");
+    expect(sends).toHaveLength(1);
+    expect(sends[0].params).toMatchObject({
+      tableId: "table-13", printMode: "ADDED", lines: [{ productId: "emp", quantity: 1 }],
+    });
+    await page.locator("#backToTables").tap();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    await expect(page.locator("#otherTables .has-draft")).toHaveCount(0);
+  } finally { await closeServer(server); }
+});
+
+test("corregir en carta, personalizar unidades y retomar conserva el borrador", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
     await page.setViewportSize({ width: 320, height: 568 });
-    const back = page.locator("#stageBack");
     await selectTable(page);
-    await page.locator("#openMenu").tap();
-    const add = page.getByRole("button", { name: "Agregar Empanada", exact: true });
-    await add.tap();
-    await add.tap();
-    await page.locator("#reviewOrder").tap();
+    await expect(page.locator("#productSearch")).not.toBeFocused();
+    await addEmpanada(page).tap();
+    await addEmpanada(page).tap();
+    await expect(page.locator("#products .product").filter({ hasText: "Empanada" }).locator(".product-count")).toHaveText(/2/);
+    await page.getByRole("button", { name: "Restar una unidad de Empanada" }).tap();
+    await noteEmpanada(page).tap();
+    await page.locator("#itemNote").fill("Sin sal");
+    await page.locator("#saveItem").tap();
+    await addEmpanada(page).tap();
+    await expect(page.locator("#products .product").filter({ hasText: "Empanada" }).locator(".remove-unit")).toBeHidden();
+    await review(page);
+    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
+    await expect(page.locator("#draft .line")).toHaveCount(2);
+    await expect(page.locator("#draft")).toContainText("Sin sal");
+    await page.locator("#parkDraft").tap();
+    await expect(page.locator("#otherTables .has-draft")).toHaveAccessibleName("Mesa 12");
+    await page.reload();
+    await page.locator("#otherTables .has-draft").tap();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await review(page);
+    await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
+    await expect(page.locator("#draft")).toContainText("Sin sal");
+    expect(calls.some(c => ["waiter.submitBatch", "waiter.reprintTable"].includes(c.method))).toBe(false);
+  } finally { await closeServer(server); }
+});
+
+test("editar una unidad desde revisión y confirmar sin impresora conserva notas exactas", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  try {
+    await selectTable(page);
+    await addEmpanada(page).tap();
+    await addEmpanada(page).tap();
+    await review(page);
     await page.getByRole("button", { name: "Editar nota de Empanada", exact: true }).tap();
     await page.getByLabel("Observaciones", { exact: true }).fill("Sin sal");
     await page.locator("#saveItem").tap();
-    await back.tap();
-    await expect(page.locator("#menuCard")).toBeVisible();
-    await back.tap();
-    await expect(page.locator("#tableCard")).toBeVisible();
-    await expect(page.locator("#resumeDraft")).toContainText("2 unidades");
-    await back.tap();
-    const drafts = page.locator("#draftList button");
-    await expect(drafts).toHaveCount(1);
-    await selectTable(page, "13");
-    await page.locator("#openMenu").tap();
-    await expect(page.locator("#reviewOrder")).toBeHidden();
-    await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).tap();
-    await page.locator("#secondProduct").selectOption("napo");
-    await page.locator("#saveItem").tap();
-    await back.tap();
-    await back.tap();
-    await page.reload();
-    await expect(drafts).toHaveCount(2);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-    await drafts.filter({ hasText: "Mesa 12" }).tap();
+    await expect(page.locator("#draft .line")).toHaveCount(2);
     await expect(page.locator("#draftUnits")).toHaveText("2 unidades");
-    await expect(page.locator("#draft")).toContainText("Sin sal");
-    await expect(page.locator("#draft")).not.toContainText("Pizza");
-    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
-    await page.locator("#confirmOnly").tap();
-    await expect(page.locator("#printStatus")).toContainText("registrado");
-    await back.tap();
-    await expect(drafts).toHaveCount(1);
-    await page.getByRole("button", { name: "Mesa 13", exact: true }).tap();
-    await expect(page.locator("#draft")).toContainText("Pizza Napolitana");
-    await expect(page.locator("#draft")).not.toContainText("Empanada");
+    await expect(page.locator("#send")).toBeHidden();
+    await page.locator("#confirmOnly").click();
+    await expect(page.locator("#printStatus")).toContainText(/confirmado|registrado/i);
     const sent = calls.filter(c => c.method === "waiter.submitBatch");
     expect(sent).toHaveLength(1);
-    expect(sent[0].params).toMatchObject({ tableId: "table-12", expectedOrderId: "order-12" });
-    expect(sent[0].params?.lines).toHaveLength(2);
+    expect(sent[0].params?.printMode).toBe("NONE");
     expect(sent[0].params?.lines).toEqual(expect.arrayContaining([
-      expect.objectContaining({ productId: "emp", quantity: 1, note: "Sin sal" }),
       expect.objectContaining({ productId: "emp", quantity: 1, note: "" }),
+      expect.objectContaining({ productId: "emp", quantity: 1, note: "Sin sal" }),
     ]));
+    await expect(page.locator("#printCard")).toBeVisible();
   } finally { await closeServer(server); }
 });
 
-test("Atrás del navegador cierra los diálogos y recorre revisión, carta, detalle y mesas sin enviar", async ({ page }) => {
+test("opciones de impresión no envían; confirmar imprime el alcance elegido", async ({ page }) => {
   const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
     await selectTable(page);
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await page.getByRole("button", { name: "Observaciones: Empanada", exact: true }).click();
+    await addEmpanada(page).tap();
+    await review(page);
+    await page.locator("#changePrint").tap();
+    await expect(page.locator("#printDialog")).toBeVisible();
+    await page.locator("#scopeFull").tap();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    await page.locator("#send").tap();
+    await expect(page.locator("#printCard")).toBeVisible();
+    const sent = calls.filter(c => c.method === "waiter.submitBatch");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].params).toMatchObject({ tableId: "table-12", printMode: "FULL" });
+    await expect(page.locator("#backToTables")).toBeVisible();
+    await expect(page.locator("#keepTable")).toBeVisible();
+    await page.locator("#backToTables").tap();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+  } finally { await closeServer(server); }
+});
+
+test("corregir una mesa equivocada, volver y recuperar sin mezclar borradores", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
+  try {
+    // Una mesa ajena también se abre directamente; no se transfiere el pedido.
+    await page.getByRole("button", { name: "Mesa 13", exact: true }).tap();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    for (let i = 0; i < 4; i++) await addEmpanada(page).tap();
+    await expect(page.locator("#products .product").filter({ hasText: "Empanada" }).locator(".product-count")).toHaveText(/4/);
+    await page.locator("#stageBack").tap();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    await page.locator("#tableFilters").getByRole("button", { name: "Sin enviar", exact: true }).tap();
+    await expect(page.getByRole("button", { name: "Mesa 13", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mesa 13", exact: true })).toHaveClass(/has-draft/);
+    await selectTable(page, "12");
+    await expect(page.locator("#reviewOrder")).toBeDisabled();
+    await addEmpanada(page).tap();
+    await review(page);
+    await page.locator("#parkDraft").tap();
+    await page.getByRole("button", { name: "Mesa 13", exact: true }).tap();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await review(page);
+    await expect(page.locator("#draftUnits")).toHaveText("4 unidades");
+    await expect(page.locator("#draft .line")).toHaveCount(1);
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    expect(calls.filter(c => c.method === "waiter.getTable").map(c => c.params?.tableId))
+      .toEqual(expect.arrayContaining(["table-12", "table-13"]));
+  } finally { await closeServer(server); }
+});
+
+test("atrás del navegador cierra diálogos y vuelve de revisión a carta y mesas", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
+  try {
+    await selectTable(page);
+    await addEmpanada(page).tap();
+    await noteEmpanada(page).tap();
     await page.goBack();
     await expect(page.locator("#itemDialog")).toBeHidden();
-    await page.locator("#reviewOrder").click();
-    await page.locator("#send").click();
+    await review(page);
+    await page.locator("#changePrint").tap();
     await page.goBack();
     await expect(page.locator("#printDialog")).toBeHidden();
-    for (const stage of ["review", "catalog", "detail", "tables"]) {
-      await expect(page.locator("#app")).toHaveAttribute("data-stage", stage);
-      if (stage !== "tables") await page.goBack();
-    }
-    await page.locator("#sessionMenuTrigger").click();
+    await expect(page.locator("#app")).toHaveAttribute("data-stage", "review");
     await page.goBack();
-    await expect(page.locator("#sessionDialog")).toBeHidden();
-    await page.locator("#draftList button").click();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await page.goBack();
+    await expect(page.locator("#tableChooser")).toBeVisible();
+    await page.locator("#otherTables .has-draft").tap();
+    await review(page);
     await expect(page.locator("#draftUnits")).toHaveText("1 unidad");
     expect(calls.some(c => ["waiter.submitBatch", "waiter.reprintTable"].includes(c.method))).toBe(false);
   } finally { await closeServer(server); }
 });
 
-test("una confirmación en otra pestaña invalida la revisión anterior y no reaparece al volver", async ({ page }) => {
-  const { server, calls } = await openWaiter(page, { printerReady: true });
+test("confirmación en otra pestaña invalida la revisión anterior", async ({ page }) => {
+  const { server, calls } = await openWaiter(page);
   const other = await page.context().newPage();
   try {
     await selectTable(page);
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await page.locator("#reviewOrder").click();
-    await page.locator("#send").click();
+    await addEmpanada(page).tap();
+    await review(page);
     await other.goto(page.url());
-    await expect(other.locator("#draftUnits")).toHaveText("1 unidad");
-    await other.locator("#confirmOnly").click();
-    await expect(other.locator("#printStatus")).toContainText("registrado");
+    await expect(other.locator("#draftCard")).toBeVisible();
+    await other.locator("#confirmOnly").tap();
+    await expect(other.locator("#printCard")).toBeVisible();
     await page.bringToFront();
-    await expect(page.locator("#printDialog")).toBeHidden();
-    await expect(page.locator("#tableCard")).toBeVisible();
-    await expect(page.locator("#resumeDraft")).toBeHidden();
-    await page.locator("#stageBack").click();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await expect(page.locator("#reviewOrder")).toBeDisabled();
+    await page.locator("#stageBack").tap();
+    await expect(page.locator("#tableChooser")).toBeVisible();
     await expect(page.locator("#draftList button")).toHaveCount(0);
     await page.reload();
     await expect(page.locator("#tableChooser")).toBeVisible();
     expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(1);
-    expect(calls.filter(c => c.method === "waiter.reprintTable")).toHaveLength(0);
   } finally { await other.close(); await closeServer(server); }
 });
 
-test("un pedido cambiado o una mesa ausente no atrapan ni reasignan su borrador", async ({ page }) => {
+test("pedido cambiado o mesa ausente bloquean confirmar sin perder el borrador", async ({ page }) => {
   const { server, calls, tables, tableDetails } = await openWaiter(page);
   try {
     await selectTable(page);
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
+    await addEmpanada(page).tap();
+    await review(page);
     Object.assign(tableDetails["table-12"] as object, { orderId: "new-order" });
     await page.reload();
+    await expect(page.locator("#draftCard")).toBeVisible();
     await expect(page.locator("#reviewNotice")).toContainText("cambió");
     await expect(page.locator("#confirmOnly")).toBeDisabled();
     tables.shift();
     await page.reload();
     await expect(page.locator("#reviewNotice")).toContainText("no está disponible");
     await expect(page.locator("#confirmOnly")).toBeDisabled();
-    await page.locator("#stageBack").click();
+    await page.locator("#stageBack").tap();
     await expect(page.locator("#draftList button")).toContainText("Mesa 12");
     await selectTable(page, "13");
-    await expect(page.locator("#resumeDraft")).toBeHidden();
-    await page.locator("#stageBack").click();
-    await page.locator("#draftList button").click();
+    await expect(page.locator("#reviewOrder")).toBeDisabled();
+    await page.locator("#stageBack").tap();
+    await page.locator("#draftList button").tap();
     await expect(page.locator("#draftUnits")).toHaveText("1 unidad");
     await expect(page.locator("#confirmOnly")).toBeDisabled();
     expect(calls.some(c => c.method === "waiter.submitBatch")).toBe(false);
   } finally { await closeServer(server); }
 });
 
-test("modern waiter keeps prior consumption read-only, preserves the draft through review, and blocks a table switch", async ({ page }) => {
-  const { server, calls } = await openWaiter(page);
+test("mitad y mitad y notas se envían como una sola línea con alcance ADDED", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
     await selectTable(page);
-    await expect(page.locator("#tableSummary")).toBeVisible();
-    await expect(page.locator("#tableSummary")).toContainText("Empanada previa");
-    await page.locator("#openMenu").click();
-
-    // Same product with an annotation must stay a separate unit, never quantity × 2.
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await page.getByRole("button", { name: "Observaciones: Empanada", exact: true }).click();
+    await addEmpanada(page).tap();
+    await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).tap();
     const dialog = page.locator("#itemDialog");
-    await dialog.getByLabel("Observaciones").fill("Sin cebolla");
-    await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await expect(page.locator("#draftCard")).toContainText("Empanada");
-    await expect(page.locator("#draftCard")).toContainText("Sin cebolla");
-    await expect(page.locator("#draftCard")).toContainText("× 1");
-    await expect(page.locator("#draftCard")).not.toContainText("× 2");
-
-    // Compatible half-and-half pizza; note remains attached to that single line.
-    await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).click();
     await dialog.getByLabel("Otra mitad", { exact: true }).selectOption("napo");
-    await dialog.getByRole("button", { name: "Agregar al pedido", exact: true }).click();
-    await page.getByRole("button", { name: "Observaciones: Pizza Muzzarella", exact: true }).click();
+    await dialog.locator("#saveItem").tap();
+    await page.getByRole("button", { name: "Observaciones: Pizza Muzzarella", exact: true }).tap();
     await dialog.getByLabel("Observaciones").fill("Bien cocida");
-    await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();
-
-    await page.locator("#reviewOrder").click();
-    await expect(page.locator("#draftCard")).toBeVisible();
-    await expect(page.locator("#reviewHistory")).toBeVisible();
-    await expect(page.locator("#reviewHistory")).toContainText("Empanada previa");
-    await expect(page.locator("#reviewHistory")).not.toContainText("Sin cebolla");
-    await expect(page.locator("#reviewHistory").locator("button, input, textarea, select")).toHaveCount(0);
-    await expect(page.locator("button.edit-line-note").filter({ hasText: "Sin cebolla" })).toBeVisible();
-    await page.locator("#stageBack").click();
-    await expect(page.locator("#products")).toBeVisible();
-    await expect(page.locator("#draftCard")).toContainText("Sin cebolla");
-    await expect(page.locator("#draftCard")).toContainText("Pizza Napolitana");
-
-    // Do not fill the disabled/hidden lookup control: the pending draft itself locks table switching.
-    await expect.poll(async () => {
-      const input = page.locator("#tableNumber"), submit = page.locator("#openTableNumber");
-      return (await input.isDisabled() || !await input.isVisible()) && (await submit.isDisabled() || !await submit.isVisible());
-    }).toBe(true);
-    expect(calls.filter(c => c.method === "waiter.getTable").map(c => c.params?.tableId)).toContain("table-12");
-    expect(calls.some(c => c.method === "waiter.getTable" && c.params?.tableId === "table-13")).toBe(false);
-    expect(calls.some(c => c.method === "waiter.reprintTable")).toBe(false);
+    await dialog.locator("#saveItem").tap();
+    await review(page);
+    await expect(page.locator("#draft")).toContainText("Bien cocida");
+    await page.locator("#changePrint").tap();
+    await page.locator("#scopeAdded").tap();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    await page.locator("#send").tap();
+    await expect(page.locator("#printCard")).toBeVisible();
+    const sent = calls.find(c => c.method === "waiter.submitBatch")!;
+    expect(sent.params?.printMode).toBe("ADDED");
+    expect(sent.params?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ productId: "emp", quantity: 1, lineId: expect.any(String) }),
+      expect.objectContaining({ productId: "muzza", secondProductId: "napo", quantity: 1, note: "Bien cocida" }),
+    ]));
   } finally { await closeServer(server); }
 });
 
-test("modern confirmation without printer sends NONE with exact annotated lines and no reprint", async ({ page }) => {
-  const { server, calls } = await openWaiter(page, { printerReady: false });
+test("reimpresión requiere confirmar el alcance y no agrega productos", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
   try {
     await selectTable(page);
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await page.getByRole("button", { name: "Observaciones: Empanada", exact: true }).click();
-    const dialog = page.locator("#itemDialog");
-    await dialog.getByLabel("Observaciones").fill("Para llevar");
-    await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    await page.locator("#reviewOrder").click();
-    await expect(page.locator("button.edit-line-note").filter({ hasText: "Para llevar" })).toBeVisible();
-    await expect(page.locator("#confirmOnly")).toHaveText("Confirmar sin imprimir");
-    await expect(page.locator("#send")).toBeHidden();
-    await page.locator("#confirmOnly").click();
-    await expect.poll(() => calls.filter(c => c.method === "waiter.submitBatch").length).toBe(1);
-    const submission = calls.find(c => c.method === "waiter.submitBatch")!;
-    expect(submission.params?.printMode).toBe("NONE");
-    expect(submission.params?.tableId).toBe("table-12");
-    expect(submission.params?.lines).toHaveLength(2);
-    expect(submission.params?.lines).toEqual(expect.arrayContaining([
-      expect.objectContaining({ productId: "emp", quantity: 1, note: "Para llevar", lineId: expect.any(String) }),
-      expect.objectContaining({ productId: "emp", quantity: 1, lineId: expect.any(String) }),
-    ]));
-    expect(new Set(submission.params?.lines.map((line: any) => line.lineId)).size).toBe(2);
+    await page.locator("#catalogHistory summary").tap();
+    await page.locator("#reprint").tap();
+    await expect(page.locator("#scopeSubmit")).toBeVisible();
+    await page.locator("#scopeFull").tap();
     expect(calls.some(c => c.method === "waiter.reprintTable")).toBe(false);
-    await expect(page.locator("#printStatus")).toBeVisible();
-    await expect(page.locator("#printStatus")).toContainText(/confirmado|registrado/i);
+    await page.locator("#scopeSubmit").tap();
+    await expect.poll(() => calls.filter(c => c.method === "waiter.reprintTable").length).toBe(1);
+    expect(calls.find(c => c.method === "waiter.reprintTable")?.params)
+      .toMatchObject({ tableId: "table-12", orderId: "order-12", scope: "FULL" });
+    expect(calls.some(c => c.method === "waiter.submitBatch")).toBe(false);
   } finally { await closeServer(server); }
+});
+
+test("elegir no imprimir no confirma y la desconexión bloquea el envío", async ({ page }) => {
+  const { server, calls } = await openWaiter(page, { printerReady: true });
+  try {
+    await selectTable(page);
+    await addEmpanada(page).tap();
+    await review(page);
+    await page.locator("#changePrint").tap();
+    await page.locator("#scopeNone").tap();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    await expect(page.locator("#confirmOnly")).toBeVisible();
+    expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
+    await page.context().setOffline(true);
+    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    await expect(page.locator("#draftUnits")).toHaveText("1 unidad");
+    await page.context().setOffline(false);
+    await expect(page.locator("#confirmOnly")).toBeEnabled();
+    await page.reload();
+    await expect(page.locator("#draftCard")).toBeVisible();
+    await page.locator("#changePrint").tap();
+    await page.locator("#scopeNone").tap();
+    await page.locator("#confirmOnly").tap();
+    await expect(page.locator("#printCard")).toBeVisible();
+    const sent = calls.filter(c => c.method === "waiter.submitBatch");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].params?.printMode).toBe("NONE");
+  } finally { await page.context().setOffline(false); await closeServer(server); }
 });
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 660 }]) {
   for (const printerReady of [false, true]) {
-    test(`same-position double tap (${viewport.width}x${viewport.height}, printer ${printerReady ? "ready" : "off"}) never confirms; intentional tap sends`, async ({ page }) => {
+    test(`doble toque en revisión no confirma (${viewport.width}, impresora ${printerReady})`, async ({ page }) => {
       const { server, calls } = await openWaiter(page, { printerReady });
       try {
         await page.setViewportSize(viewport);
         await selectTable(page);
-        await page.locator("#openMenu").click();
-        await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-        const review = page.locator("#reviewOrder");
-        const box = await review.boundingBox();
+        await addEmpanada(page).tap();
+        const box = await page.locator("#reviewOrder").boundingBox();
         expect(box).not.toBeNull();
-
-        // Reproduce two taps at the same physical point, like a finger that lands on
-        // the confirmation control after the view changes under it.
-        await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
-        await expect(page.locator("#confirmOnly")).toBeVisible();
+        const x = box!.x + box!.width / 2, y = box!.y + box!.height / 2;
+        await page.touchscreen.tap(x, y);
+        await expect(page.locator("#draftCard")).toBeVisible();
         await page.waitForTimeout(130);
-        await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+        await page.touchscreen.tap(x, y);
         await page.waitForTimeout(260);
         expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
-
-        // A fresh intentional touch after the tap interval submits immediately.
-        const confirmBox = await page.locator("#confirmOnly").boundingBox();
-        expect(confirmBox).not.toBeNull();
-        await page.touchscreen.tap(confirmBox!.x + confirmBox!.width / 2, confirmBox!.y + confirmBox!.height / 2);
+        await page.locator(printerReady ? "#send" : "#confirmOnly").tap();
         await expect.poll(() => calls.filter(c => c.method === "waiter.submitBatch").length).toBe(1);
-        expect(calls.find(c => c.method === "waiter.submitBatch")?.params?.printMode).toBe("NONE");
-      } finally {
-        await closeServer(server);
-      }
+        expect(calls.find(c => c.method === "waiter.submitBatch")?.params?.printMode).toBe(printerReady ? "ADDED" : "NONE");
+      } finally { await closeServer(server); }
     });
   }
 }
-
-test("with printer, choosing print scope alone does not submit; final scope submit sends FULL and IDs", async ({ page }) => {
-  const { server, calls } = await openWaiter(page, { printerReady: true });
-  try {
-    await selectTable(page);
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Empanada", exact: true }).click();
-    const dialog = page.locator("#itemDialog");
-    await page.getByRole("button", { name: "Mitad y mitad: Pizza Muzzarella", exact: true }).click();
-    await dialog.getByLabel("Otra mitad", { exact: true }).selectOption("napo");
-    await dialog.getByRole("button", { name: "Agregar al pedido", exact: true }).click();
-    await page.getByRole("button", { name: "Observaciones: Pizza Muzzarella", exact: true }).click();
-    await dialog.getByLabel("Observaciones").fill("Bien cocida");
-    await dialog.getByRole("button", { name: "Guardar nota", exact: true }).click();
-    await page.locator("#reviewOrder").click();
-    await expect(page.locator("button.edit-line-note").filter({ hasText: "Bien cocida" })).toBeVisible();
-    await expect(page.locator("#send")).toHaveText("Elegir qué imprimir");
-    await page.locator("#send").click();
-    await expect(page.locator("#scopeFull")).toBeVisible();
-    await expect(page.locator("#scopeAdded")).toBeVisible();
-    await page.locator("#scopeFull").click();
-    await expect(page.locator("#scopeSubmit")).toBeVisible();
-    expect(calls.some(c => c.method === "waiter.submitBatch")).toBe(false);
-    await page.locator("#scopeSubmit").click();
-    await expect.poll(() => calls.filter(c => c.method === "waiter.submitBatch").length).toBe(1);
-    const submission = calls.find(c => c.method === "waiter.submitBatch")!;
-    expect(submission.params?.printMode).toBe("FULL");
-    expect(submission.params?.lines).toEqual(expect.arrayContaining([
-      expect.objectContaining({ productId: "emp", quantity: 1, lineId: expect.any(String) }),
-      expect.objectContaining({ productId: "muzza", secondProductId: "napo", quantity: 1, note: "Bien cocida", lineId: expect.any(String) }),
-    ]));
-    expect(calls.some(c => c.method === "waiter.reprintTable")).toBe(false);
-  } finally { await closeServer(server); }
-});

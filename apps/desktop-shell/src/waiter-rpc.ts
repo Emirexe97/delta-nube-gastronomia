@@ -120,6 +120,7 @@ export function handleWaiterRequest(
         return result;
       }
       case "waiter.getState":
+        if (p.tablesOnly === true) return repo.getWaiterTableState(token);
         return repo.getWaiterSessionState(token, p.menuProtocol === 2);
       case "waiter.getMenuPage": {
         if (!Number.isSafeInteger(p.offset) || Number(p.offset) < 0 || typeof p.version !== "string" || !/^[a-f0-9]{64}$/.test(p.version))
@@ -129,6 +130,13 @@ export function handleWaiterRequest(
       case "waiter.getTable": {
         if (!id(p.tableId)) return fail("invalid_request", "Mesa inválida.");
         return repo.getWaiterTable(token, { tableId: p.tableId });
+      }
+      case "waiter.tablePayment": {
+        if (!id(p.tableId) || !id(p.orderId) || !id(p.requestId, 16))
+          return fail("invalid_request", "Solicitud de cobro inválida.");
+        const result = repo.submitWaiterTablePayment(token, p);
+        if (result.created && result.printJobId) dispatch(result.printJobId);
+        return result;
       }
       case "waiter.reprintTable": {
         if (!id(p.tableId) || !id(p.orderId) || !id(p.requestId, 16) ||
@@ -208,6 +216,8 @@ export function handleWaiterRequest(
       )
     )
       return fail("rejected", msg.slice(0, 160));
+    if (request.method === "waiter.tablePayment")
+      return fail("rejected", "No se pudo registrar la operación. Revisá el saldo de la mesa en caja.");
     if (request.method === "cashier.command")
       return fail("rejected", "No se pudo guardar el pedido. Revisá los datos y volvé a intentar.");
     throw e;

@@ -26,6 +26,7 @@ export function WaiterDeskPanel({
   const [selected, select] = useState("");
   const waiter = waiters.find((w) => w.id === selected) ?? waiters[0];
   const waiterId = waiter?.id;
+  const [allowTablePayments, setAllowTablePayments] = useState(false);
   const generation = useRef(0);
   const [qr, setQr] = useState<{ image: string; expiresAt: string } | null>(
     null,
@@ -44,6 +45,7 @@ export function WaiterDeskPanel({
   useEffect(() => {
     generation.current++;
     setQr(null);
+    setAllowTablePayments(false);
     setMessage("");
   }, [waiterId, data.cashSession?.id, cashOpen, allowed]);
   if (!allowed) return null;
@@ -65,7 +67,7 @@ export function WaiterDeskPanel({
     const current = generation.current;
     setQr(null);
     void run("qr", async () => {
-      const issued = await window.gastronomy.issueWaiterQr({ waiterId });
+      const issued = await window.gastronomy.issueWaiterQr({ waiterId, ...(allowTablePayments ? { allowTablePayments } : {}) });
       if (current === generation.current) setQr(issued);
     });
   }
@@ -168,6 +170,13 @@ export function WaiterDeskPanel({
               </strong>
             </p>
           )}
+          {(permissions.includes("*") || permissions.includes("payments.collect")) && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={allowTablePayments} disabled={!!busy || !ready}
+                onChange={event => { setAllowTablePayments(event.target.checked); setQr(null); }} />
+              Permitir cobros en sus mesas hasta el cierre de caja
+            </label>
+          )}
           <Button disabled={!ready || !!busy} onClick={generateQr}>
             {busy === "qr" ? "Generando QR…" : "Vincular teléfono"}
           </Button>
@@ -223,7 +232,7 @@ export function WaiterDeskPanel({
             className="flex items-center justify-between gap-3 text-sm"
           >
             <span>
-              {s.name} ·{" "}
+              {s.name}{s.allowTablePayments ? " · cobros habilitados" : ""} ·{" "}
               {s.expiresAt === null
                 ? "hasta el cierre de caja"
                 : `hasta ${clock(s.expiresAt)}`}

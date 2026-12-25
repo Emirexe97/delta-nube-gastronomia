@@ -262,6 +262,7 @@ export interface GastronomyRepository {
     orderId: Id,
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
     kitchenScope?: KitchenPrintScope,
+    paymentId?: Id,
   ): { jobId: Id; status: string };
   getPrintOrder(jobId: Id): OrderDto;
   preparePrintRetry(jobId: Id): {
@@ -822,11 +823,13 @@ export class GastronomyApplication {
     orderId: Id;
     kind: "KITCHEN_ORDER" | "CUSTOMER_BILL";
     kitchenScope?: KitchenPrintScope;
+    paymentId?: Id;
   }) {
     return this.repository.queuePrint(
       input.orderId,
       input.kind,
       input.kitchenScope,
+      input.paymentId,
     );
   }
 

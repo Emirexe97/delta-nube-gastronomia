@@ -105,16 +105,59 @@ test("PIN inválido, versión stale, caja de otro turno y mesa ocupada no mutan 
   assert.equal(String(session.id), before.cashSessionCreatedId);
 }));
 
-test("no deshace cobros con ACCOUNT ni con vuelto y conserva el pedido cerrado", () => fixture((repo) => {
+test("no deshace cobros con vuelto y conserva el pedido cerrado", () => fixture((repo) => {
   repo.openCashSession({ openingAmountMinor: 10_000_000 });
   const order = deliveredTakeaway(repo, [{ methodCode: "CASH", amountMinor: 0, receivedMinor: 0 }]);
   assert.ok(order.total > 0);
   assert.throws(() => reopen(repo, order.order.id, versionOf(repo, order.order.id)), /vuelto/i);
   assert.equal(repo.getOrder(order.order.id).operationalStatus, "DELIVERED");
   assert.equal(repo.getOrder(order.order.id).paidMinor, order.order.paidMinor);
+}));
+
+test("deshacer el cobro ACCOUNT al reabrir quita la deuda sin una devolución en efectivo", () => fixture((repo) => {
+  repo.openCashSession({ openingAmountMinor: 100 });
   const due = deliveredTakeaway(repo, [{ methodCode: "ACCOUNT", amountMinor: 0 }]);
-  assert.throws(() => reopen(repo, due.order.id, versionOf(repo, due.order.id)), /cuenta corriente/i);
+  const profile = () => repo.getCustomerProfile({ customerId: due.order.customerId!, page: 1, pageSize: 10 });
+  const retained = reopen(repo, due.order.id, versionOf(repo, due.order.id), { undoPayment: false });
+  assert.equal(profile().metrics.outstandingMinor, due.total);
+  const unpaid = reopen(repo, due.order.id, retained.version!);
+  assert.equal(unpaid.paidMinor, 0);
+  assert.deepEqual(profile().accountCharges, []);
+  assert.equal(repo.bootstrap().cashSession!.expectedAmountMinor, 100);
+  assert.equal(countQuery(repo, "SELECT COUNT(*) count FROM cash_movements WHERE order_id=? AND type='SALE_VOID' AND affects_cash=0", due.order.id), 1);
+  assert.equal(repo.cancelOrder({ orderId: due.order.id, reason: "Duplicado", authorizerPin: "2468" }).operationalStatus, "CANCELLED");
+}));
+
+test("un recibo de cuenta corriente impide deshacer el cobro sin alterar la venta", () => fixture((repo) => {
+  repo.openCashSession({ openingAmountMinor: 0 });
+  const due = deliveredTakeaway(repo, [{ methodCode: "ACCOUNT", amountMinor: 0 }]);
+  repo.settleCustomerAccount({ customerId: due.order.customerId!, methodCode: "CASH", amountMinor: due.total });
+  assert.throws(() => reopen(repo, due.order.id, versionOf(repo, due.order.id)), /cobrad/i);
   assert.equal(repo.getOrder(due.order.id).operationalStatus, "DELIVERED");
   assert.equal(repo.getOrder(due.order.id).paidMinor, due.order.paidMinor);
   assert.equal(countQuery(repo, "SELECT COUNT(*) count FROM cash_movements WHERE order_id=? AND type='SALE_VOID'", due.order.id), 0);
+}));
+
+test("deshacer cierre y cobro mixto de mesa revierte sólo una vez la deuda y el efectivo registrado", () => fixture((repo) => {
+  repo.openCashSession({ openingAmountMinor: 100 });
+  const table = repo.ensureTable(73);
+  const customer = repo.createCustomer({ name: "Ana", phone: "11 4000-1034" });
+  const { id: orderId } = repo.createOrder({ type: "DINE_IN", tableId: table.id });
+  repo.addOrderItem({ orderId, productId: "starter-muzza-grande" });
+  const { totalMinor } = repo.confirmOrder({ orderId });
+  const delivered = repo.completeOrder({
+    orderId, customerId: customer.id, finalStatus: "DELIVERED",
+    payments: [{ methodCode: "CASH", amountMinor: 300 }, { methodCode: "ACCOUNT", amountMinor: totalMinor - 300 }],
+  });
+  const balance = () => repo.getCustomerProfile({ customerId: customer.id, page: 1, pageSize: 10 }).metrics.outstandingMinor;
+  assert.equal(balance(), totalMinor - 300);
+  assert.equal(repo.bootstrap().cashSession?.expectedAmountMinor, 400);
+  const undo = () => reopen(repo, orderId, delivered.version!, { idempotencyKey: "reopen-account-table" });
+  assert.equal(undo().paidMinor, 0);
+  assert.equal(undo().paidMinor, 0);
+  assert.equal(balance(), 0);
+  assert.equal(repo.bootstrap().cashSession?.expectedAmountMinor, 100);
+  assert.equal(countQuery(repo, "SELECT COUNT(*) count FROM cash_movements WHERE order_id=? AND type='SALE_VOID'", orderId), 2);
+  repo.cancelOrder({ orderId, authorizerPin: "2468", reason: "Anular la mesa" });
+  assert.equal(repo.bootstrap().tables.find(t => t.id === table.id)?.currentOrderId, null);
 }));

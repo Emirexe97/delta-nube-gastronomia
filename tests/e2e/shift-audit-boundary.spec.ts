@@ -98,7 +98,10 @@ test("un turno nuevo inicia Pedidos y Salón en cero y la auditoría omite accio
   await page.getByRole("link", { name: "Pedidos" }).click();
   await expect(page.getByText("No hay pedidos para este filtro")).toBeVisible();
   await page.getByRole("link", { name: "Salón" }).click();
-  await expect(page.getByText(/0 ocupadas/)).toBeVisible();
+  const occupied = page.getByRole("region", { name: "Resumen del salón" })
+    .locator('[data-state="OCCUPIED"]');
+  await expect(occupied).toBeVisible();
+  await expect(occupied).toHaveText(/^0\s*ocupadas$/i);
   await page.getByRole("link", { name: "Auditoría" }).click();
   const auditTable = page.getByRole("table");
   await expect(

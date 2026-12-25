@@ -1689,4 +1689,29 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
       CREATE UNIQUE INDEX fiscal_sim_remote_order ON fiscal_sim_responses(order_id,stage) WHERE result='AUTHORIZED';
     `,
   },
+  {
+    version: 71,
+    name: "table_customer_bill_content",
+    sql: `
+      ALTER TABLE print_jobs ADD COLUMN bill_content_hash TEXT;
+      CREATE INDEX print_jobs_last_bill ON print_jobs(order_id, printed_at DESC)
+        WHERE kind='CUSTOMER_BILL' AND status='PRINTED';
+    `,
+  },
+  {
+    version: 72,
+    name: "table_split_payments",
+    sql: `
+      ALTER TABLE payments ADD COLUMN table_split_json TEXT;
+      ALTER TABLE payments ADD COLUMN operator_name_snapshot TEXT;
+      ALTER TABLE print_jobs ADD COLUMN payment_id TEXT REFERENCES payments(id);
+      ALTER TABLE waiter_challenges ADD COLUMN allow_table_payments INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE waiter_sessions ADD COLUMN allow_table_payments INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE waiter_table_payment_requests (
+        request_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+        order_id TEXT NOT NULL REFERENCES orders(id), payload TEXT NOT NULL,
+        payment_id TEXT NOT NULL REFERENCES payments(id), print_job_id TEXT REFERENCES print_jobs(id)
+      );
+    `,
+  },
 ];

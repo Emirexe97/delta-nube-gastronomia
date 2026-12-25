@@ -57,11 +57,13 @@ import { isDemoMode } from "../demo/install-demo";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import "./order-entry-workspace.css";
 import { PaymentModal } from "./payment-modal";
+import { TablePaymentSplit } from "./table-payment-split";
+import { TablePaymentHistory } from "./table-payment-history";
 import { FiscalOrderReview } from "./fiscal-preview";
 import { NewOrderModal } from "./order-details-form";
 import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
-import { calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, resolveHalfAndHalfGroup } from "@gastronomy/domain";
+import { canAddTableRound, accountPaymentMinor, calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, resolveHalfAndHalfGroup } from "@gastronomy/domain";
 import { KitchenChangesPreview } from "./kitchen-changes-preview";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import { DraftIntakeTabs } from "../pages/draft-intake-tabs";
@@ -205,6 +207,9 @@ export function OrderEditor({
     window.requestAnimationFrame(() => searchRef.current?.focus());
   };
   const [payOpen, setPayOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitRefundOpen, setSplitRefundOpen] = useState(false);
+  useEffect(() => { setSplitOpen(false); setSplitRefundOpen(false); }, [orderId]);
   const [fiscalOrderId, setFiscalOrderId] = useState<string | null>(null);
   const [refundOpen, setRefundOpen] = useState(false);
   const [halfOpen, setHalfOpen] = useState(false);
@@ -219,7 +224,7 @@ export function OrderEditor({
   const [priceItemId, setPriceItemId] = useState<string | null>(null);
   const [priceError, setPriceError] = useState<string | null>(null);
   const canEditItemPrice =
-    order != null && guardOrderAction(order, "EDIT").allowed;
+    order != null && !(order.type === "DINE_IN" && order.paidMinor > 0) && guardOrderAction(order, "EDIT").allowed;
   const priceItem = canEditItemPrice
     ? order.items.find((item) => item.id === priceItemId)
     : undefined;
@@ -409,6 +414,7 @@ export function OrderEditor({
   }, [order?.id, order?.items.length]);
 
   const commitQuantity = (item: OrderItemDto) => {
+    if (order?.type === "DINE_IN" && order.paidMinor > 0) return;
     const raw = qtyInputs[item.id];
     if (raw === undefined) return;
     setQtyInputs((prev) => {
@@ -429,7 +435,7 @@ export function OrderEditor({
   };
 
   const handleStepQuantity = (item: OrderItemDto, delta: number) => {
-    if (locked || updateItemQuantity.isPending || !order) return;
+    if (locked || updateItemQuantity.isPending || !order || (order.type === "DINE_IN" && order.paidMinor > 0)) return;
     const newQty = item.quantity + delta;
     if (newQty < 1) return;
     setQtyInputs((prev) => {
@@ -605,7 +611,7 @@ export function OrderEditor({
 
   // A disconnected kitchen queue must not prevent issuing the customer's bill.
   const pendingFor = (kind: PrintJobDto["kind"]) => data.printJobs.find(job =>
-    job.orderId === order?.id && job.kind === kind &&
+    job.orderId === order?.id && job.kind === kind && !job.paymentId &&
     !(job.id === orderPrint?.resultJobId && (orderPrint.status === "PRINTED" ||
        (orderPrint.status === "SKIPPED" && !orderPrint.retryJobId))) &&
     ["FAILED", "QUEUED", "RECOVERING"].includes(job.status));
@@ -626,7 +632,7 @@ export function OrderEditor({
   const printedKinds = new Set(
     order
       ? data.printJobs
-          .filter((job) => job.orderId === order.id && job.status === "PRINTED")
+          .filter((job) => job.orderId === order.id && job.status === "PRINTED" && !job.paymentId)
           .map((job) => job.kind)
       : [],
   );
@@ -671,7 +677,7 @@ export function OrderEditor({
       if (event.repeat) return;
       const nestedDialogOpen =
         fiscalOrderId === order.id ||
-        payOpen ||
+        payOpen || splitOpen || splitRefundOpen ||
         depositOpen ||
         refundOpen ||
         halfOpen ||
@@ -742,6 +748,8 @@ export function OrderEditor({
     order,
     orderId,
     payOpen,
+    splitOpen,
+    splitRefundOpen,
     fiscalOrderId,
     canPrintComanda,
     receiptJob,
@@ -765,7 +773,10 @@ export function OrderEditor({
   ) : null;
   const closed = ["DELIVERED", "CANCELLED"].includes(order.operationalStatus);
   // Expiration freezes the ticket contents, not the last payment and delivery.
-  const locked = closed || !canEdit || intakeReadOnly;
+  const hasSplitHistory = order.type === "DINE_IN" && order.payments.some(payment => payment.split);
+  const paidTable = order.type === "DINE_IN" && order.paidMinor > 0;
+  const locked = closed || !canEdit || intakeReadOnly || (paidTable && !canAddTableRound(order));
+  const itemLocked = locked || paidTable;
   const isDraft = order.lifecycleStatus === "DRAFT";
   const canReviewInvoice = canCollectPayments && data.fiscalPreviewEnabled && order.version !== undefined &&
     !isDraft && order.paymentStatus === "PAID" && order.operationalStatus !== "CANCELLED";
@@ -1267,7 +1278,7 @@ export function OrderEditor({
             </div>
           </header>
           <div ref={orderItemsRef} className="order-editor-items min-h-0 flex-1 overflow-y-auto p-3">
-            {isDraft && !locked && data.settings.stockEnabled && (
+            {isDraft && !itemLocked && data.settings.stockEnabled && (
               <StockAlternatives mode="local" data={data} draft={order} busy={editorBusy || orderPrintBusy}
                 onSearch={(product) => {
                   setCategoryId(product.categoryId);
@@ -1285,7 +1296,7 @@ export function OrderEditor({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          {!locked ? (
+                          {!itemLocked ? (
                             <div className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">
                               <button
                                 type="button"
@@ -1368,7 +1379,7 @@ export function OrderEditor({
                         {item.modifiers.map((modifier) => (
                           <button
                             key={modifier.id}
-                            disabled={locked || removeModifier.isPending}
+                            disabled={itemLocked || removeModifier.isPending}
                             onClick={() =>
                               removeModifier.mutate({
                                 orderId: order.id,
@@ -1384,7 +1395,7 @@ export function OrderEditor({
                                 ? "1ª mitad"
                                 : "2ª mitad"}{" "}
                             · {formatMoney(modifier.unitPriceMinorSnapshot)}{" "}
-                            {!locked ? "×" : ""}
+                            {!itemLocked ? "×" : ""}
                           </button>
                         ))}
                         {item.notes ? (
@@ -1392,7 +1403,7 @@ export function OrderEditor({
                             {item.notes}
                           </p>
                         ) : null}
-                        {!locked ? (
+                        {!itemLocked ? (
                           <div className="ml-1 mt-1 flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -1440,7 +1451,7 @@ export function OrderEditor({
                         <span className="whitespace-nowrap text-xs font-extrabold">
                           {formatMoney(item.lineTotalMinor)}
                         </span>
-                        {!locked ? (
+                        {!itemLocked ? (
                           <button
                             onClick={() =>
                               removeItem.mutate({
@@ -1680,6 +1691,13 @@ export function OrderEditor({
                     <CreditCard size={16} /> Cobrar{" "}
                     <kbd className="text-xs">F8</kbd>
                   </Button> : null}
+                  {canCollectPayments && canFinish && data.cashSession && order.type === "DINE_IN" &&
+                    order.lifecycleStatus === "CONFIRMED" && !closed && order.items.length > 0 &&
+                    order.paymentStatus !== "PAID" && order.version != null && (
+                    <Button type="button" variant="secondary" onClick={() => setSplitOpen(true)}>
+                      <Receipt size={16} /> Dividir cuenta
+                    </Button>
+                  )}
                   <Button
                     variant="secondary"
                     title={
@@ -1740,7 +1758,10 @@ export function OrderEditor({
                 </>
               )}
             </div>
-            {order.payments.length ? (
+            {hasSplitHistory && <TablePaymentHistory key={order.id} order={order}
+              canRefund={canCollectPayments && canEdit && Boolean(data.cashSession)}
+              onRequestRegularRefund={() => setRefundOpen(true)} onRefundDialog={setSplitRefundOpen} />}
+            {!hasSplitHistory && order.payments.length ? (
               <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
                 <div className="mb-1.5 flex items-center justify-between">
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
@@ -1812,7 +1833,7 @@ export function OrderEditor({
                 Cambiar cliente, modalidad o envío (requiere autorización)
               </Button>
             ) : null}
-            {!locked &&
+            {!locked && !paidTable &&
             (order.items.length ||
               order.depositMinor > 0 ||
               (order.type === "DINE_IN" && order.tableId)) ? (
@@ -1858,7 +1879,7 @@ export function OrderEditor({
                 ) : null}
               </div>
             ) : null}
-            {!closed && !isDraft ? (
+            {!closed && !isDraft && !paidTable ? (
               <button
                 onClick={() => setCancelOpen(true)}
                 className="mt-2 w-full py-1.5 text-xs font-bold text-rose-700 hover:text-rose-700"
@@ -1965,6 +1986,7 @@ export function OrderEditor({
       {(canReviewInvoice || canReviewDeposit) && fiscalOrderId === order.id && (
         <FiscalOrderReview key={order.id + ":" + order.version} order={order} canSimulate={hasPermission("fiscal.simulate")} onClose={() => setFiscalOrderId(null)} />
       )}
+      <TablePaymentSplit open={splitOpen && canCollectPayments && canFinish} order={order} data={data} onClose={() => setSplitOpen(false)} />
       <PaymentModal
         open={payOpen && canCollectPayments}
         order={order}
@@ -1994,7 +2016,8 @@ export function OrderEditor({
       <CancelModal
         open={cancelOpen}
         order={order}
-        operatorName={canAuthorizeWithoutPin && hasPermission("orders.cancel") ? bootstrapData.currentUser.fullName : null}
+        operatorName={order.paidMinor === 0 && canAuthorizeWithoutPin && hasPermission("orders.cancel") ? bootstrapData.currentUser.fullName : null}
+        onRefund={canCollectPayments && canEdit ? () => { setCancelOpen(false); setRefundOpen(true); } : undefined}
         onClose={() => setCancelOpen(false)}
         onCancelled={onClose}
         onError={setError}
@@ -2388,7 +2411,7 @@ function RefundPaymentModal({
   onError(value: string): void;
 }) {
   const refundable = order.payments.filter(
-    (payment) => payment.refundableMinor > 0,
+    (payment) => !payment.split && payment.refundableMinor > 0,
   );
   const [paymentId, setPaymentId] = useState("");
   const [amount, setAmount] = useState("");
@@ -2402,9 +2425,10 @@ function RefundPaymentModal({
   );
   useEffect(() => {
     if (open) {
-      setPaymentId(refundable[0]?.id ?? "");
+      const first = refundable.find(payment => payment.methodCode !== "ACCOUNT") ?? refundable[0];
+      setPaymentId(first?.id ?? "");
       setAmount(
-        String((refundable[0]?.refundableMinor ?? 0) / 100).replace(".", ","),
+        String((first?.refundableMinor ?? 0) / 100).replace(".", ","),
       );
       setReason("");
       setPin("");
@@ -2482,8 +2506,10 @@ function RefundPaymentModal({
         }}
       >
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-          La venta no se elimina. Si querés cancelar el pedido, primero devolvé
-          todos sus pagos.
+          La devolución no cancela el pedido.
+          {order.operationalStatus !== "DELIVERED" && accountPaymentMinor(order) > 0
+            ? " Al cancelar se descuenta la cuenta corriente automáticamente. Devolvé primero los demás medios de pago."
+            : null}
         </div>
         <Field label="Pago a devolver">
           <Select
@@ -2526,9 +2552,8 @@ function RefundPaymentModal({
             </Field>
             {selected.methodCode === "ACCOUNT" ? (
               <p className="-mt-2 text-xs text-amber-800">
-                Esto reduce la deuda pendiente del cliente. Si ya abonó esta
-                deuda, el sistema puede rechazar la devolución: corregí el
-                recibo de pago del cliente.
+                Esto reduce la deuda del cliente sin retirar efectivo de caja.
+                Sólo podés devolver el saldo que todavía no se cobró.
               </p>
             ) : selected.methodCode === "CASH" && order.collectedByDriver ? (
               <p className="-mt-2 text-xs text-amber-800">
@@ -3503,6 +3528,7 @@ function ReopenOrderModal({
   const submitLock = useRef(false);
   const undoPaymentOnly = mode === "undo-payment";
   const willUndoPayment = undoPaymentOnly || undoPayment;
+  const accountMinor = accountPaymentMinor(order);
   const version = order.version ?? (isDemoMode ? 0 : undefined);
   useEffect(() => {
     if (!open) return;
@@ -3534,6 +3560,9 @@ function ReopenOrderModal({
           {willUndoPayment
             ? " Esto no devuelve dinero. Si el cliente ya pagó, no vuelvas a cobrarle: registrá el pago correcto."
             : " El cobro no cambia."}
+          {accountMinor > 0 && (willUndoPayment
+            ? ` Se descontarán ${formatMoney(accountMinor)} de la deuda del cliente si el cargo sigue pendiente.`
+            : " La deuda de cuenta corriente se mantiene.")}
           {order.paidMinor > 0 && !undoPaymentOnly && !undoPayment
             ? " Si conservás el cobro, la edición normal de productos seguirá protegida."
             : null}
@@ -3568,6 +3597,7 @@ function CancelModal({
   open,
   order,
   operatorName,
+  onRefund,
   onClose,
   onCancelled,
   onError,
@@ -3576,9 +3606,12 @@ function CancelModal({
   order: OrderDto;
   onClose(): void;
   operatorName: string | null;
+  onRefund?: () => void;
   onCancelled(): void;
   onError(value: string): void;
 }) {
+  const accountMinor = accountPaymentMinor(order);
+  const guard = guardOrderAction(order, "CANCEL");
   const [reason, setReason] = useState("");
   const [pin, setPin] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -3613,7 +3646,17 @@ function CancelModal({
       closeDisabled={mutation.isPending}
       title="Cancelar pedido"
     >
-      <form
+      {!guard.allowed ? (
+        <div className="grid gap-4">
+          <p className="text-sm text-slate-700">{guard.reason}</p>
+          <OperationFooter>
+            <Button type="button" variant="secondary" onClick={onClose}>Volver</Button>
+            {onRefund && order.payments.some(p => p.methodCode !== "ACCOUNT" && p.refundableMinor > 0) ? (
+              <Button type="button" onClick={onRefund}>Devolver pago</Button>
+            ) : null}
+          </OperationFooter>
+        </div>
+      ) : <form
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
@@ -3625,6 +3668,12 @@ function CancelModal({
           });
         }}
       >
+        {accountMinor > 0 ? (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Se descontarán <strong>{formatMoney(accountMinor)}</strong> de la deuda de{" "}
+            {order.customerNameSnapshot || "este cliente"}. No se retirará efectivo de caja.
+          </p>
+        ) : null}
         <Field label="Motivo">
           <Textarea
             value={reason}
@@ -3659,7 +3708,7 @@ function CancelModal({
             Cancelar definitivamente
           </Button>
         </OperationFooter>
-      </form>
+      </form>}
     </OperationDialog>
   );
 }

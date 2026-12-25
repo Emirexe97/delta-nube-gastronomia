@@ -24,6 +24,7 @@ import { parseWebStorePolicy } from "@gastronomy/web-orders";
 import { formatMoney, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
 import { SqliteGastronomyRepository } from "@gastronomy/database";
 import { printHtml } from "./printer";
+import { individualReceipt, tableBalanceRows } from "./table-payment-ticket";
 import { fiscalCopyHtml } from "./fiscal-copy";
 import { paperInventory } from "./printer-inventory";
 import { diagnosePrinter, printerProblem } from "./printer-routing";
@@ -143,7 +144,11 @@ const waiterRelay = createWaiterRelay({
       if (repository?.isInitialAdminPinSetupRequired()) throw new WaiterRequestError("pos_unavailable", "Configurá el PIN inicial del administrador antes de operar.");
       if (!licensing?.hasBusinessSession() || !(await licensing.getStatus()).canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
       const result = handleWaiterRequest(services().localRepository, request,
-        jobId => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo"));
+        jobId => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo",
+          request.method === "waiter.tablePayment" ? "CUSTOMER_BILL" : "KITCHEN_ORDER"));
+      if (request.method === "waiter.tablePayment" && result && "created" in result && result.created)
+        notifyWaiterChange(request.params.action === "REQUEST_VOID"
+          ? "Un mozo pidió anular un cobro. Revisá el historial de cobros de la mesa en Salón." : undefined);
       if (request.method === "cashier.command" && result && typeof result === "object" && "created" in result && result.created)
         notifyWaiterChange();
       if (request.method === "waiter.revoke") notifyWaiterChange();
@@ -270,6 +275,7 @@ function orderTicketHtml(
   profile: AppSettingsDto["printing"]["kitchen"],
 ) {
   const isKitchen = kind === "KITCHEN_ORDER";
+  const individual = !isKitchen && Boolean(order.receiptPaymentId);
   const isChanges = isKitchen && order.kitchenPrintScope === "CHANGES";
   const template = settings.printing.receiptTemplate;
   const paper = getPrinterPaperPreset(profile.paperWidth);
@@ -293,7 +299,7 @@ function orderTicketHtml(
         : "ENVÍO";
   const lineBreaks = (value: string) =>
     escapeHtml(value).replaceAll("\n", "<br>");
-  const itemRows = isChanges ? kitchenChangesTicketHtml(order.kitchenChanges) : order.items
+  const itemRows = individual ? individualReceipt(order, escapeHtml) : isChanges ? kitchenChangesTicketHtml(order.kitchenChanges) : order.items
     .map((item) => {
       const productName = item.halfAndHalfGroupNameSnapshot
         ? `${item.halfAndHalfGroupNameSnapshot} mitad y mitad`
@@ -342,14 +348,14 @@ function orderTicketHtml(
     ` : ""}
     @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.quantity{flex:0 0 auto;min-width:26px}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.halves{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}${sheet ? `.item,.scheduled-badge,.totals,.meta{break-inside:avoid;page-break-inside:avoid}.item{padding:5px 0}.detail{font-size:12px}.order-note{font-size:15px}.title{font-size:24px}.subtitle{font-size:16px}` : ""}
   </style></head><body><header class="center"><h1 class="title">${escapeHtml(isKitchen ? template.kitchenHeader || "COMANDA" : template.title || settings.businessName)}</h1>${!isKitchen && template.subtitle ? `<p class="subtitle">${escapeHtml(template.subtitle)}</p>` : ""}</header><section class="meta"><div class="meta-line">${isKitchen || template.showDate ? `<strong>${dateLabel} · ${timeLabel}</strong>` : "<span></span>"}${template.showOrderNumber || isKitchen ? `<strong>PEDIDO #${order.number}</strong>` : ""}</div><div class="meta-line">${template.showTable || isKitchen ? `<strong>${escapeHtml(typeLabel)}</strong>` : "<span></span>"}${template.showWaiter && order.waiterName ? `<span>Mozo: <strong>${escapeHtml(order.waiterName)}</strong></span>` : `<span>${escapeHtml(settings.printing.terminalLabel)}</span>`}</div>${isKitchen && order.kitchenPrintScope === "ADDED" && !(order as OrderDto & { isReprint?: boolean }).isReprint ? `<div class="center"><span class="reprint">AGREGADO</span></div>` : ((order as OrderDto & { isReprint?: boolean }).isReprint || ((order as OrderDto & { isReprint?: boolean }).isReprint === undefined && order.printCount > 0)) ? `<div class="center"><span class="reprint">REIMPRESIÓN</span></div>` : ""}</section>
-  ${scheduledOrderBadge(order)}
-  ${template.showCustomer && (order.customerNameSnapshot || order.customerPhoneSnapshot || order.deliveryAddressSnapshot) ? `<section class="info">${order.customerNameSnapshot ? `<strong>${escapeHtml(order.customerNameSnapshot)}</strong>` : ""}${order.customerPhoneSnapshot ? ` · ${escapeHtml(order.customerPhoneSnapshot)}` : ""}${order.deliveryAddressSnapshot ? `<br>${escapeHtml(order.deliveryAddressSnapshot)}` : ""}</section>` : ""}
+  ${individual ? "" : scheduledOrderBadge(order)}
+  ${!individual && template.showCustomer && (order.customerNameSnapshot || order.customerPhoneSnapshot || order.deliveryAddressSnapshot) ? `<section class="info">${order.customerNameSnapshot ? `<strong>${escapeHtml(order.customerNameSnapshot)}</strong>` : ""}${order.customerPhoneSnapshot ? ` · ${escapeHtml(order.customerPhoneSnapshot)}` : ""}${order.deliveryAddressSnapshot ? `<br>${escapeHtml(order.deliveryAddressSnapshot)}` : ""}</section>` : ""}
   ${isKitchen && order.type === "DELIVERY" && order.deliveryAddressNotesSnapshot ? `<p class="order-note"><strong>Referencia:</strong> ${escapeHtml(order.deliveryAddressNotesSnapshot)}</p>` : ""}
-  ${isChanges ? "" : `<div class="columns"><strong>Cant. · Producto</strong>${isKitchen || !template.showItemTotal ? "" : "<strong>Total</strong>"}</div>`}${itemRows}
-  ${!isChanges && order.notes ? `<p class="order-note"><strong>OBS:</strong> ${lineBreaks(order.notes)}</p>` : ""}
-  ${isKitchen ? "" : `<section class="totals">${showBreakdown ? `<div class="row"><span>Subtotal</span><strong>${escapeHtml(formatMoney(order.subtotalMinor))}</strong></div>` : ""}${order.discountMinor ? `<div class="row"><span>Descuento</span><strong>-${escapeHtml(formatMoney(order.discountMinor))}</strong></div>` : ""}${order.depositMinor ? `<div class="row"><span>Seña</span><strong>-${escapeHtml(formatMoney(order.depositMinor))}</strong></div>` : ""}${order.deliveryFeeMinor ? `<div class="row"><span>Delivery</span><strong>${escapeHtml(formatMoney(order.deliveryFeeMinor))}</strong></div>` : ""}<div class="row total"><span>TOTAL</span><span>${escapeHtml(formatMoney(order.totalMinor))}</span></div></section>`}
+  ${isChanges || individual ? "" : `<div class="columns"><strong>Cant. · Producto</strong>${isKitchen || !template.showItemTotal ? "" : "<strong>Total</strong>"}</div>`}${itemRows}
+  ${!individual && !isChanges && order.notes ? `<p class="order-note"><strong>OBS:</strong> ${lineBreaks(order.notes)}</p>` : ""}
+  ${isKitchen || individual ? "" : `<section class="totals">${showBreakdown ? `<div class="row"><span>Subtotal</span><strong>${escapeHtml(formatMoney(order.subtotalMinor))}</strong></div>` : ""}${order.discountMinor ? `<div class="row"><span>Descuento</span><strong>-${escapeHtml(formatMoney(order.discountMinor))}</strong></div>` : ""}${order.depositMinor ? `<div class="row"><span>Seña</span><strong>-${escapeHtml(formatMoney(order.depositMinor))}</strong></div>` : ""}${order.deliveryFeeMinor ? `<div class="row"><span>Delivery</span><strong>${escapeHtml(formatMoney(order.deliveryFeeMinor))}</strong></div>` : ""}<div class="row total"><span>TOTAL</span><span>${escapeHtml(formatMoney(order.totalMinor))}</span></div>${tableBalanceRows(order)}</section>`}
   ${
-    !isKitchen && template.showPaymentSummary && order.payments.length
+    !individual && !isKitchen && template.showPaymentSummary && order.payments.length
       ? `<section class="payments">${order.payments
           .filter((payment) => payment.refundableMinor > 0)
           .map(
@@ -406,12 +412,12 @@ const activePrints = new Set<string>();
 function notifyWaiterChange(notice?:string) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gastronomy:waiterOrderChanged", notice);
 }
-function dispatchWaiterPrint(jobId:string, source = "Modo Mozo") {
+function dispatchWaiterPrint(jobId:string, source = "Modo Mozo", kind: "KITCHEN_ORDER" | "CUSTOMER_BILL" = "KITCHEN_ORDER") {
   // The saved SQLite receipt is authoritative. Printing runs separately; a timeout never resubmits a sale.
   const number=services().localRepository.getPrintOrder(jobId).number;
   const release=operationGate.enterOperation();
-  void executePrintJob(jobId,"KITCHEN_ORDER").then(()=>notifyWaiterChange(),()=>{
-    notifyWaiterChange("Pedido #" + number + " guardado desde " + source + ". Revisá el comandero y, si no salió, reintentá desde el pedido.");
+  void executePrintJob(jobId,kind).then(()=>notifyWaiterChange(),()=>{
+    notifyWaiterChange(kind === "CUSTOMER_BILL" ? "No se pudo imprimir el comprobante individual. Revisá la impresora de cuentas." : "Pedido #" + number + " guardado desde " + source + ". Revisá el comandero y, si no salió, reintentá desde el pedido.");
   }).finally(release);
   notifyWaiterChange();
 }
@@ -435,12 +441,12 @@ async function executePrintJob(
       localRepository.discardPrintJob(jobId, previousStatus);
       return { jobId, status: "SKIPPED" };
     }
-    localRepository.markPrintJob(jobId, "PRINTED");
+    localRepository.markPrintJob(jobId, "PRINTED", undefined, order);
     return { jobId, status: "PRINTED" };
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Falló la impresión.";
-    localRepository.markPrintJob(jobId, "FAILED", message);
+    localRepository.markPrintJob(jobId, "FAILED", message, order);
     throw new Error(
       `El pedido quedó guardado, pero no se pudo imprimir: ${message}`,
     );
@@ -1027,14 +1033,14 @@ function registerIpcHandlers() {
     const printerReady = isDirectKitchenPrinterConfigured(kitchen) && (kitchen.mode !== "ESC_POS" || process.platform === "darwin");
     return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(mode),connectionError:waiterRelay.connectionError()};
   });
-  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER"})=>{
+  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER";allowTablePayments?:boolean})=>{
     const repo=services().localRepository;
     const settings=repo.getSettings();
     if (!input || typeof input.waiterId!=="string" || input.waiterId.length>128) throw new Error("Elegí un mozo activo.");
     const mode=input.mode ?? "WAITER";
     if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
     if (mode === "WAITER" && !settings.modules.diningRoom) throw new Error("Activá el módulo Salón.");
-    const challenge=repo.createWaiterChallenge(input.waiterId, mode);
+    const challenge=repo.createWaiterChallenge(input.waiterId, mode, input.allowTablePayments === true);
     const invite=await waiterRelay.invite(challenge.challengeId, mode);
     const expiresAt=new Date(Math.min(Date.parse(invite.expiresAt),Date.parse(challenge.expiresAt))).toISOString();
     return {image:await QRCode.toDataURL(invite.url,{errorCorrectionLevel:"M",margin:4,width:320}), expiresAt};

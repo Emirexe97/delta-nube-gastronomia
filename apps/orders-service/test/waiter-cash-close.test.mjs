@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { WaiterRelay } from '../dist/waiter-relay.js';
 
 const token = () => randomBytes(32).toString('base64url');
-async function fixture(t) {
+async function fixture(t, db) {
   const terminals = [token(), token()];
   let relay;
   const server = createServer((req, res) => {
@@ -14,15 +15,17 @@ async function fixture(t) {
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  relay = new WaiterRelay(key => {
+  const start = () => new WaiterRelay(key => {
     const i = terminals.indexOf(key);
     return i < 0 ? undefined : { storeId: 'shop', role: 'receive', receiveInstallationId: `terminal${i}` };
-  }, origin, '<html></html>');
+  }, origin, '<html></html>', db);
+  relay = start();
   t.after(async () => { relay.close(); await new Promise(r => server.close(r)); });
-  const call = async (path, { body, auth, terminal, cash, challenge, cookie, mode, invitation } = {}) => {
+  const call = async (path, { body, auth, terminal, cash, challenge, cookie, mode, invitation, recover, site = origin } = {}) => {
     const r = await fetch(origin + '/v1/waiter' + path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      headers: { ...(site ? { origin: site } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(recover ? { 'x-waiter-recovery': 'v1' } : {}),
         ...(auth ? { authorization: `Bearer ${auth}` } : {}),
         ...(terminal === undefined ? {} : { 'x-pos-installation': `terminal${terminal}` }),
         ...(cash === undefined ? {} : { 'x-pos-cash-session': cash }),
@@ -35,20 +38,84 @@ async function fixture(t) {
     return { status: r.status, json: await r.json(), setCookie: r.headers.get('set-cookie') };
   };
   const respond = (id, terminal, body) => call(`/terminal/requests/${id}/response`, { terminal, auth: terminals[terminal], body });
-  const pair = async (result = {}, terminal = 0, mode = 'waiter') => {
+  const pair = async (result = {}, terminal = 0, mode = 'waiter', recover = false) => {
     const challenge = token(), sessionToken = token();
     assert.equal((await call('/invitations', { terminal, auth: terminals[terminal], body: { challengeId: challenge } })).status, 201);
     const queued = await call('/pair', { mode, body: { tenantId: 'shop', terminalId: `terminal${terminal}`, challengeId: challenge, pin: '1234' } });
     assert.equal(queued.status, 202);
     assert.equal((await respond(queued.json.requestId, terminal, { result: { sessionToken, expiresAt: null, validUntil: 'CASH_CLOSE', cashSessionId: 'cash1', ...result } })).status, 200);
-    const receipt = await call(`/pair/${queued.json.requestId}`, { challenge, mode });
+    const receipt = await call(`/pair/${queued.json.requestId}`, { challenge, mode, recover });
     return { sessionToken, receipt: receipt.json, cookie: receipt.setCookie?.split(';')[0],
       invitation: createHash('sha256').update(challenge).digest('hex') };
   };
   const rpc = (auth) => call('/rpc', { auth, body: { requestId: token(), method: 'waiter.getState', params: {} } });
   const poll = (terminal = 0, cash) => call('/terminal/requests', { terminal, auth: terminals[terminal], cash });
-  return { call, pair, rpc, poll, respond };
+  return { call, pair, rpc, poll, respond, restart() { relay.close(); relay = start(); } };
 }
+
+function recovery(f, paired) {
+  const { id, ticket, secret } = paired.receipt.recovery;
+  const challenge = options => f.call('/recovery/challenge', { mode: 'waiter', body: { id }, ...options });
+  const redeem = (body, options) => f.call('/recovery', { mode: 'waiter', body, ...options });
+  const sign = async () => {
+    const { nonce } = (await challenge()).json;
+    assert.match(nonce, /^[a-f0-9]{64}$/);
+    const proof = createHmac('sha256', Buffer.from(secret, 'base64')).update('waiter-recovery-v1:' + nonce).digest('hex');
+    return { id, ticket, nonce, proof };
+  };
+  return { challenge, redeem, sign };
+}
+
+test('only a one-use proof restores the original HttpOnly cookie after a relay restart, without enqueuing an RPC', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const f = await fixture(t, db);
+  const a = await f.pair({}, 0, 'waiter', true);
+  const r = recovery(f, a);
+  const rows = JSON.stringify(db.prepare('SELECT * FROM waiter_relay_sessions').all());
+  for (const value of [a.sessionToken, a.receipt.recovery.secret, a.receipt.recovery.ticket]) assert.ok(!rows.includes(value));
+  const beforeRestart = await r.sign();
+  f.restart();
+  assert.equal((await r.redeem(beforeRestart)).status, 409);
+  const proof = await r.sign();
+  const success = await r.redeem(proof);
+  assert.equal(success.status, 200);
+  assert.deepEqual(success.json, { restored: true });
+  assert.equal(success.setCookie.split(';')[0], a.cookie);
+  assert.match(success.setCookie, /HttpOnly; SameSite=Strict/);
+  assert.equal((await r.redeem(proof)).status, 409);
+  assert.equal((await f.poll()).json.requests.length, 0);
+  const last = await r.sign();
+  await f.poll(0, '');
+  assert.equal((await r.redeem(last)).status, 401);
+  f.restart();
+  assert.equal((await r.challenge()).status, 401);
+});
+
+test('recovery rejects invalid proof, mismatched receipt, expired challenge, another cookie, origin or role', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await fixture(t);
+  const a = await f.pair({}, 0, 'waiter', true);
+  const b = await f.pair({}, 1, 'waiter', true);
+  const r = recovery(f, a);
+  assert.equal((await f.pair({}, 0, 'cashier', true)).receipt.recovery, undefined);
+  assert.equal((await f.pair()).receipt.recovery, undefined);
+  for (const options of [{site: ''}, {site: 'https://other.example'}, {mode: 'cashier'}, {auth: a.sessionToken}])
+    assert.equal((await r.challenge(options)).status, 403);
+  assert.equal((await r.challenge({cookie: b.cookie})).status, 409);
+  const first = await r.sign();
+  assert.equal((await r.redeem({ ...first, proof: '0'.repeat(64) })).status, 403);
+  assert.equal((await r.redeem(first)).status, 409);
+  assert.equal((await r.redeem({ ...await r.sign(), ticket: b.receipt.recovery.ticket })).status, 403);
+  const expired = await r.sign();
+  now += 31_000;
+  assert.equal((await r.redeem(expired)).status, 409);
+  const queued = await f.rpc(a.sessionToken);
+  await f.respond(queued.json.requestId, 0, { error: {code: 'unauthorized'} });
+  assert.equal((await r.challenge()).status, 401);
+  assert.equal((await recovery(f, b).challenge()).status, 200);
+});
 
 test('cash-close session works after 13 hours; finite legacy session still expires at eight hours', async t => {
   let now = Date.now();

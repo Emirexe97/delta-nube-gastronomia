@@ -1,5 +1,41 @@
 # Modo Mozo: continuidad del turno
 
+## Carta directa · 24/12/2026, 20:47:16 ART
+
+Se publicó `mozo-directo-131c841a9e45-20261224-r1` únicamente para GET/HEAD de `/waiter` y `/waiter/`. Se validó que el único cambio en las rutas del proxy fuera la carpeta de HTML y su CSP. El servicio de personal y el proxy mantuvieron sus tiempos de inicio, Cajero siguió en `93fb8343cf68` y los 35 controles HTTPS durante el cambio devolvieron 200. La sesión sin credenciales sigue respondiendo 401 sin emitir cookies.
+
+- Cuatro toques para un producto visible y la impresión predeterminada: mesa, nombre del producto, Ver pedido, Confirmar e imprimir. Se mantienen las opciones de alcance, el envío sin impresora y la reimpresión sin agregar líneas.
+- Typecheck y build correctos. 100 pruebas del servicio, 142 recorridos Chromium/WebKit y 2 integraciones WebKit con POS de laboratorio (incluyen pérdida de respuesta, impresión, revisión en caja, nueva vinculación y cierre). Los tamaños táctiles incluyeron 280×568, 320×568, 360×640, 390×844, 430×932 y 667×320.
+- La compilación aislada reprodujo exactamente el HTML aprobado, sin incorporar trabajo concurrente sobre cobros. Pasaron 26 pruebas de esa fuente y 50 con la CSP candidata. En la copia obtenida por HTTPS, un primer intento agotó el tiempo al abrir el servidor local de pruebas en WebKit; al repetir la suite completa con dos trabajadores, pasaron 50/50. No se generaron pedidos reales ni se usó una impresora de producción.
+- Evidencia local: `tmp/mozo-directo-2412/`. En el servidor, el directorio de operaciones de esta publicación conserva el comprobante, la versión anterior y el procedimiento de reversión con control de cambios concurrentes. Queda la evaluación de uso por el equipo en teléfonos físicos.
+
+## Interfaz para teléfonos · 24/12/2026, 19:10:21 ART
+
+Se publicó `mozo-responsive-87a56c484c02-20261224-r1` en GET/HEAD de `/waiter` y `/waiter/`. El archivo anterior coincidía con la base de la mejora. Se ensayó la ruta de forma aislada y se verificó que el único cambio de enrutamiento fuera la página de Mozo. Había 0 sesiones en la comprobación previa. No se reinició el proxy ni se cambió la instancia de personal del 22/12. Los 35 sondeos HTTPS durante la publicación devolvieron 200.
+
+Los GET/HEAD externos coincidieron con el compilado y la CSP en ambas variantes de Mozo y Cajero. La consulta de sesión sin credenciales siguió respondiendo 401 sin emitir cookies en ambos modos. Los recorridos de pedido, impresión y reconexión se hacen con caja simulada, sin ingresar pedidos de prueba en producción. Falta prueba de uso en teléfonos físicos.
+
+## Publicación · 22/12/2026, 14:27:36 ART
+
+Se publicó `mozo-respaldo-772fece86148-20261222-r1` con 0 sesiones de personal al conmutar y sin cambios en los datos operativos. Se verificaron la copia, el cambio de esquema y la lectura con la imagen anterior en aislamiento. Pasaron 16 pruebas en la nueva imagen sin red externa. El proxy se recargó sin reiniciar: 35/35 sondeos HTTPS dieron 200. A las 14:29:47 ART se detuvo el servicio anterior tras comprobar que estaba sin tráfico.
+
+Los GET y HEAD públicos de Mozo y Cajero con y sin barra final coincidieron con el compilado y la CSP; sin credenciales no se obtuvo acceso ni cookie. La página pública con su CSP pasó 60 pruebas de sesión y dos recorridos integrados (Chromium y WebKit) contra servicios de laboratorio. No se ingresaron usuarios ni pedidos de prueba en producción. Falta comprobar teléfonos físicos.
+
+## Pérdida de pestaña y cookie · 22/12/2026 · laboratorio
+
+Antes del cambio se reprodujo **«Este navegador no conserva la vinculación. Escaneá un QR nuevo en caja para continuar.»** con caja abierta. Tres pruebas fallaron: cuatro omisiones consecutivas de la cookie al recargar (con y sin marcador) y pérdida de pestaña más cookie con una caja Electron aislada. Esto reproduce el síntoma; no identifica la causa particular en los teléfonos del local.
+
+Después del cambio:
+
+- `pnpm --filter @gastronomy/orders-service test`: 100/100. El comprobante no funciona solo, la firma no se reutiliza, el desafío vence, y no se reemplaza una cookie de otra persona. Se comprobó reinicio del relay con SQLite, cierre de caja, denegación del POS y separación de Cajero. Conector de escritorio: 18/18. Typecheck y build: 11/11 cada uno.
+- Chromium y WebKit: 65 casos web en cada motor, incluyendo las cuatro omisiones, una cabecera de pestaña ausente, falta total de credenciales y bloqueo de IndexedDB. El marcador sin prueba de identidad no permite ver mesas.
+- `pnpm exec playwright test 'waiter-(mobile|shift-continuity)\.spec\.ts$' --workers 1 --browser chromium` y repetir con `webkit`: 2/2 en cada motor. Una sola vinculación de Mozo aunque se pierdan la pestaña, la cookie y la primera respuesta de recuperación. Se conservó el borrador sin enviarlo, se verificaron comandas simuladas, y la revocación de un mozo no cortó al otro.
+- Ensayo adicional con cierre total del proceso del navegador y reapertura del mismo perfil persistente sin cookie: pasó en ambos motores. En Windows, WebKit no pudo crear el respaldo en una ruta profunda de resultados. Usar un perfil temporal corto para ese ensayo. Si el navegador no guarda el respaldo, la pestaña y la cookie siguen siendo los medios disponibles.
+
+Prueba de campo pendiente: en cada tipo de teléfono, al iniciar turno, comprobar **Recuperación del turno configurada** en el menú del mozo. Bloquear, volver a abrir Comandas desde el mismo navegador y cambiar entre Wi-Fi y datos. Registrar la hora y el texto si fallara, nunca QR, PIN, recibos ni cookies. No borrar cookies ni datos de teléfonos operativos.
+
+Referencias de implementación: [MDN: tipos compatibles con clonación estructurada](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm#supported_types), [MDN: firma en Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign) y [OWASP: límites de persistencia en el navegador](https://cheatsheetseries.owasp.org/cheatsheets/HTML5_Security_Cheat_Sheet.html#indexeddb). La clave no exportable no sustituye la protección del perfil ni la prevención de scripts maliciosos.
+
 ## Comprobación adicional · 20/12/2026, 12:34 ART
 
 Se reprodujeron otras salidas con el mismo mozo y turno aún válidos. Los fallos de red y de almacenamiento fueron inducidos de forma controlada, no observados en teléfonos de clientes.

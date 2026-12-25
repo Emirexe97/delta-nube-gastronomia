@@ -57,8 +57,8 @@ test("catalog and table rendering skips DOM rebuilds for quantity-only rerenders
   assert.equal(rebuilds, 1, "unchanged input keeps the same rendered children");
   renderIfChanged(node, '["table-1","table-2"]', build); // table/catalog input changed
   assert.equal(rebuilds, 2);
-  assert.match(waiterHtml, /const productSignature = JSON\.stringify\(\[selectedCategory, state\.menu\?\.halfAndHalfEnabled, state\.menu\?\.halfAndHalfPricingMode, filteredMenu\.signature\]\)/);
-  assert.match(waiterHtml, /const categorySignature = JSON\.stringify\(cats\.map/);
+  assert.match(waiterHtml, /const productSignature = JSON\.stringify\(\[modern, selectedCategory, state\.menu\?\.halfAndHalfEnabled, state\.menu\?\.halfAndHalfPricingMode, filteredMenu\.signature\]\)/);
+  assert.match(waiterHtml, /const categorySignature = JSON\.stringify\(\[modern, cats\.map/);
   assert.match(waiterHtml, /const tableSignature = JSON\.stringify\(\[ts, state\.waiterTableWorkflow, missingTable \? draft\.tableId : null\]\)/);
 });
 
@@ -92,8 +92,8 @@ test("simple add and unit notes are separate from explicit grouped half-and-half
   assert.match(waiterHtml, /Mitad y mitad: /);
   assert.match(waiterHtml, /half\.onclick = \(\) => openItem\(p, null, true\)/);
   assert.match(waiterHtml, /el\('halfOptions'\)\.hidden = noteMode \|\| !!noteTarget/);
-  assert.match(waiterHtml, /control\.append\(withNote\)/);
-  assert.match(waiterHtml, /querySelectorAll\('\.product-actions button'\)\) button\.disabled = locked/);
+  assert.match(waiterHtml, /\(modern \? info : control\)\.append\(withNote\)/);
+  assert.match(waiterHtml, /ps\.querySelectorAll\('button'\)\) button\.disabled = locked/);
   assert.match(waiterHtml, /querySelectorAll\('\.product-actions button\[data-product-id\]'\)/);
   assert.match(waiterHtml, /if \(!state \|\| busy \|\| pending\(\)\) return;/);
   assert.match(waiterHtml, /el\('saveItem'\)\.disabled = !select\.value/);

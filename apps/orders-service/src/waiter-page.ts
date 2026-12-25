@@ -1,5 +1,6 @@
 import { sharedThemeCss } from '@gastronomy/ui/theme';
 import { waiterRedesignCss } from './waiter-redesign-style.ts';
+import { waiterSplitHtml, waiterSplitScript } from './waiter-split.ts';
 
 /** Mobile-first companion UI. Resumable access uses an HttpOnly cookie; the
  * browser never writes a PIN or bearer token to localStorage. */
@@ -266,7 +267,7 @@ export const waiterHtml = String.raw`<!doctype html>
     <main>
       <section id="pairing" class="card">
         <div class="stage-heading"><p class="eyebrow">Modo mozo · Acceso</p><h2 id="pairTitle">Ingresar como mozo</h2></div>
-        <p class="muted" id="pairGuide" hidden>Ingresá el PIN que te dieron en caja.</p>
+        <p class="muted" id="pairGuide" hidden>Abrí este enlace en tu navegador habitual, fuera del lector de QR y del modo privado. Usá siempre ese navegador para volver a Comandas.</p>
         <div id="qrbox" hidden><div class="muted" id="qrtext"></div></div>
         <form id="pairForm" hidden>
           <div class="row split"><label class="muted" for="pin">PIN</label><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda sobre el PIN" aria-expanded="false" aria-controls="help-pin">?</button><span class="help-popover" id="help-pin" role="tooltip" hidden>Usá el PIN que te dieron en caja. Si no lo tenés, pedí que te vinculen.</span></span></div>
@@ -289,11 +290,19 @@ export const waiterHtml = String.raw`<!doctype html>
       </section>
       <section id="app" hidden>
         <div id="appMessage" class="status" role="status" tabindex="-1" hidden></div>
+        <div id="printCard" class="card" tabindex="-1" hidden>
+          <h2 id="receiptTitle">Último envío</h2>
+          <div id="printStatus" class="status" role="status"></div>
+          <div id="receiptActions" hidden>
+            <button id="backToTables" type="button">Volver a mesas</button>
+            <button id="keepTable" type="button" class="secondary">Seguir en esta mesa</button>
+          </div>
+        </div>
         <div id="tableChooser" class="card">
-          <div class="stage-heading"><p class="eyebrow">Modo mozo</p><h2 tabindex="-1" id="tablesTitle">Mesas</h2><p class="muted" id="tablesHint">Elegí la mesa que vas a atender.</p></div>
+          <div class="stage-heading"><h2 tabindex="-1" id="tablesTitle">Elegí una mesa</h2><p class="muted" id="tablesHint"></p></div>
           <button type="button" id="resumePending" hidden>Ver seguimiento</button>
           <section id="savedDrafts" aria-labelledby="draftsTitle" hidden>
-            <h3 id="draftsTitle">Borradores sin enviar</h3>
+            <h3 id="draftsTitle">Pedidos sin enviar</h3>
             <div id="draftList"></div>
           </section>
           <form id="tableLookup" novalidate>
@@ -304,6 +313,16 @@ export const waiterHtml = String.raw`<!doctype html>
             </div>
             <div id="tableLookupMessage" class="status" role="status" aria-live="polite" hidden></div>
           </form>
+          <div id="collectionSummary" class="collection-summary" role="status" aria-live="polite" hidden>
+            <span id="collectionCounts"></span> <strong id="collectionBalance"></strong>
+            <small id="collectionStale" hidden>No se pudo actualizar. Verificá el saldo en caja.</small>
+          </div>
+          <div id="tableFilters" role="group" aria-label="Filtrar mesas" hidden>
+            <button type="button" data-filter="all" aria-pressed="true">Todas</button>
+            <button type="button" data-filter="due" aria-pressed="false" hidden>Por cobrar</button>
+            <button type="button" data-filter="mine" aria-pressed="false">Mis mesas</button>
+            <button type="button" data-filter="draft" aria-pressed="false">Sin enviar <span id="draftCount" aria-hidden="true" hidden></span></button>
+          </div>
           <div id="legacyTables"><div class="row split"><label class="muted" for="table">Mesa</label><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda para elegir mesa" aria-expanded="false" aria-controls="help-table">?</button><span class="help-popover" id="help-table" role="tooltip" hidden>Elegí la mesa antes de agregar productos. El pedido se prepara para esa mesa.</span></span></div>
           <select id="table"></select>
           </div>
@@ -311,7 +330,7 @@ export const waiterHtml = String.raw`<!doctype html>
             <h3 id="myTablesTitle">Mis mesas <span class="count" id="myTablesCount"></span></h3>
             <div id="myTables"></div>
           </section>
-          <section id="otherTablesSection" aria-labelledby="otherTablesTitle" hidden><h3 id="otherTablesTitle">Otras mesas <span class="count" id="otherTablesCount"></span></h3><div id="otherTables"></div></section>
+          <section id="otherTablesSection" aria-labelledby="otherTablesTitle" hidden><h3 id="otherTablesTitle" hidden><span id="otherTablesLabel">Otras mesas</span> <span class="count" id="otherTablesCount"></span></h3><div id="otherTables"></div></section>
           <p class="muted" id="noTables" hidden>No hay mesas disponibles. Actualizá la lista o consultá en caja.</p>
           <button id="reconnect" class="secondary" type="button">Actualizar mesas</button>
           <p id="tablesExpiry" class="muted"></p>
@@ -326,47 +345,55 @@ export const waiterHtml = String.raw`<!doctype html>
           </div>
         </div>
         <div class="card" id="tableCard" hidden>
-          <div class="stage-heading"><p class="eyebrow">Detalle de mesa</p><h2 id="tableTitle" tabindex="-1">Detalle de mesa</h2></div>
-          <button id="resumeDraft" type="button" class="secondary" hidden>Retomar borrador</button>
-          <p class="muted" id="tableCount" role="status"></p>
+          <div class="stage-heading"><p class="eyebrow">Mesa elegida</p><h2 id="tableTitle" tabindex="-1">Detalle de mesa</h2></div>
+          <p id="tableLoadStatus" role="status"></p>
           <button id="retryDetail" type="button" class="secondary" hidden>Actualizar mesa</button>
-          <ul id="tableSummary"></ul>
-          <button id="openMenu" type="button">Agregar productos</button>
-          <button id="reprint" class="secondary" type="button" hidden>Reimprimir comanda</button>
         </div>
         <div class="card" id="menuCard">
-          <div class="row split"><div class="stage-heading"><p class="eyebrow">Toma de pedido</p><h2 id="catalogTitle" tabindex="-1">Carta</h2></div><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda sobre el menú" aria-expanded="false" aria-controls="help-menu">?</button><span class="help-popover" id="help-menu" role="tooltip" hidden>Buscá por nombre en toda la carta o elegí una categoría. Usá + para sumar el producto al pedido.</span></span></div>
+          <button id="openSplit" type="button" class="secondary" hidden>Dividir cuenta</button>
+          <details id="catalogHistory" hidden>
+            <summary id="tableCount"></summary>
+            <ul id="tableSummary"></ul>
+            <button id="reprint" class="secondary" type="button" hidden>Reimprimir comanda</button>
+          </details>
+          <p id="resumeNotice" class="muted" role="status" hidden></p>
+          <div class="row split"><div class="stage-heading"><h2 id="catalogTitle" tabindex="-1">Carta</h2></div><span class="help-wrap"><button class="help-trigger" type="button" aria-label="Ayuda sobre el menú" aria-expanded="false" aria-controls="help-menu">?</button><span class="help-popover" id="help-menu" role="tooltip" hidden>Buscá por nombre o elegí una categoría. En «Ver pedido» podés cambiar cantidades y notas antes de confirmar.</span></span></div>
+          <p class="muted" id="catalogHint">Tocá un producto o <strong>+</strong> para sumarlo.</p>
           <div class="row menu-search" id="catalogSearch" role="search" hidden>
             <input type="search" id="productSearch" aria-label="Buscar productos" placeholder="Buscar en toda la carta" autocomplete="off" />
             <button type="button" class="secondary" id="clearSearch" hidden>Limpiar</button>
           </div>
-          <div id="categories" class="categories"></div>
+          <div id="categories" class="categories" role="group" aria-label="Categorías"></div>
           <div id="products"></div>
           <p id="productRange" class="muted" aria-live="polite"></p>
           <button type="button" class="secondary" id="showMoreProducts" hidden>Mostrar más</button>
           <p id="noResults" class="muted" role="status" hidden>No se encontraron productos.</p>
         </div>
         <div class="card" id="draftCard">
-          <div class="stage-heading"><p class="eyebrow">Comanda</p><h2 id="draftTitle" tabindex="-1">Para enviar</h2></div>
+          <div class="stage-heading"><h2 id="draftTitle" tabindex="-1">Para enviar</h2></div>
           <p id="reviewNotice" class="status warn" role="status" hidden></p>
           <button id="retryTable" type="button" class="secondary" hidden>Actualizar mesa</button>
-          <div id="draftLegend" class="row split" hidden><strong>Por confirmar</strong><span id="draftUnits" class="count"></span></div>
+          <div id="draftLegend" class="row split" hidden><span id="reviewHint"></span><span id="draftUnits" class="count"></span></div>
           <div id="draft"><p class="muted">Elegí los productos del pedido.</p></div>
+          <button id="addMore" class="secondary" type="button" hidden>＋ Agregar más productos</button>
+          <details id="reviewHistory" hidden><summary>Ya confirmado <span id="historyCount"></span></summary><ul id="historyItems"></ul></details>
+          <button id="parkDraft" class="secondary" type="button" hidden>Volver a mesas sin enviar</button>
           <button id="clearDraft" class="secondary" type="button">Vaciar borrador</button>
-          <details id="reviewHistory" open hidden><summary>Ya confirmado <span id="historyCount"></span></summary><ul id="historyItems"></ul></details>
-        </div>
-        <div id="printCard" class="card" tabindex="-1" hidden>
-          <h2>Último envío</h2>
-          <div id="printStatus" class="status" role="status"></div>
         </div>
       </section>
     </main>
     <dialog id="sessionDialog" aria-labelledby="sessionTitle">
       <p class="eyebrow">Modo mozo · Sesión</p><h2 id="sessionTitle">Mi sesión</h2><p class="muted" id="sessionExpiry"></p>
+      <p class="muted" id="recoveryStatus"></p>
       <button id="sessionRefresh" type="button" class="secondary">Actualizar conexión</button>
       <details><summary>Ayuda del modo mozo</summary><p>Elegí una mesa, sumá productos desde la carta y revisá el pedido antes de confirmar. Podés volver a Mesas y retomar cada borrador en este teléfono. Si un envío queda pendiente, consultá su estado sin volver a cargarlo.</p></details>
       <button id="logout" class="secondary" type="button">Desvincular este dispositivo</button>
       <button id="closeSession" type="button">Cerrar</button>
+    </dialog>
+    <dialog id="categoryDialog" aria-labelledby="categoryTitle">
+      <h2 id="categoryTitle">Más categorías</h2>
+      <div id="categoryList"></div>
+      <button id="categoryClose" type="button" class="secondary">Cerrar</button>
     </dialog>
     <dialog id="itemDialog" aria-labelledby="itemTitle">
       <form id="itemForm">
@@ -381,8 +408,9 @@ export const waiterHtml = String.raw`<!doctype html>
           </div>
         </div>
         <div id="itemNoteField">
+          <p id="noteHint" class="muted"></p>
           <label for="itemNote">Observaciones</label>
-          <textarea id="itemNote" maxlength="300" placeholder="Por ejemplo: sin cebolla"></textarea>
+          <textarea id="itemNote" maxlength="300" aria-describedby="noteHint" placeholder="Por ejemplo: sin cebolla"></textarea>
         </div>
         <div class="row">
           <button type="button" class="secondary" id="cancelItem">Cancelar</button>
@@ -390,20 +418,23 @@ export const waiterHtml = String.raw`<!doctype html>
         </div>
       </form>
     </dialog>
+    ${waiterSplitHtml}
     <dialog id="printDialog" aria-labelledby="scopeTitle">
       <p class="eyebrow" id="printTableName"></p>
       <h2 id="scopeTitle">¿Qué querés imprimir?</h2>
       <p class="muted" id="scopeHint"></p>
       <button type="button" class="secondary scope-choice" id="scopeAdded" aria-pressed="false">Solo lo último agregado <small id="addedPrintCount"></small></button>
       <button type="button" class="secondary scope-choice" id="scopeFull" aria-pressed="false">Comanda completa <small id="fullPrintCount"></small></button>
+      <button type="button" class="secondary scope-choice" id="scopeNone" aria-pressed="false" hidden>Sin imprimir</button>
       <button type="button" id="scopeSubmit">Confirmar e imprimir</button>
       <button type="button" class="secondary" id="scopeCancel">Cancelar</button>
     </dialog>
-    <div id="addedToast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
     <div id="sendBar" class="sticky" hidden>
+      <div id="addedToast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
       <div id="dockSummary" hidden><strong id="dockTable"></strong><span id="dockCount" aria-live="polite"></span></div>
+      <button type="button" id="changePrint" class="secondary" aria-haspopup="dialog" hidden>Impresión: <strong id="printChoice"></strong> <span>Cambiar</span></button>
       <div id="dockActions">
-      <button id="reviewOrder" type="button" hidden>Revisar pedido <span id="reviewUnits"></span></button>
+      <button id="reviewOrder" type="button" hidden>Ver pedido <span id="reviewUnits"></span></button>
       <button id="send" type="button">Enviar pedido</button>
       <button id="confirmOnly" class="secondary" type="button" hidden disabled>Confirmar sin imprimir</button>
       </div>
@@ -443,7 +474,13 @@ export const waiterHtml = String.raw`<!doctype html>
           panel.addEventListener('mouseenter', () => clearTimeout(hoverTimer));
           panel.addEventListener('mouseleave', () => { if (document.activeElement !== button) { panel.hidden = true; button.setAttribute('aria-expanded', 'false'); button.removeAttribute('aria-describedby'); } });
         }
-        document.addEventListener('click', (event) => { if (!event.target.closest('.help-wrap')) closeHelp(); });
+        function dismissOutsideHelp(event) {
+          if (!event.target.closest('.help-wrap') && helpButtons.some(button => button.getAttribute('aria-expanded') === 'true'))
+            closeHelp();
+        }
+        // WebKit can omit a synthetic click when a finger lands on plain text.
+        document.addEventListener('pointerdown', dismissOutsideHelp);
+        document.addEventListener('click', dismissOutsideHelp);
         document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeHelp(); });
         window.addEventListener('resize', () => closeHelp());
         window.addEventListener('scroll', () => closeHelp(), true);
@@ -509,6 +546,7 @@ export const waiterHtml = String.raw`<!doctype html>
           };
         const fragment = new URLSearchParams(location.hash.slice(1));
         const DEVICE_KEY = 'waiter:device:v1';
+        const ENDED_KEY = 'waiter:ended:v1';
         const readDevice = () => {
           try { return JSON.parse(safeGet(localStorage, DEVICE_KEY) || 'null'); } catch { return null; }
         };
@@ -531,7 +569,8 @@ export const waiterHtml = String.raw`<!doctype html>
           oldShiftNotFoundSessionId = '',
           busy = false,
           checkingPending = false;
-        let tableDetail = null, tableError = '', detailVersion = 0, workView = 'detail', printIntent = null;
+        let tableDetail = null, tableError = '', detailVersion = 0, workView = 'catalog', printIntent = null;
+        let tableFilter = 'all', printChoice = 'ADDED', resumedTable = false;
         let tableTimer, pendingTimer, pendingDelay = 1200;
         const isBusyResponse = error => error.status === 429 || error.code === 'queue_full';
         const retryDelay = (error, delay) => (error.code === 'rate_limited' ? 30000 : delay) + Math.random() * 350;
@@ -558,6 +597,66 @@ export const waiterHtml = String.raw`<!doctype html>
               if (!live()) throw error;
             }
           }
+        }
+        // A single receipt per browser. Do not store a PIN, bearer or raw
+        // signing secret. IDB can be unavailable or blocked by an old tab.
+        function receiptStore(action) {
+          return new Promise(resolve => {
+            let done = false, db;
+            const finish = value => {
+              done = true; clearTimeout(timer); db?.close(); resolve(value);
+            };
+            const timer = setTimeout(() => finish(null), 1500);
+            try {
+              const open = indexedDB.open('waiter-turn-v1', 1);
+              open.onupgradeneeded = () => open.result.createObjectStore('device');
+              open.onerror = open.onblocked = () => finish(null);
+              open.onsuccess = () => {
+                db = open.result;
+                if (done) { db.close(); return; }
+                try {
+                  const tx = db.transaction('device', 'readwrite');
+                  const store = tx.objectStore('device');
+                  const read = store.get('current');
+                  read.onsuccess = () => {
+                    if (done) return;
+                    try { action?.(store, read.result); } catch { tx.abort(); }
+                  };
+                  tx.oncomplete = () => finish(action ? true : read.result || null);
+                  tx.onabort = () => finish(null);
+                } catch { finish(null); }
+              };
+            } catch { finish(null); }
+          });
+        }
+        async function rememberReceipt(receipt, marker) {
+          if (!receipt || !marker.generation || !crypto.subtle) return;
+          try {
+            const raw = Uint8Array.from(atob(receipt.secret), c => c.charCodeAt(0));
+            const key = await crypto.subtle.importKey('raw', raw, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+            raw.fill(0);
+            return await receiptStore(store => {
+              if (readDevice()?.generation === marker.generation)
+                store.put({ generation: marker.generation, id: receipt.id, ticket: receipt.ticket, key }, 'current');
+            });
+          } catch { /* Cookie and tab access remain independent of IndexedDB. */ }
+        }
+        async function restoreReceipt(live, signal) {
+          const generation = device?.generation;
+          if (!generation || !crypto.subtle || !device?.recoveryId) return false;
+          const current = () => live() && readDevice()?.generation === generation;
+          const saved = await receiptStore();
+          if (!current() || saved?.generation !== generation || saved.id !== device.recoveryId ||
+              saved.key?.extractable !== false || typeof saved.ticket !== 'string') return false;
+          const post = (path, data) => request(path, { method: 'POST', signal, body: JSON.stringify(data) }, false);
+          const { nonce } = await post('/recovery/challenge', {id: saved.id});
+          if (!current() || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return false;
+          const bytes = new TextEncoder().encode('waiter-recovery-v1:' + nonce);
+          const signature = await crypto.subtle.sign('HMAC', saved.key, bytes);
+          if (!current()) return false;
+          const proof = Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, '0')).join('');
+          const response = await post('/recovery', { id: saved.id, ticket: saved.ticket, nonce, proof });
+          return current() && response.restored === true;
         }
         function deviceWasReplaced() {
           const current = readDevice();
@@ -638,18 +737,18 @@ export const waiterHtml = String.raw`<!doctype html>
           waitPair = async (id) => {
             for (let i = 0; i < 120; i++) {
               const r = await request('/pair/' + encodeURIComponent(id), {
-                headers: { 'X-Waiter-Challenge': challengeId },
+                headers: { 'X-Waiter-Challenge': challengeId, 'X-Waiter-Recovery': 'v1' },
               });
               if (r.error || r.status === 'failed' || r.status === 'expired')
                 throw Object.assign(new Error('pair'), {code: r.error?.code || r.error || (r.status === 'expired' ? 'pairing_expired' : 'pair_failed'), finished: true});
-              if (r.status === 'completed') return r.result;
+              if (r.status === 'completed') return r;
               if (i === 4) setMsg('pairMessage', 'Seguimos esperando la confirmación de caja. No hace falta volver a enviar el PIN.');
               await new Promise((resolve) => setTimeout(resolve, 1000));
             }
             throw new Error('request_timeout');
           },
           rpc = async (method, params = {}, stableId = newRequestId(), signal) => {
-            if (checkingAccess && ['waiter.submitBatch', 'waiter.reprintTable'].includes(method))
+            if (checkingAccess && ['waiter.submitBatch', 'waiter.reprintTable', 'waiter.tablePayment'].includes(method))
               throw new Error('Esperá a que caja confirme tu sesión.');
             const version = accessVersion;
             const live = () => version === accessVersion && !signal?.aborted;
@@ -673,20 +772,21 @@ export const waiterHtml = String.raw`<!doctype html>
                   scheduleResume();
                   throw error;
                 }
-                // Do not discard a live screen for an omitted credential. The
-                // app stays read-only until a fresh session read succeeds.
-                if (error.sessionStatus === 'missing' && (state || token)) throw error;
-                // A stale tab token can mask a still-valid cookie.
+                // A stale or omitted tab header can mask a still-valid cookie.
                 if (startedWithBearer && await recoverCookieSession(version, signal)) {
                   try { return await submit(); } catch (retryError) { error = retryError; }
                 }
+                // Only getState is retried, never a write or an explicit denial.
+                if (live() && error.sessionStatus === 'missing') {
+                  try {
+                    if (await restoreReceipt(live, signal)) {
+                      if (token && !await recoverCookieSession(version, signal)) throw error;
+                      return await submit();
+                    }
+                  } catch (recoveryError) { error = recoveryError; }
+                }
               }
-              if (live() && accessEnded(error)) {
-                if (error.sessionStatus === 'missing') {
-                  if (method === 'waiter.revoke') throw error;
-                  showMissingCredential(error);
-                } else endAccess(endedMessage(error));
-              }
+              if (live() && accessEnded(error) && error.sessionStatus !== 'missing') endAccess(endedMessage(error));
               throw error;
             }
           };
@@ -696,8 +796,7 @@ export const waiterHtml = String.raw`<!doctype html>
             ['ended', 'missing', 'wrong_mode'].includes(error.sessionStatus));
         }
         function endedMessage(error) {
-          const reason = error.sessionStatus === 'missing' ? 'Este navegador no conserva la vinculación.'
-            : error.sessionStatus === 'wrong_mode' ? 'El acceso corresponde a otro modo.'
+          const reason = error.sessionStatus === 'wrong_mode' ? 'El acceso corresponde a otro modo.'
             : error.reason === 'shift_closed' ? 'Caja cerró el turno.'
             : error.reason === 'shift_changed' ? 'Cambió el turno de caja.'
             : error.reason === 'logout' ? 'El dispositivo fue desvinculado.'
@@ -710,13 +809,13 @@ export const waiterHtml = String.raw`<!doctype html>
           let scope;
           try {
             scope = await readWithAuthCheck(
-              () => request('/session', { signal }, false),
+              () => request('/session', { signal, headers: { 'X-Waiter-Recovery': 'v1' } }, false),
               () => version === accessVersion && !signal?.aborted,
             );
           } catch (error) {
             if (accessEnded(error)) {
               if (!token && version === accessVersion && !signal?.aborted) {
-                if (error.sessionStatus === 'missing') showMissingCredential(error);
+                if (error.sessionStatus === 'missing') showMissingCredential();
                 else endAccess(endedMessage(error), false);
               }
               return false;
@@ -733,23 +832,42 @@ export const waiterHtml = String.raw`<!doctype html>
           }
           tenantId = scope.tenantId;
           terminalId = scope.terminalId;
+          // If a valid HttpOnly cookie rebuilt the local marker, reattach
+          // only the receipt explicitly identified by that same session.
+          if (!device?.generation && scope.recoveryId) {
+            const saved = await receiptStore();
+            if (version !== accessVersion || signal?.aborted) return false;
+            if (saved?.id === scope.recoveryId && saved.generation && !readDevice())
+              device = { generation: saved.generation, recoveryId: saved.id, restored: true };
+          }
           device = { ...device, tenantId, terminalId, cashSessionId: scope.cashSessionId ?? device?.cashSessionId };
           token = '';
           safeRemove(sessionStorage, TOKEN_KEY);
           return true;
         }
-        function showMissingCredential(error) {
-          endAccess(endedMessage(error), false);
-          // Keep a way back if the browser resumes sending the cookie. No
-          // discovery result alone can show tables: the POS still checks them.
-          canDiscoverSession = true;
+        function showMissingCredential() {
+          const ended = safeGet(sessionStorage, ENDED_KEY);
+          if (ended && !device) { endAccess(ended, false); return; }
+          el('connection').textContent = 'Verificando acceso';
+          el('pairing').hidden = false;
+          el('pairForm').hidden = true; el('pairGuide').hidden = true;
           el('retrySession').hidden = false;
+          setMsg('pairMessage', device
+            ? 'Todavía no pudimos verificar este teléfono. Vamos a reintentar. Usá el mismo navegador y permití las cookies. Si borraste los datos del sitio, pedí una vinculación en caja.'
+            : 'Si ya ingresaste, volvé al navegador donde abriste Comandas. Vamos a reintentar. Si es tu primer ingreso, escaneá el QR de caja.', 'warn');
+          scheduleResume();
         }
         function endAccess(message, forget = true) {
           accessVersion++;
           canDiscoverSession = false;
-          if (forget && (!device?.generation || readDevice()?.generation === device.generation))
+          if (forget && (!device?.generation || readDevice()?.generation === device.generation)) {
+            const generation = device?.generation;
+            safeSet(sessionStorage, ENDED_KEY, message);
+            if (generation) void receiptStore((store, current) => {
+              if (current?.generation === generation) store.delete('current');
+            });
             safeRemove(localStorage, DEVICE_KEY);
+          }
           device = null; token = ''; state = null;
           safeRemove(sessionStorage, TOKEN_KEY);
           safeRemove(sessionStorage, TAB_GENERATION);
@@ -773,6 +891,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (pending()) {
             el('retryPending').hidden = true;
             if (el('printDialog').open) el('printDialog').close();
+            if (el('splitDialog').open) el('splitDialog').close();
             if (el('itemDialog').open) el('itemDialog').close();
             showPending('Envío en otra pestaña', 'Consultá su estado. No vuelvas a cargar los productos.');
             render();
@@ -825,17 +944,26 @@ export const waiterHtml = String.raw`<!doctype html>
         // Do not let its old review or print dialog send the same lines again.
         function restoreDraft() {
           if (el('printDialog').open) el('printDialog').close();
+          if (el('categoryDialog').open) el('categoryDialog').close();
           if (el('itemDialog').open) el('itemDialog').close();
           draft = loadDraft();
           draftUnsaved = false;
           pendingOverview = false;
-          workView = draft.lines.length ? 'review' : 'detail';
+          workView = draft.lines.length ? 'review' : 'catalog';
+          printChoice = 'ADDED';
+          resumedTable = false;
+          el('catalogHistory').open = false;
         }
         function switchDraft(id) {
           if (draft.tableId && draft.lines.length) parkedDrafts.set(draft.tableId, draft);
           draft = parkedDrafts.get(id) || emptyDraft(id);
           parkedDrafts.delete(id);
-          workView = draft.lines.length ? 'review' : 'detail';
+          workView = 'catalog';
+          printChoice = 'ADDED';
+          resumedTable = !!draft.lines.length;
+          el('catalogHistory').open = false;
+          tableFilter = 'all';
+          selectedCategory = '';
           tableDetail = null; tableError = ''; detailVersion++;
           clearTimeout(tableTimer);
           el('productSearch').value = '';
@@ -923,7 +1051,9 @@ export const waiterHtml = String.raw`<!doctype html>
           updateMenu();
           el('productSearch').focus();
         };
+        el('categoryClose').onclick = () => el('categoryDialog').close();
         function renderMenu(locked) {
+          const modern = !!state.waiterTableWorkflow;
           const search = el('productSearch');
           const query = normalizeName(search.value);
           el('clearSearch').hidden = !search.value;
@@ -932,33 +1062,58 @@ export const waiterHtml = String.raw`<!doctype html>
             selectedCategory = String(cats[0]?.id ?? cats[0] ?? '');
           if (query !== lastMenuQuery || selectedCategory !== lastMenuCategory) { menuLimit = 100; lastMenuQuery = query; lastMenuCategory = selectedCategory; filteredMenu = null; }
           const cs = el('categories');
-          const categorySignature = JSON.stringify(cats.map((c) => [String(c.id ?? c), c.name || String(c)]));
+          const overflow = modern && cats.length > 4;
+          const categorySignature = JSON.stringify([modern, cats.map((c) => [String(c.id ?? c), c.name || String(c)])]);
+          const moreList = el('categoryList');
           renderIfChanged(cs, categorySignature, () => {
             cs.replaceChildren();
-            for (const c of cats) {
+            moreList.replaceChildren();
+            cats.forEach((c, index) => {
               const id = String(c.id ?? c), b = document.createElement('button');
               b.textContent = c.name || String(c);
-              b.onclick = () => { selectedCategory = id; search.value = ''; updateMenu(); };
-              cs.append(b);
+              b.dataset.category = id;
+              b.onclick = () => {
+                if (el('categoryDialog').open) el('categoryDialog').close();
+                selectedCategory = id; search.value = ''; updateMenu();
+              };
+              (overflow && index >= 3 ? moreList : cs).append(b);
+            });
+            if (overflow) {
+              const more = document.createElement('button');
+              more.id = 'moreCategories';
+              more.setAttribute('aria-haspopup', 'dialog');
+              more.onclick = () => el('categoryDialog').showModal();
+              cs.append(more);
             }
           });
-          Array.from(cs.children).forEach((button, index) => {
-            button.className = !query && String(cats[index]?.id ?? cats[index]) === selectedCategory ? 'active' : '';
+          let chosen = '';
+          for (const button of [...moreList.children, ...cs.children]) {
+            const active = !query && button.dataset.category === selectedCategory;
+            if (active && button.parentElement === moreList) chosen = button.textContent;
+            if (button.id === 'moreCategories') button.textContent = (chosen || 'Más') + ' ▾';
+            button.className = active || (button.id === 'moreCategories' && chosen) ? 'active' : '';
             button.setAttribute('aria-pressed', String(button.className === 'active'));
-          });
+          }
           const ps = el('products');
           filteredMenu = getFilteredMenu(query, selectedCategory, menuLimit);
           const visibleProducts = filteredMenu.visible.map(({ product }) => product);
           el('productRange').textContent = filteredMenu.matches.length ? 'Mostrando ' + visibleProducts.length + ' de ' + filteredMenu.matches.length + ' productos' : '';
           el('showMoreProducts').hidden = visibleProducts.length >= filteredMenu.matches.length;
           el('noResults').hidden = !query || filteredMenu.matches.length > 0;
-          const productSignature = JSON.stringify([selectedCategory, state.menu?.halfAndHalfEnabled, state.menu?.halfAndHalfPricingMode, filteredMenu.signature]);
+          const productSignature = JSON.stringify([modern, selectedCategory, state.menu?.halfAndHalfEnabled, state.menu?.halfAndHalfPricingMode, filteredMenu.signature]);
           const focusedProductId = document.activeElement?.dataset?.productId || '';
           renderIfChanged(ps, productSignature, () => {
             ps.replaceChildren();
             for (const { product: p, hasOtherHalf } of filteredMenu.visible) {
               const row = document.createElement('div'); row.className = hasOtherHalf ? 'product product-with-halves' : 'product';
-              const info = document.createElement('span'); info.textContent = p.name || p.label || String(p.id);
+              const info = document.createElement('span');
+              const name = p.name || p.label || String(p.id);
+              if (modern) {
+                const label = document.createElement('button');
+                label.type = 'button'; label.className = 'product-name'; label.textContent = name;
+                label.onclick = () => addLine(p);
+                info.append(label);
+              } else info.textContent = name;
               const control = document.createElement('div'); control.className = 'product-actions';
               const add = document.createElement('button'); add.textContent = '+';
               add.dataset.productId = String(p.id ?? p.productId);
@@ -966,7 +1121,7 @@ export const waiterHtml = String.raw`<!doctype html>
               const count = document.createElement('small');
               count.className = 'product-count';
               count.dataset.countFor = add.dataset.productId;
-              info.append(count);
+              if (!modern) info.append(count);
               const withNote = document.createElement('button');
               withNote.className = 'secondary with-note';
               withNote.textContent = 'Nota';
@@ -976,26 +1131,51 @@ export const waiterHtml = String.raw`<!doctype html>
                 openItem(p, units.find(line => !line.note?.trim()) || units[units.length - 1], false, true);
               };
               add.onclick = () => addLine(p);
-              control.append(withNote);
+              (modern ? info : control).append(withNote);
               if (hasOtherHalf) {
                 const half = document.createElement('button'); half.className = 'secondary'; half.textContent = 'Mitad y mitad';
-                half.setAttribute('aria-label', 'Mitad y mitad: ' + info.textContent);
+                half.setAttribute('aria-label', 'Mitad y mitad: ' + name);
                 half.onclick = () => openItem(p, null, true);
                 control.append(half);
               }
+              const remove = document.createElement('button');
+              remove.className = 'secondary remove-unit';
+              remove.textContent = '−';
+              remove.setAttribute('aria-label', 'Restar una unidad de ' + info.textContent);
+              remove.onclick = () => {
+                const lines = draft.lines.filter(item => item.productId === add.dataset.productId);
+                if (lines.length === 1 && !lines[0].secondProductId) changeQuantity(lines[0], -1);
+              };
+              control.append(remove);
+              if (modern) control.append(count);
               control.append(add); row.append(info, control); ps.append(row);
             }
           });
-          const quantities = new Map();
-          for (const line of draft.lines)
+          const quantities = new Map(), single = new Map();
+          for (const line of draft.lines) {
             quantities.set(line.productId, (quantities.get(line.productId) || 0) + line.quantity);
+            single.set(line.productId, single.has(line.productId) ? null : line);
+          }
           for (const count of ps.querySelectorAll('.product-count')) {
-            const quantity = quantities.get(count.dataset.countFor) || 0;
-            const label = quantity ? quantity + ' en pedido' : '';
+            const id = count.dataset.countFor, quantity = quantities.get(id) || 0;
+            const label = quantity ? String(quantity) + (modern ? '' : ' en pedido') : '';
             if (count.textContent !== label) count.textContent = label;
             count.hidden = !quantity;
+            const row = count.closest('.product');
+            row.classList.toggle('in-order', !!quantity);
+            const only = single.get(id);
+            row.querySelector('.remove-unit').hidden = !modern || !only || !!only.secondProductId;
+            if (modern) {
+              const note = row.querySelector('.with-note');
+              note.hidden = !quantity;
+              note.textContent = only?.note || (only ? 'Agregar nota' : 'Ver notas');
+              // Mixed customizations must be edited on their own review lines.
+              note.onclick = only
+                ? () => openItem(allProducts().find(p => productId(p) === id), only, false, true)
+                : showReview;
+            }
           }
-          for (const button of ps.querySelectorAll('.product-actions button')) button.disabled = locked;
+          for (const button of ps.querySelectorAll('button')) button.disabled = locked;
           if (focusedProductId) {
             const matchingButton = Array.from(ps.querySelectorAll('.product-actions button[data-product-id]')).find((button) => button.dataset.productId === focusedProductId);
             if (matchingButton && document.activeElement !== matchingButton) matchingButton.focus({ preventScroll: true });
@@ -1007,7 +1187,8 @@ export const waiterHtml = String.raw`<!doctype html>
           el('catalogSearch').hidden = !visible;
           if (!visible) {
             el('addedToast').hidden = true;
-            tableDetail = null; detailVersion++; workView = 'detail';
+            tableDetail = null; detailVersion++; workView = 'catalog';
+            if (el('categoryDialog').open) el('categoryDialog').close();
             el('stageContext').hidden = true;
             if (el('sessionDialog').open) el('sessionDialog').close();
             if (el('printDialog').open) el('printDialog').close();
@@ -1052,15 +1233,53 @@ export const waiterHtml = String.raw`<!doctype html>
           if (!state.waiterTableWorkflow) return 'legacy';
           if (pending()) return pendingOverview ? 'tables' : 'status';
           if (!draft.tableId) return 'tables';
-          if (draft.lines.length && (workView === 'review' || tableError)) return 'review';
-          return workView === 'catalog' ? 'catalog' : 'detail';
+          if (workView === 'done' && !draft.lines.length && !el('printCard').hidden) return 'done';
+          if (draft.lines.length && (workView === 'review' || tableError ||
+              (tableDetail && (tableDetail.orderId || null) !== draft.expectedOrderId))) return 'review';
+          return !tableDetail ? 'detail' : 'catalog';
         }
         function stageFocus(id) {
           window.scrollTo({ top: 0, behavior: 'instant' });
           el(id).focus({ preventScroll: true });
         }
+        // A missing collection is meaningful only when the POS advertises tracking.
+        ${waiterSplitScript}
+        function collectionEnabled(snapshot) {
+          return snapshot?.collectionTracking === true || (snapshot?.tables || []).some(t =>
+            ['DUE', 'PARTIAL', 'PAID'].includes(t.collection?.state));
+        }
+        function tableCollectionState(table, enabled) {
+          if (!enabled) return 'UNKNOWN';
+          if (['DUE', 'PARTIAL', 'PAID'].includes(table.collection?.state)) return table.collection.state;
+          return table.openOrderId ? 'OCCUPIED' : 'FREE';
+        }
+        function isUnprintedPartial(table) {
+          return table.collection?.state === 'PARTIAL' && !table.collection.printedAt;
+        }
+        function collectionAge(printedAt, now) {
+          const start = typeof printedAt === 'string' ? Date.parse(printedAt) : NaN;
+          if (!Number.isFinite(start) || !Number.isFinite(now)) return null;
+          const minutes = Math.max(0, Math.floor((now - start) / 60000));
+          return { minutes, late: minutes >= 10 };
+        }
+        function collectionMoney(minor) {
+          return Number.isSafeInteger(minor) ? formatMoneyMinor(minor) : '—';
+        }
+        function updateCollectionClocks() {
+          const now = Date.parse(estimateServerTimestamp(serverClockAnchor, performance.now(), Date.now()) || '') || Date.now();
+          for (const clock of document.querySelectorAll('[data-printed-at]')) {
+            const age = collectionAge(clock.dataset.printedAt, now);
+            if (!age) continue;
+            const text = age.minutes ? 'Hace ' + age.minutes + ' min' : 'Recién impresa';
+            if (clock.textContent !== text) clock.textContent = text;
+            clock.classList.toggle('is-late', age.late);
+          }
+        }
         function renderTableTiles(container, tables, locked, modern) {
-          renderIfChanged(container, JSON.stringify([modern, tables.map(t => [t.id,t.number,t.name,t.label,t.openOrderId])]), () => {
+          const enabled = collectionEnabled(state);
+          const signature = tables.map(t => [t.id, t.number, t.name, t.label, t.openOrderId, t.servedByMe, t.collection, parkedDrafts.has(String(t.id))]);
+          renderIfChanged(container, JSON.stringify([modern, enabled, signature]), () => {
+            const focusedId = container.contains(document.activeElement) ? document.activeElement?.dataset.tableId : null;
             container.replaceChildren(...tables.map(t => {
               const name = t.name || t.label || 'Mesa ' + (t.number ?? t.id);
               const b = document.createElement('button');
@@ -1070,22 +1289,124 @@ export const waiterHtml = String.raw`<!doctype html>
                 b.className = 'table-tile';
                 const number = document.createElement('span'), copy = document.createElement('span');
                 const title = document.createElement('strong'), sub = document.createElement('small');
-                number.className = 'table-number'; number.textContent = t.number == null ? '·' : String(t.number).padStart(2,'0');
+                number.className = 'table-number';
+                number.textContent = t.number == null ? name : String(t.number);
                 copy.className = 'table-copy';
-                const status = t.openOrderId ? 'Pedido abierto' : 'Sin pedido';
-                if (t.number != null && name === 'Mesa ' + t.number) title.textContent = status;
-                else { title.textContent = name; sub.textContent = status; }
-                copy.append(title, sub); b.append(number, copy); b.title = name + ' · ' + status;
+                const mine = !!(t.servedByMe && t.openOrderId);
+                const hasDraft = parkedDrafts.has(String(t.id));
+                const collectionState = tableCollectionState(t, enabled);
+                const labels = { FREE: 'Libre', OCCUPIED: 'Ocupada', DUE: 'Por cobrar', PARTIAL: 'Pago parcial', PAID: 'Cobrada' };
+                const status = enabled ? labels[collectionState] : hasDraft ? 'Sin enviar' : mine ? 'Mi mesa' : t.openOrderId ? 'Con pedido' : 'Sin pedido';
+                b.dataset.tableId = String(t.id);
+                b.dataset.collectionState = collectionState;
+                b.classList.toggle('unprinted-partial', isUnprintedPartial(t));
+                b.classList.toggle('has-order', !!t.openOrderId);
+                b.classList.toggle('is-mine', mine);
+                b.classList.toggle('has-draft', hasDraft);
+                if (t.number != null && name !== 'Mesa ' + t.number && name !== String(t.number)) title.textContent = name;
+                sub.textContent = status;
+                copy.append(title, sub);
+                if (enabled && t.collection && ['DUE', 'PARTIAL', 'PAID'].includes(collectionState)) {
+                  const amounts = document.createElement('small');
+                  amounts.textContent = collectionState === 'PAID' ? 'Sin finalizar' :
+                    'Saldo ' + collectionMoney(t.collection.balanceMinor);
+                  amounts.className = 'collection-balance';
+                  copy.append(amounts);
+                  if (collectionState === 'PARTIAL') {
+                    const paid = document.createElement('small');
+                    paid.textContent = 'Cobrado ' + collectionMoney(t.collection.paidMinor);
+                    copy.append(paid);
+                  }
+                  if (collectionState !== 'PAID' && t.collection.printedAt && collectionAge(t.collection.printedAt, Date.now())) {
+                    const clock = document.createElement('small');
+                    clock.className = 'collection-clock';
+                    clock.title = 'Tiempo desde la impresión de la cuenta';
+                    clock.dataset.printedAt = t.collection.printedAt;
+                    copy.append(clock);
+                  }
+                  if (t.collection.needsReprint) {
+                    const warning = document.createElement('small');
+                    warning.className = 'collection-warning';
+                    warning.textContent = 'Actualizar cuenta';
+                    copy.append(warning);
+                  }
+                }
+                if (enabled && mine) {
+                  const owner = document.createElement('small');
+                  owner.textContent = 'Mi mesa'; copy.append(owner);
+                }
+                if (enabled && hasDraft) {
+                  const draftLabel = document.createElement('small');
+                  draftLabel.textContent = 'Sin enviar'; copy.append(draftLabel);
+                }
+                b.append(number, copy); b.title = name + ' · ' + status;
+                b.setAttribute('aria-description', Array.from(copy.querySelectorAll('small'), item => item.textContent).filter(Boolean).join(' · '));
               }
               b.onclick = () => { if (!el('table').disabled) { el('table').value = String(t.id); el('table').onchange(); } };
               return b;
             }));
+            if (focusedId) Array.from(container.children).find(b => b.dataset.tableId === focusedId)?.focus({ preventScroll: true });
           });
+          updateCollectionClocks();
           for (const b of container.children) b.disabled = locked;
         }
-        function renderDraftList(locked) {
-          el('savedDrafts').hidden = !parkedDrafts.size;
-          el('draftList').replaceChildren(...Array.from(parkedDrafts.values(), item => {
+        // Never move a parked order to another table. Even a removed table
+        // remains accessible for reviewing or discarding its unsent draft.
+        function renderTables() {
+          const ts = state.tables || [];
+          const modern = !!state.waiterTableWorkflow;
+          const locked = el('table').disabled;
+          const mine = ts.filter(t => t.servedByMe && t.openOrderId);
+          el('myTablesSection').hidden = modern || !mine.length;
+          el('myTablesCount').textContent = String(mine.length);
+          renderTableTiles(el('myTables'), modern ? [] : mine, locked, false);
+          el('tableFilters').hidden = !modern;
+          el('otherTablesSection').hidden = !modern;
+          el('noTables').hidden = !!ts.length;
+          el('tableNumber').placeholder = modern ? 'Buscar por número' : 'Número de mesa';
+          if (!modern) return;
+          const enabled = collectionEnabled(state);
+          el('collectionSummary').hidden = !enabled;
+          el('tableFilters').querySelector('[data-filter="due"]').hidden = !enabled;
+          if (!enabled && tableFilter === 'due') tableFilter = 'all';
+          if (enabled) {
+            const counts = { FREE: 0, OCCUPIED: 0, DUE: 0, PARTIAL: 0, PAID: 0 };
+            let balance = 0;
+            for (const t of ts) {
+              const key = tableCollectionState(t, true);
+              if (isUnprintedPartial(t)) { counts.OCCUPIED++; continue; }
+              counts[key]++;
+              if (key === 'DUE' || key === 'PARTIAL') balance += t.collection.balanceMinor;
+            }
+            const summary = 'Libres ' + counts.FREE + ' · Ocupadas ' + (counts.OCCUPIED + counts.PAID) +
+              ' · Por cobrar ' + (counts.DUE + counts.PARTIAL);
+            const amount = 'Saldo pendiente ' + collectionMoney(balance);
+            if (el('collectionCounts').textContent !== summary) el('collectionCounts').textContent = summary;
+            if (el('collectionBalance').textContent !== amount) el('collectionBalance').textContent = amount;
+          }
+          const query = el('tableNumber').value.trim().replace(/^0+(?=\d)/, '');
+          const matches = ts.filter(t => {
+            const saved = parkedDrafts.has(String(t.id));
+            if (tableFilter === 'due' && (isUnprintedPartial(t) || !['DUE', 'PARTIAL'].includes(tableCollectionState(t, enabled)))) return false;
+            if (tableFilter === 'draft' && !saved) return false;
+            if (tableFilter === 'mine' && !saved && !(t.servedByMe && t.openOrderId)) return false;
+            return !query || (t.number != null && String(t.number).startsWith(query));
+          }).sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity));
+          for (const button of el('tableFilters').children) {
+            button.setAttribute('aria-pressed', String(button.dataset.filter === tableFilter));
+          }
+          el('draftCount').textContent = String(parkedDrafts.size);
+          el('draftCount').hidden = !parkedDrafts.size;
+          renderTableTiles(el('otherTables'), matches, locked, true);
+          el('otherTablesCount').textContent = String(matches.length);
+          el('otherTablesLabel').textContent = 'Mesas del salón';
+          const missing = Array.from(parkedDrafts.values()).filter(item => !ts.some(t => String(t.id) === item.tableId));
+          el('savedDrafts').hidden = !missing.length;
+          el('noTables').hidden = !!matches.length || (!!missing.length && tableFilter === 'draft');
+          el('noTables').textContent = query ? 'No hay mesas con ese número.' :
+            tableFilter === 'due' ? 'No hay mesas por cobrar.' : tableFilter === 'draft' ? 'No hay pedidos sin enviar.' : tableFilter === 'mine' ? 'No tenés mesas en atención.' :
+            'No hay mesas disponibles. Actualizá la lista o consultá en caja.';
+          el('draftList').replaceChildren(...missing.map(item => {
             const button = document.createElement('button');
             const count = item.lines.reduce((sum, line) => sum + line.quantity, 0);
             button.type = 'button';
@@ -1107,8 +1428,23 @@ export const waiterHtml = String.raw`<!doctype html>
           el('tableCard').hidden = stage !== 'detail';
           el('menuCard').hidden = el('catalogSearch').hidden = modern && stage !== 'catalog';
           el('draftCard').hidden = modern && stage !== 'review';
-          el('draftTitle').textContent = modern ? 'Revisar pedido' : 'Para enviar';
+          el('draftTitle').textContent = modern ? 'Revisá el pedido' : 'Para enviar';
           el('draftLegend').hidden = !modern;
+          el('reviewHint').textContent = tableDetail?.items.length ? 'Solo se agrega lo nuevo.' : 'Todavía no se envió a caja.';
+          el('addMore').hidden = stage !== 'review' || !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId;
+          el('addMore').disabled = locked;
+          el('catalogTitle').textContent = modern ? '¿Qué te pidieron?' : 'Carta';
+          el('openSplit').hidden = stage !== 'catalog' || !tableDetail?.split || !tableDetail.orderId || !!quantity;
+          el('openSplit').disabled = locked || checkingAccess || !boxReachable;
+          el('resumeNotice').hidden = !resumedTable || !quantity;
+          el('resumeNotice').textContent = 'Retomaste el pedido sin enviar de ' + tableName + '.';
+          el('receiptActions').hidden = stage !== 'done';
+          el('keepTable').disabled = !tableDetail || locked;
+          el('backToTables').disabled = locked;
+          el('receiptTitle').textContent = stage === 'done' ? 'Pedido confirmado · ' + tableName : 'Último envío';
+          el('keepTable').textContent = 'Seguir en ' + tableName;
+          el('parkDraft').hidden = stage !== 'review';
+          el('parkDraft').disabled = locked || draftUnsaved;
           const units = quantity + (quantity === 1 ? ' unidad' : ' unidades');
           el('draftUnits').textContent = units;
           const record = modern && pending();
@@ -1116,37 +1452,33 @@ export const waiterHtml = String.raw`<!doctype html>
           const contextName = record ? (pendingTable?.name || pendingTable?.label || (pendingTable?.number != null ? 'Mesa ' + pendingTable.number : 'Pedido pendiente')) : tableName;
           el('stageTable').textContent = contextName;
           el('stageContext').hidden = !modern || stage === 'tables';
-          el('stageBack').textContent = stage === 'review' && tableDetail ? '‹ Volver a la carta' :
-            stage === 'catalog' ? '‹ Detalle de mesa' : '‹ Mesas';
+          el('stageBack').textContent = stage === 'review' && !el('addMore').hidden ? '‹ Carta' : '‹ Mesas';
           if (modern) el('pendingCard').hidden = stage !== 'status';
           el('resumePending').hidden = !record;
           el('resumePending').textContent = 'Ver seguimiento · ' + contextName;
           el('tablesHint').textContent = record
             ? 'Hay un envío pendiente. Comprobá su estado antes de abrir otra mesa.'
-            : 'Elegí la mesa que vas a atender.';
-          if (stage === 'tables') renderDraftList(locked);
-          el('resumeDraft').hidden = !quantity;
-          el('resumeDraft').textContent = 'Retomar borrador · ' + units;
-          el('resumeDraft').disabled = locked;
-          el('dockTable').textContent = (stage === 'catalog' ? 'Borrador · ' : '') + contextName;
-          el('dockCount').textContent = stage === 'catalog' ? 'Sin confirmar' : units + (quantity === 1 ? ' nueva' : ' nuevas');
+            : modern ? '' : 'Elegí la mesa que vas a atender.';
+          el('tablesHint').hidden = modern && !record;
+          el('dockTable').textContent = contextName;
+          el('dockCount').textContent = stage === 'catalog' ? 'Sin enviar' : units + (quantity === 1 ? ' nueva' : ' nuevas');
           el('reviewUnits').textContent = String(quantity);
           const notice = !tableDetail ? (tableError || 'Consultando mesa…') :
             (tableDetail.orderId || null) !== draft.expectedOrderId ? 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.' :
-            !tableDetail.canPrint ? 'Sin comandero disponible. Podés confirmar el pedido sin imprimir.' : '';
+            !tableDetail.canPrint ? 'No hay impresora disponible. Confirmá sin imprimir para registrar el pedido en la mesa.' : '';
           el('reviewNotice').hidden = !notice || stage !== 'review';
           el('reviewNotice').textContent = notice;
           el('retryTable').hidden = !tableError || stage !== 'review';
           el('retryTable').disabled = locked;
-          el('reviewHistory').hidden = stage !== 'review' || !tableDetail;
+          el('reviewHistory').hidden = stage !== 'review' || !tableDetail?.items.length;
+          if (stage !== 'review') el('reviewHistory').open = false;
           if (!modern || !draft.tableId) return;
           el('tableTitle').textContent = tableName;
           const rows = tableDetail?.items || [];
           const total = rows.reduce((n, item) => n + item.quantity, 0);
-          el('tableCount').textContent = tableDetail
-            ? (total ? total + (total === 1 ? ' unidad confirmada' : ' unidades confirmadas') : 'Mesa sin productos confirmados.') +
-              (tableDetail.canPrint ? '' : ' Sin comandero disponible: podés confirmar sin imprimir.')
-            : tableError || 'Consultando mesa…';
+          el('catalogHistory').hidden = stage !== 'catalog' || (!total && !tableDetail?.canReprint);
+          el('tableCount').textContent = 'Ya confirmado · ' + total + (total === 1 ? ' unidad' : ' unidades');
+          el('tableLoadStatus').textContent = tableError || 'Consultando mesa…';
           renderIfChanged(el('tableSummary'), JSON.stringify(rows), () => {
             el('tableSummary').replaceChildren(...rows.map((item) => {
               const li = document.createElement('li');
@@ -1158,7 +1490,6 @@ export const waiterHtml = String.raw`<!doctype html>
           });
           el('retryDetail').hidden = !tableError;
           el('retryDetail').disabled = locked;
-          el('openMenu').disabled = locked || !tableDetail;
           el('reprint').hidden = !tableDetail?.canReprint;
           el('reprint').textContent = tableDetail?.hasPrinted === false ? 'Imprimir comanda' : 'Reimprimir comanda';
           el('reprint').disabled = locked || checkingAccess || !tableDetail?.canPrint || !boxReachable;
@@ -1180,6 +1511,9 @@ export const waiterHtml = String.raw`<!doctype html>
               ? 'Sesión hasta ' + new Date(state.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
               : '';
           el('tablesExpiry').textContent = el('sessionExpiry').textContent;
+          el('recoveryStatus').textContent = device?.recoveryId
+            ? 'Recuperación del turno configurada en este navegador. Volvé a abrir Comandas acá.'
+            : 'Usá este mismo navegador y no borres los datos del sitio. Si el teléfono no guarda la sesión, mantené abierta esta pestaña.';
           el('welcome').textContent = state.waiter?.name || 'Mozo/a';
           el('sessionTitle').textContent = state.waiter?.name || 'Mi sesión';
           const locked = busy || !!pending(),
@@ -1235,17 +1569,9 @@ export const waiterHtml = String.raw`<!doctype html>
           el('tableNumber').disabled = sel.disabled;
           el('openTableNumber').disabled = sel.disabled;
           syncTableNumber();
-          const mine = ts.filter(t => t.servedByMe && t.openOrderId);
-          el('myTablesSection').hidden = !mine.length;
+          renderTables();
           const stage = activeStage(), modernMode = stage !== 'legacy';
           const quantity = draft.lines.reduce((n, item) => n + item.quantity, 0);
-          const others = ts.filter(t => !(t.servedByMe && t.openOrderId));
-          renderTableTiles(el('myTables'), mine, sel.disabled, modernMode);
-          renderTableTiles(el('otherTables'), modernMode ? others : [], sel.disabled, modernMode);
-          el('myTablesCount').textContent = String(mine.length);
-          el('otherTablesCount').textContent = String(others.length);
-          el('otherTablesSection').hidden = !modernMode || !others.length;
-          el('noTables').hidden = !!ts.length;
           renderTableDetail(locked, stage, quantity);
           renderMenu(locked || (modernMode && !tableDetail));
           const box = el('draft');
@@ -1320,19 +1646,24 @@ export const waiterHtml = String.raw`<!doctype html>
           el('checkPending').disabled = checkingPending || busy;
           el('send').onclick = pending() ? () => checkPending(true) : () => sendBatch();
           const modern = state.waiterTableWorkflow && !pending();
-          el('confirmOnly').hidden = !modern;
-          el('reviewOrder').hidden = stage !== 'catalog' || !quantity;
-          el('reviewOrder').disabled = locked;
+          el('changePrint').hidden = true;
+          el('confirmOnly').hidden = true;
+          el('reviewOrder').hidden = stage !== 'catalog';
+          el('reviewOrder').disabled = locked || !quantity;
           el('dockSummary').hidden = !modern || !quantity;
           if (modern) {
-            el('sendBar').hidden = !quantity || (stage !== 'review' && stage !== 'catalog');
+            el('sendBar').hidden = stage !== 'review' && stage !== 'catalog';
             const changed = !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId;
-            el('send').hidden = stage !== 'review' || !tableDetail?.canPrint;
-            el('confirmOnly').hidden = stage !== 'review';
-            el('send').textContent = busy ? 'Procesando…' : 'Elegir qué imprimir';
+            const scope = tableDetail?.canPrint ? printChoice : 'NONE';
+            el('changePrint').hidden = stage !== 'review' || !tableDetail?.canPrint;
+            el('changePrint').disabled = locked || changed || checkingAccess || !boxReachable;
+            el('printChoice').textContent = scope === 'ADDED' ? 'Solo lo nuevo' : scope === 'FULL' ? 'Comanda completa' : 'Sin imprimir';
+            el('send').hidden = stage !== 'review' || scope === 'NONE';
+            el('confirmOnly').hidden = stage !== 'review' || scope !== 'NONE';
+            el('send').textContent = busy ? 'Procesando…' : 'Confirmar e imprimir';
             el('send').disabled = checkingAccess || action.disabled || changed || !tableDetail?.canPrint || !boxReachable;
             el('confirmOnly').disabled = checkingAccess || action.disabled || changed || !boxReachable;
-            el('send').onclick = () => askPrint('confirm');
+            el('send').onclick = () => sendBatch(scope);
             if (changed && tableDetail && draft.lines.length)
               setMsg('appMessage', 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.', 'warn');
           }
@@ -1412,6 +1743,9 @@ export const waiterHtml = String.raw`<!doctype html>
           el('secondProductSearch').value = '';
           searchSecondProducts();
           el('itemNote').value = noteTarget?.note || '';
+          el('noteHint').textContent = noteTarget
+            ? 'La nota se aplica a 1 unidad del pedido. No suma otra.'
+            : 'Vas a agregar 1 unidad con esta nota.';
           el('itemNoteField').hidden = startHalf;
           el('saveItem').textContent = noteTarget ? 'Guardar nota' : 'Agregar al pedido';
           el('itemDialog').showModal();
@@ -1476,6 +1810,7 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         function addLine(product, second = null, note = '') {
           if (!state || busy || pending()) return;
+          if (state.waiterTableWorkflow && (activeStage() !== 'catalog' || tableDetail?.tableId !== draft.tableId)) return;
           const id = productId(product), secondId = second && productId(second);
           let line = draft.lines.find((x) => x.productId === id && (x.secondProductId || null) === secondId && (x.note || '') === note);
           if (!line) {
@@ -1516,11 +1851,14 @@ export const waiterHtml = String.raw`<!doctype html>
           if (line.quantity === previous) return;
           if (line.quantity <= 0) draft.lines = draft.lines.filter((x) => x !== line);
           const emptyReview = !draft.lines.length && workView === 'review' && state?.waiterTableWorkflow;
-          if (emptyReview) workView = tableDetail ? 'catalog' : 'detail';
+          if (emptyReview) workView = 'catalog';
+          if (!draft.lines.length) printChoice = 'ADDED';
+          resumedTable = false;
           saveDraft();
           render();
           if (emptyReview) stageFocus(tableDetail ? 'catalogTitle' : 'tableTitle');
-          if (delta > 0) showAddedToast(line);
+          if (delta > 0 && activeStage() !== 'review') showAddedToast(line);
+          else el('addedToast').hidden = true;
         }
         function pending() {
           try {
@@ -1601,6 +1939,8 @@ export const waiterHtml = String.raw`<!doctype html>
             if (!nextState || !live()) return;
             if (deviceWasReplaced()) { replaceTab(); return; }
             state = nextState;
+            el('collectionStale').hidden = true;
+            safeRemove(sessionStorage, ENDED_KEY);
             checkingAccess = false;
             // A fresh, authorized POS reply is stronger than a stale offline
             // hint. Never use this signal to replay a write.
@@ -1658,6 +1998,7 @@ export const waiterHtml = String.raw`<!doctype html>
             const occupied = isBusyResponse(e);
             el('connection').textContent = occupied ? 'Caja ocupada' : 'Desconectado';
             el('connection').dataset.state = 'offline';
+            if (!state && e.sessionStatus === 'missing' && !token) { showMissingCredential(); return; }
             setMsg('appMessage', checkingAccess ? 'Estamos verificando tu acceso con caja. Conservamos tu pedido; no repitas el envío.'
               : occupied ? 'Caja está ocupada. Tu pedido sigue guardado y volveremos a consultar.' : 'Sin conexión con caja. Tu pedido sigue guardado. Vamos a reconectar.', 'warn');
             if (!challengeId && (token || device)) {
@@ -1688,7 +2029,7 @@ export const waiterHtml = String.raw`<!doctype html>
               pairReceipt = queued.requestId;
               el('pin').value = '';
             }
-            const result = await waitPair(pairReceipt);
+            const { result, recovery } = await waitPair(pairReceipt);
             token = result.sessionToken;
             const pairedDevice = {tenantId, terminalId, invitationHash, generation: newRequestId()};
             device = safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice)) ? pairedDevice : null;
@@ -1696,6 +2037,11 @@ export const waiterHtml = String.raw`<!doctype html>
             safeSet(sessionStorage, 'waiter:terminal:v1', terminalId);
             safeSet(sessionStorage, TAB_GENERATION, pairedDevice.generation);
             safeSet(sessionStorage, TOKEN_KEY, token);
+            safeRemove(sessionStorage, ENDED_KEY);
+            if (device && await rememberReceipt(recovery, pairedDevice) && readDevice()?.generation === pairedDevice.generation) {
+              pairedDevice.recoveryId = recovery.id;
+              safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice));
+            }
             challengeId = ''; pairReceipt = '';
             el('pairForm').hidden = true; el('pairGuide').hidden = true;
             // The PIN has been accepted. From now on this is a normal, resumable
@@ -1730,7 +2076,19 @@ export const waiterHtml = String.raw`<!doctype html>
           input.value = selected?.number == null ? '' : String(selected.number);
           el('tableLookupMessage').hidden = true;
         }
-        el('tableNumber').oninput = () => { el('tableLookupMessage').hidden = true; };
+        el('tableNumber').oninput = () => {
+          el('tableLookupMessage').hidden = true;
+          if (state?.waiterTableWorkflow) {
+            if (el('tableNumber').value) tableFilter = 'all';
+            renderTables();
+          }
+        };
+        for (const filter of el('tableFilters').children) filter.onclick = () => {
+          tableFilter = filter.dataset.filter;
+          el('tableNumber').value = '';
+          el('tableLookupMessage').hidden = true;
+          renderTables();
+        };
         el('tableLookup').onsubmit = (event) => {
           event.preventDefault();
           if (!state || el('table').disabled) return;
@@ -1759,40 +2117,53 @@ export const waiterHtml = String.raw`<!doctype html>
         };
         function openTable(id) {
           if (!state || busy || pending() || activeStage() !== 'tables' || !id) return;
+          if (draftChangedElsewhere()) { restoreDraft(); void loadTable(); return; }
           switchDraft(id);
           el('printCard').hidden = true;
-          void loadTable();
-          stageFocus(draft.lines.length ? 'draftTitle' : 'tableTitle');
+          void loadTable().then(() => {
+            if (!state || draft.tableId !== id || document.querySelector('dialog[open]')) return;
+            const stage = activeStage();
+            if (stage === 'catalog' || stage === 'review') stageFocus(stage === 'catalog' ? 'catalogTitle' : 'draftTitle');
+          });
+          stageFocus('tableTitle');
         }
         el('retryDetail').onclick = el('retryTable').onclick = () => {
           if (busy || pending()) return;
           if (!state.tables?.some(t => String(t.id) === draft.tableId)) void resume();
           else void loadTable();
         };
-        el('openMenu').onclick = () => {
-          if (!tableDetail || busy || pending()) return;
-          workView = 'catalog'; render();
-          window.scrollTo({ top: 0, behavior: 'instant' });
-          el('productSearch').focus({ preventScroll: true });
-        };
-        let lastReviewTouch = null;
-        el('reviewOrder').addEventListener('touchstart', (event) => {
-          const touch = event.touches[0];
-          if (touch) lastReviewTouch = { x: touch.clientX, y: touch.clientY, at: performance.now() };
-        }, { passive: true });
-        el('confirmOnly').addEventListener('touchstart', (event) => {
-          const touch = event.touches[0];
-          const previous = lastReviewTouch;
-          lastReviewTouch = null;
-          if (touch && previous && performance.now() - previous.at <= 250 &&
-              Math.abs(touch.clientX - previous.x) <= 24 && Math.abs(touch.clientY - previous.y) <= 24) {
-            // The view changed beneath the finger: consume only the follow-up
-            // touch at the same point. Mouse and keyboard activation are untouched.
-            event.preventDefault();
-            event.stopImmediatePropagation();
-          }
-        }, { passive: false });
-        el('resumeDraft').onclick = el('reviewOrder').onclick = () => {
+        function showCatalog() {
+          if (busy || pending() || !tableDetail) return;
+          if (!readWatch() && !el('printStatus').matches('.warn, .error')) el('printCard').hidden = true;
+          workView = 'catalog'; render(); stageFocus('catalogTitle');
+        }
+        el('addMore').onclick = showCatalog;
+        el('keepTable').onclick = showCatalog;
+        el('backToTables').onclick = goBack;
+        // After a screen change, a confirmation can land under the same finger.
+        // Suppress only the second touch there, never a keyboard or mouse click.
+        function guardConfirmation(openers, confirmation) {
+          let lastTouch = null;
+          for (const opener of openers) el(opener).addEventListener('touchstart', event => {
+            const touch = event.touches[0];
+            if (touch) lastTouch = { x: touch.clientX, y: touch.clientY, at: performance.now() };
+          }, { passive: true });
+          el(confirmation).addEventListener('touchstart', event => {
+            const touch = event.touches[0], previous = lastTouch;
+            lastTouch = null;
+            if (touch && previous && performance.now() - previous.at <= 250 &&
+                Math.abs(touch.clientX - previous.x) <= 24 && Math.abs(touch.clientY - previous.y) <= 24) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          }, { passive: false });
+        }
+        guardConfirmation(['reviewOrder', 'scopeNone', 'scopeAdded', 'scopeFull'], 'confirmOnly');
+        guardConfirmation(['reviewOrder', 'scopeNone', 'scopeAdded', 'scopeFull'], 'send');
+        guardConfirmation(['reprint'], 'scopeSubmit');
+        guardConfirmation(['splitReview', 'splitHistory'], 'splitConfirm');
+        el('reviewOrder').onclick = showReview;
+        function showReview() {
           if (busy || pending() || !draft.lines.length) return;
           workView = 'review'; render(); el('addedToast').hidden = true; stageFocus('draftTitle');
         };
@@ -1808,17 +2179,35 @@ export const waiterHtml = String.raw`<!doctype html>
           const stage = activeStage();
           if (stage === 'tables') return;
           el('addedToast').hidden = true;
-          if (stage === 'review' && tableDetail) {
-            workView = 'catalog'; render(); stageFocus('catalogTitle');
-          } else if (stage === 'catalog') {
-            workView = 'detail'; render(); stageFocus('tableTitle');
+          if (stage === 'review' && !el('addMore').hidden) {
+            showCatalog();
+          } else if ((stage === 'catalog' || stage === 'review') && draft.lines.length) {
+            parkDraft();
           } else {
             if (stage === 'status') pendingOverview = true;
-            else switchDraft('');
+            else {
+              if (busy || draftChangedElsewhere()) {
+                if (!busy) { restoreDraft(); void loadTable(); }
+                return;
+              }
+              switchDraft('');
+              if (!readWatch() && !el('printStatus').matches('.warn, .error')) el('printCard').hidden = true;
+            }
             render(); stageFocus('tablesTitle');
           }
         }
         el('stageBack').onclick = goBack;
+        el('parkDraft').onclick = parkDraft;
+        function parkDraft() {
+          if (!state || busy || pending() || draftUnsaved || !draft.lines.length) return;
+          if (draftChangedElsewhere()) {
+            restoreDraft();
+            void loadTable();
+            return;
+          }
+          switchDraft('');
+          render(); stageFocus('tablesTitle');
+        };
         // One disposable back entry, never a snapshot of the order, PIN or QR.
         // Forward cannot replay an edit, confirmation or printing operation.
         let removingBackEntry = false;
@@ -1845,21 +2234,24 @@ export const waiterHtml = String.raw`<!doctype html>
         };
         el('confirmOnly').onclick = () => sendBatch('NONE');
         el('reprint').onclick = () => askPrint('copy');
+        el('changePrint').onclick = () => askPrint('confirm');
         function askPrint(kind) {
           if (!tableDetail?.canPrint || pending() || busy || !boxReachable) return;
           const canPrintAdded = kind !== 'copy' || tableDetail.canPrintLast !== false;
-          printIntent = { kind, tableId: draft.tableId, orderId: tableDetail.orderId, scope: canPrintAdded ? 'ADDED' : 'FULL' };
+          printIntent = { kind, tableId: draft.tableId, orderId: tableDetail.orderId, scope: kind === 'confirm' ? printChoice : canPrintAdded ? 'ADDED' : 'FULL' };
           el('printTableName').textContent = 'Impresión · ' + el('stageTable').textContent;
           el('scopeHint').textContent = kind === 'copy'
             ? 'Esta impresión usa los productos ya confirmados. No agrega productos a la mesa.'
-            : 'El pedido se confirma una sola vez. Elegí qué recibe cocina.';
+            : 'Solo se agrega lo nuevo a la mesa. Elegí qué querés que salga en la comanda.';
           el('scopeAdded').disabled = !canPrintAdded;
           const added = draft.lines.reduce((n, l) => n + l.quantity, 0);
           const confirmed = tableDetail.items.reduce((n, item) => n + item.quantity, 0);
           const units = n => n + (n === 1 ? ' unidad' : ' unidades');
-          el('addedPrintCount').textContent = kind === 'copy' ? 'Última tanda confirmada' : units(added) + ' del borrador';
+          el('addedPrintCount').textContent = kind === 'copy' ? 'Último envío confirmado' : units(added) + ' sin confirmar';
           el('fullPrintCount').textContent = units(confirmed + (kind === 'copy' ? 0 : added)) + ' en total';
-          el('scopeSubmit').textContent = kind === 'copy' ? 'Imprimir comanda' : 'Confirmar e imprimir';
+          el('scopeSubmit').textContent = 'Imprimir comanda';
+          el('scopeSubmit').hidden = kind !== 'copy';
+          el('scopeNone').hidden = kind === 'copy';
           selectScope(printIntent.scope);
           el('printDialog').showModal();
         }
@@ -1868,18 +2260,30 @@ export const waiterHtml = String.raw`<!doctype html>
           printIntent.scope = scope;
           el('scopeAdded').setAttribute('aria-pressed', String(scope === 'ADDED'));
           el('scopeFull').setAttribute('aria-pressed', String(scope === 'FULL'));
+          el('scopeNone').setAttribute('aria-pressed', String(scope === 'NONE'));
         }
         el('printDialog').onclose = () => { if (!el('printDialog').open) printIntent = null; };
         el('scopeCancel').onclick = () => el('printDialog').close();
-        el('scopeFull').onclick = () => selectScope('FULL');
-        el('scopeAdded').onclick = () => selectScope('ADDED');
+        for (const [id, scope] of [['scopeFull','FULL'], ['scopeAdded','ADDED'], ['scopeNone','NONE']]) {
+          el(id).onclick = () => {
+            if (!printIntent) return;
+            if (printIntent.kind === 'confirm') void chooseScope(scope);
+            else if (scope !== 'NONE') selectScope(scope);
+          };
+        }
         el('scopeSubmit').onclick = () => { if (printIntent) void chooseScope(printIntent.scope); };
         async function chooseScope(scope) {
           const intent = printIntent;
           printIntent = null;
           el('printDialog').close();
           if (!intent || busy || pending() || !boxReachable || !tableDetail?.canPrint || draft.tableId !== intent.tableId || tableDetail.orderId !== intent.orderId) return;
-          if (intent.kind === 'confirm') return sendBatch(scope);
+          if (intent.kind === 'confirm') {
+            if (activeStage() !== 'review' || (tableDetail.orderId || null) !== draft.expectedOrderId) return;
+            printChoice = scope;
+            render();
+            return;
+          }
+          if (scope === 'NONE') return;
           const key = DRAFT_KEY + ':copy:' + intent.orderId + ':' + scope;
           const requestId = safeGet(sessionStorage, key) || newRequestId();
           if (!safeSet(sessionStorage, key, requestId)) {
@@ -1901,7 +2305,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (busy || pending()) return;
           if (!draft.lines.length || confirm('¿Quitar los productos que todavía no enviaste?')) {
             draft = { tableId: draft.tableId, expectedOrderId: draft.expectedOrderId, lines: [] };
-            workView = tableDetail ? 'catalog' : 'detail';
+            workView = 'catalog'; printChoice = 'ADDED';
             saveDraft();
             render();
             if (state?.waiterTableWorkflow) stageFocus(activeStage() === 'catalog' ? 'catalogTitle' : activeStage() === 'tables' ? 'tablesTitle' : 'tableTitle');
@@ -2049,7 +2453,10 @@ export const waiterHtml = String.raw`<!doctype html>
             schedulePrintCheck();
           }
           if (sameCashSession && state?.waiterTableWorkflow && !pendingOverview) {
-            workView = draft.lines.length ? 'review' : 'detail';
+            workView = draft.lines.length ? 'review' : 'done';
+            printChoice = 'ADDED'; resumedTable = false;
+            el('productSearch').value = '';
+            el('catalogHistory').open = false;
             const current = d.orderId && d.table?.orderId === d.orderId &&
               d.table.tableId === draft.tableId && d.table.tableId === record.tableId &&
               Array.isArray(d.table.items);
@@ -2314,10 +2721,7 @@ export const waiterHtml = String.raw`<!doctype html>
             if (!token && !device) {
               const version = accessVersion;
               try {
-                if (!await recoverCookieSession(version, read.signal)) {
-                  if (!read.signal.aborted && version === accessVersion) endAccess('Escaneá un QR nuevo en caja para ingresar.', false);
-                  return;
-                }
+                if (!await recoverCookieSession(version, read.signal)) return;
               } catch {
                 if (!read.signal.aborted && version === accessVersion) {
                   el('retrySession').hidden = false;
@@ -2330,6 +2734,28 @@ export const waiterHtml = String.raw`<!doctype html>
             await refresh(read.signal);
           } finally { if (resumeRead === read) resumeRead = null; }
         }
+        let collectionRead = false;
+        async function refreshTableCollections() {
+          if (document.hidden || !state?.waiterTableWorkflow || !collectionEnabled(state) || draft.tableId || busy || pending() ||
+              !boxReachable || checkingAccess || resumeRead || collectionRead || tabReplaced) return;
+          const current = state, version = accessVersion;
+          collectionRead = true;
+          try {
+            const next = await rpc('waiter.getState', { menuProtocol: 2, tablesOnly: true });
+            if (state !== current || version !== accessVersion || draft.tableId || busy || pending() ||
+                next?.waiter?.id !== current.waiter?.id || next?.cashSessionId !== current.cashSessionId ||
+                !Array.isArray(next.tables)) return;
+            state = { ...current, tables: next.tables, collectionTracking: next.collectionTracking };
+            el('collectionStale').hidden = true;
+            serverClockAnchor = createServerClockAnchor(next.serverNow, performance.now(), Date.now()) || serverClockAnchor;
+            // Also refresh the underlying selector if the cashier added a new table.
+            render();
+          } catch {
+            // Background reads must not replace the current screen or replay any action.
+            if (state === current && version === accessVersion) el('collectionStale').hidden = false;
+          } finally { collectionRead = false; }
+        }
+        setInterval(() => { updateCollectionClocks(); void refreshTableCollections(); }, 15000);
         function reconnectNow() {
           if (!canResume() || document.hidden) return;
           // A manual refresh or network handoff must not wait on the old connection.

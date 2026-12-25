@@ -79,3 +79,25 @@ it("reconciles instead of overwriting a shift change or a concurrent update", as
     client.clear();
   }
 });
+
+it("projects a printed table bill immediately and flags a new round until reprinted", async () => {
+  const { api, client, cached, order, delta } = await fixture();
+  try {
+    const collection = (data: BootstrapDto) =>
+      data.tables.find(table => table.currentOrderId === order.id)?.collection;
+    expect(applyOrderPrintState(client, cached, delta, true)).toBe(true);
+    await api.printOrder({ orderId: order.id, kind: "CUSTOMER_BILL" });
+    await refreshOrderPrintState(client, order.id, false, api);
+    const current = client.getQueryData<BootstrapDto>(bootstrapKey)!;
+    expect(collection(current)).toMatchObject({
+      state: "DUE", balanceMinor: delta.order.totalMinor, needsReprint: false,
+    });
+    expect(collection(current)).toEqual(collection(await api.bootstrap()));
+    await api.addOrderItem({ orderId: order.id, productId: delta.order.items[0]!.productId! });
+    expect(collection(await api.bootstrap())?.needsReprint).toBe(true);
+    await api.printOrder({ orderId: order.id, kind: "CUSTOMER_BILL" });
+    expect(collection(await api.bootstrap())?.needsReprint).toBe(false);
+  } finally {
+    client.clear();
+  }
+});

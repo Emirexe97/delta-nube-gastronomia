@@ -67,36 +67,43 @@ test("el flujo de mesa QR separa consumos previos, borrador e impresión por alc
   const { server, calls } = await openWaiter(page);
   try {
     await page.locator("#tableNumber").fill("12");
-    await page.locator("#openTableNumber").click();
+    await page.locator("#tableNumber").press("Enter");
     await expect.poll(() => calls.some((call) => call.method === "waiter.getTable" && call.params?.tableId === "table-12")).toBe(true);
+    await page.locator("#catalogHistory summary").click();
     await expect(page.locator("#tableSummary")).toContainText("Empanada previa");
     await expect(page.locator("#draft")).not.toContainText("Empanada previa");
 
-    await expect(page.locator("#openMenu")).toBeVisible();
-    await page.locator("#openMenu").click();
-    const add = page.getByRole("button", { name: "Agregar Milanesa", exact: true });
+    await expect(page.locator("#menuCard")).toBeVisible();
+    const add = page.locator(".product-name").filter({ hasText: "Milanesa" });
     await expect(add).toBeVisible();
     await add.click();
     await page.locator("#reviewOrder").click();
     await expect(page.locator("#draftCard")).toBeVisible();
-    await expect(page.locator("#send")).toHaveText("Elegir qué imprimir");
+    await expect(page.locator("#send")).toBeEnabled();
     await expect(page.locator("#confirmOnly")).toHaveText("Confirmar sin imprimir");
-    await page.locator("#send").click();
+    await page.locator("#changePrint").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await expect(page.locator("#scopeAdded")).toBeVisible();
     await page.locator("#scopeAdded").click();
-    await page.locator("#scopeSubmit").click();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    await page.locator("#send").click();
     await expect.poll(() => calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("ADDED");
 
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+    await expect(page.locator("#printCard")).toBeVisible();
+    await page.locator("#keepTable").click();
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await page.locator(".product-name").filter({ hasText: "Milanesa" }).click();
     await page.locator("#reviewOrder").click();
-    await page.locator("#send").click();
+    await page.locator("#changePrint").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await page.locator("#scopeFull").click();
-    await page.locator("#scopeSubmit").click();
+    await expect(page.locator("#printDialog")).toBeHidden();
+    await page.locator("#send").click();
     await expect.poll(() => calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("FULL");
 
+    await expect(page.locator("#printCard")).toBeVisible();
+    await page.locator("#keepTable").click();
+    await page.locator("#catalogHistory summary").click();
     await page.locator("#reprint").click();
     await expect(page.locator("#scopeFull")).toBeVisible();
     await page.locator("#scopeAdded").click();
@@ -133,18 +140,16 @@ test("caja ocupada: recupera mesa y comprueba la tanda sin repetirla ni pedir PI
       json: {status:"completed", result:{requestId:saved?.params?.requestId,orderId:"order-12",status:"PRINTED"}},
     }));
     await page.locator("#tableNumber").fill("12");
-    await page.locator("#openTableNumber").click();
-    await expect(page.locator("#tableCount")).toContainText("Caja está ocupada");
-    await expect(page.locator("#openMenu")).toBeEnabled();
-    await page.locator("#openMenu").click();
-    await page.getByRole("button",{name:"Agregar Milanesa",exact:true}).click();
+    await page.locator("#tableNumber").press("Enter");
+    await expect(page.locator("#tableLoadStatus")).toContainText("Caja está ocupada");
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await page.locator(".product-name").filter({ hasText: "Milanesa" }).click();
     await page.locator("#reviewOrder").click();
     await page.locator("#send").click();
-    await page.locator("#scopeSubmit").click();
     await expect(page.locator("#pendingTitle")).toHaveText("Caja está ocupada");
     await expect(page.locator("#retryPending")).toBeHidden();
     await expect(page.locator("#printStatus")).toHaveText("Comanda enviada a la impresora",{timeout:8000});
-    await expect(page.locator("#openMenu")).toBeEnabled();
+    await expect(page.locator("#printCard")).toBeVisible();
     await expect(page.locator("#pin")).toBeHidden();
     expect(writes).toBe(1);
     expect(checks).toBe(2);
@@ -155,12 +160,18 @@ test("caja ocupada: recupera mesa y comprueba la tanda sin repetirla ni pedir PI
   }
 });
 
+async function selectWithoutPrint(page: import("@playwright/test").Page) {
+  await page.locator("#changePrint").click();
+  await page.locator("#scopeNone").click();
+}
+
 async function reviewDish(page: import("@playwright/test").Page) {
   await page.locator("#tableNumber").fill("12");
-  await page.locator("#openTableNumber").click();
-  await page.locator("#openMenu").click();
-  await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+  await page.locator("#tableNumber").press("Enter");
+  await expect(page.locator("#menuCard")).toBeVisible();
+  await page.locator(".product-name").filter({ hasText: "Milanesa" }).click();
   await page.locator("#reviewOrder").click();
+  await selectWithoutPrint(page);
 }
 
 test("si el teléfono queda marcado sin red, una respuesta real de caja permite seguir trabajando", async ({ page }) => {
@@ -173,7 +184,7 @@ test("si el teléfono queda marcado sin red, una respuesta real de caja permite 
     });
     await expect(page.locator("#confirmOnly")).toBeDisabled();
     await expect(page.locator("#connection")).toHaveText("En línea", { timeout: 9000 });
-    await expect(page.locator("#confirmOnly")).toBeEnabled();
+    await expect(page.locator("#send")).toBeEnabled();
     expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
   } finally {
     server.closeAllConnections();
@@ -226,15 +237,13 @@ test("si caja no puede abrir la mesa, Actualizar y volver a Mesas son acciones s
     }));
     await page.reload();
     await expect(page.locator("#reviewNotice")).toContainText("No se pudo abrir");
-    await expect(page.locator("#confirmOnly")).toBeDisabled();
+    await expect(page.locator("#send")).toBeDisabled();
     await expect(page.locator("#retryTable")).toBeVisible();
-    await page.locator("#stageBack").click();
-    await page.locator("#draftList button").click();
     await expect(page.locator("#draft")).toContainText("Milanesa");
     await expect(page.locator("#retryTable")).toBeVisible();
     await page.unroute("**/v1/waiter/rpc");
     await page.locator("#retryTable").click();
-    await expect(page.locator("#confirmOnly")).toBeEnabled();
+    await expect(page.locator("#send")).toBeEnabled();
     expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
   } finally {
     server.closeAllConnections();
@@ -271,7 +280,7 @@ test("volver durante el envío, la revisión en caja y la respuesta tardía no r
     await page.locator("#stageBack").click();
     await expect(page.locator("#resumePending")).toContainText("Mesa 12");
     await expect(page.locator("#sendBar")).toBeHidden();
-    await expect(page.locator("#openTableNumber")).toBeDisabled();
+    await expect(page.locator("#tableNumber")).toBeDisabled();
     finish();
     await page.locator("#resumePending").click();
     await expect(page.locator("#pendingTitle")).toContainText("pendiente de revisión");
@@ -281,9 +290,9 @@ test("volver durante el envío, la revisión en caja y la respuesta tardía no r
     await expect(page.locator("#pendingTitle")).toContainText("pendiente de revisión");
     await page.locator("#stageBack").click();
     await page.locator("#reconnect").click();
-    await expect(page.locator("#openTableNumber")).toBeEnabled();
+    await expect(page.locator("#tableNumber")).toBeEnabled();
     await expect(page.locator("#tableChooser")).toBeVisible();
-    await expect(page.locator("#draftList button")).toHaveCount(0);
+    await expect(page.locator("#draftList button, #otherTables .has-draft")).toHaveCount(0);
     await expect(page.locator("#resumePending")).toBeHidden();
     await page.reload();
     await expect(page.locator("#tableChooser")).toBeVisible();
@@ -305,8 +314,9 @@ for (const outcome of ["REJECTED", "RECORDED"]) {
       await page.getByRole("button", { name: "Observaciones: Milanesa", exact: true }).click();
       await page.locator("#itemNote").fill("Sin sal");
       await page.locator("#saveItem").click();
-      await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+      await page.locator(".product-name").filter({ hasText: "Milanesa" }).click();
       await page.locator("#reviewOrder").click();
+      await selectWithoutPrint(page);
       await expect(page.locator("#draft .line")).toHaveCount(2);
       await page.route("**/v1/waiter/requests/request-*", route => {
         const call = calls[Number(route.request().url().split("-").at(-1)) - 1];
@@ -325,12 +335,15 @@ for (const outcome of ["REJECTED", "RECORDED"]) {
       await page.locator("#stageBack").click();
       await page.locator("#reconnect").click();
       await expect(page.locator("#resumePending")).toBeHidden();
-      await expect(page.locator("#openTableNumber")).toBeEnabled();
+      await expect(page.locator("#tableNumber")).toBeEnabled();
       await page.reload();
       await expect(page.locator("#tableChooser")).toBeVisible();
-      const saved = page.locator("#draftList button");
+      await page.locator("#tableFilters").getByRole("button", { name: /Sin enviar/ }).click();
+      const saved = page.locator("#otherTables .has-draft");
       await expect(saved).toHaveCount(1);
       await saved.click();
+      await expect(page.locator("#menuCard")).toBeVisible();
+      await page.locator("#reviewOrder").click();
       await expect(page.locator("#draft")).toContainText("Milanesa");
       await expect(page.locator("#draftUnits")).toHaveText(outcome === "REJECTED" ? "2 unidades" : "1 unidad");
       if (outcome === "REJECTED") await expect(page.locator("#draft")).toContainText("Sin sal");
@@ -384,10 +397,11 @@ test("confirmación secundaria envía sin diálogo y el legacy conserva el enví
   const current = await openWaiter(page, true);
   try {
     await page.locator("#tableNumber").fill("12");
-    await page.locator("#openTableNumber").click();
-    await page.locator("#openMenu").click();
-    await page.getByRole("button", { name: "Agregar Milanesa", exact: true }).click();
+    await page.locator("#tableNumber").press("Enter");
+    await expect(page.locator("#menuCard")).toBeVisible();
+    await page.locator(".product-name").filter({ hasText: "Milanesa" }).click();
     await page.locator("#reviewOrder").click();
+    await selectWithoutPrint(page);
     await page.locator("#confirmOnly").click();
     await expect(page.locator("dialog[open]")).toHaveCount(0);
     await expect.poll(() => current.calls.filter((call) => call.method === "waiter.submitBatch").at(-1)?.params?.printMode).toBe("NONE");

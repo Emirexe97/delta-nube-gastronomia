@@ -62,6 +62,11 @@ for (const example of cases) {
         }
         // Chromium can request the icon independently of the page.
         if (method === "GET" && path === "/favicon.ico") return route.fulfill({ status: 204 });
+        // A fresh phone checks for a previous pairing before showing the PIN.
+        if (method === "GET" && path === "/v1/waiter/session" && !pairCount) {
+          expect(req.headers()["x-waiter-invitation"]).toBe(createHash("sha256").update(challengeId).digest("hex"));
+          return route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } });
+        }
         if (method === "POST" && path === "/v1/waiter/pair") {
           expect(req.postDataJSON()).toEqual({ tenantId: "test-store", terminalId: "test-pos", challengeId, pin: "1234" });
           pairCount++;
@@ -109,8 +114,8 @@ for (const example of cases) {
       await page.locator("#pin").fill("1234");
       await page.locator("#pairSubmit").tap();
       await page.locator("#tableNumber").fill("2");
-      await page.locator("#openTableNumber").tap();
-      await page.locator("#openMenu").tap();
+      await page.locator("#tableNumber").press("Enter");
+      await expect(page.locator("#menuCard")).toBeVisible();
       const half = page.getByRole("button", { name: `Mitad y mitad: ${example.first}`, exact: true });
       await half.tap();
       const dialog = page.locator("#itemDialog");
@@ -146,8 +151,9 @@ for (const example of cases) {
       state.menu.halfAndHalfEnabled = false;
       await page.locator("#sessionMenuTrigger").tap();
       await page.locator("#sessionRefresh").tap();
-      await page.locator("#openMenu").tap();
-      await expect(page.getByRole("button", { name: `Agregar ${example.first}`, exact: true })).toBeVisible();
+      await expect(page.locator("#printCard")).toBeVisible();
+      await page.locator("#keepTable").tap();
+      await expect(page.locator(".product-name").filter({ hasText: example.first })).toBeVisible();
       await expect(half).toHaveCount(0);
       expect(pairCount).toBe(1);
       expect(unexpected).toEqual([]);

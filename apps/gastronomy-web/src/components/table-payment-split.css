@@ -1,0 +1,12 @@
+.table-payment-split, .table-payment-history, .table-payment-items { display: grid; gap: 12px; min-width: 0; }
+.table-payment-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
+.table-payment-metrics > span { display: grid; flex: 1 1 100px; gap: 3px; padding: 9px 12px; border: 1px solid #d7dfe3; border-radius: 9px; color: #475569; font-size: 12px; }
+.table-payment-metrics b { color: #173047; font-size: 16px; }
+.table-payment-modes, .table-payment-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.table-payment-actions { justify-content: flex-end; }
+.table-payment-item, .table-payment-history-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border: 1px solid #d7dfe3; border-radius: 9px; padding: 10px; }
+.table-payment-item small, .table-payment-history-row small { display: block; color: #475569; font-size: 12px; }
+.table-payment-history { margin-top: 12px; padding: 12px; border: 1px solid #d7dfe3; border-radius: 10px; }
+.table-payment-history h3 { font-size: 13px; font-weight: 750; }
+.table-payment-split [role="alert"], .table-payment-history [role="alert"] { color: #a11926; font-size: 13px; }
+.table-payment-split [role="status"], .table-payment-history [role="status"] { color: #17613d; font-size: 13px; }
