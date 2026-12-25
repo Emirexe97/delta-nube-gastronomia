@@ -53,6 +53,12 @@ const baselines = [
     failure: 72,
     hash: "fcd03ae5df33b71549f6a19430f41dbb66d9d3a6b14f6ba6c52d68d2a8bfa96c",
   },
+  {
+    version: "0.1.53",
+    schema: 72,
+    failure: null,
+    hash: "a7f9cc43f3babe0debdc53846206a7b1be04deab746cb851c541abe7868805b2",
+  },
 ] as const;
 type Baseline = (typeof baselines)[number];
 const targetVersions = migrations.map((migration) => migration.version);
@@ -208,7 +214,7 @@ async function failMigration(
   profile: string,
   origin: string,
   program: string,
-  failure: Baseline["failure"],
+  failure: NonNullable<Baseline["failure"]>,
 ) {
   const marker = "QA_MIGRATION_" + failure;
   const opts = pilotLaunchOptions(profile, origin, true, program);
@@ -561,7 +567,8 @@ async function upgrade(baseline: Baseline, info: TestInfo) {
     const fromMain = await digest(join(program, "dist/main.js"));
     const toMain = await digest(join(next, "dist/main.js"));
     expect(toMain).not.toBe(fromMain);
-    expect(targetVersions).toContain(baseline.failure);
+    if (baseline.failure !== null) expect(targetVersions).toContain(baseline.failure);
+    else expect(targetVersions).toContain(baseline.schema);
     service = await pilot(profile, clean);
     const { origin, original, replacement } = service;
     const open = async (
@@ -761,7 +768,10 @@ async function upgrade(baseline: Baseline, info: TestInfo) {
       join(scratch, "local-license-config.json"),
     );
     expect(inspect(scratch)).toEqual(initial);
-    await failMigration(scratch, origin, program, baseline.failure);
+    // An update within the same schema has no new migration to interrupt.
+    if (baseline.failure !== null)
+      await failMigration(scratch, origin, program, baseline.failure);
+    else expect(inspect(scratch).migrations).toEqual(targetVersions);
     const recovered = await open(scratch, program, current);
     expect(
       await recovered.evaluate(() => window.gastronomy.getLicenseStatus()),
