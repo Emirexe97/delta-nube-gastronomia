@@ -11,6 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type AddressInfo } from "node:net";
 
+// This suite injects lost responses with page.route. The installed service
+// worker is exercised separately against a real outage in waiter-offline-pos.
+test.use({ serviceWorkers: "block" });
+
 test("QR sin impresora, tandas con y sin comandero y revocación", async ({
   page: phone,
 }, testInfo) => {

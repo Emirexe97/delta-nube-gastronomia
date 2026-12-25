@@ -16,6 +16,7 @@ import { verifyWebSiteTicket, verifyWaiterTicket } from "@gastronomy/web-orders/
 import { createTenantStorefront } from "./tenant-storefront.js";
 import { WaiterRelay } from "./waiter-relay.js";
 import { waiterHtml } from "./waiter-page.js";
+import { handleWaiterPwa } from "./waiter-pwa.js";
 import { LOGO_JPEG_LIMITS, PRODUCT_PHOTO_JPEG_LIMITS, parseBannerDataUrl } from "./banner-image.js";
 import { acceptMobilePreview, mobilePreviewCache } from "./mobile-preview.js";
 
@@ -231,6 +232,8 @@ export function createOrdersServer(options: OrdersServerOptions): {
         url.origin !== "http://orders.local"
       )
         error(400, "bad_request");
+      if (waiterRelay && waiterPublicBaseUrl &&
+          handleWaiterPwa(req, res, url, waiterPublicBaseUrl, waiterHtml)) return;
       if (waiterRelay && await waiterRelay.handle(req, res, url.pathname, req.method ?? "GET")) return;
       if (tenantStorefront && options.provisioning) {
         const handled = await tenantStorefront.handle(

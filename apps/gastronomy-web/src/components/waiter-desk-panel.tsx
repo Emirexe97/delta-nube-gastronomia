@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Card, Field, HelpTip, Select } from "@gastronomy/ui";
-import type { BootstrapDto } from "@gastronomy/contracts";
+import type { BootstrapDto, WaiterIssue, WaiterContact } from "@gastronomy/contracts";
 import { humanError } from "../lib";
 import { isDemoMode } from "../demo/install-demo";
 
@@ -225,18 +225,22 @@ export function WaiterDeskPanel({
       {(isDemoMode || (status.data && !status.data.sessions.length)) && (
         <p className="text-xs">Ningún teléfono vinculado.</p>
       )}
-      <div className="max-h-56 space-y-3 overflow-y-auto overscroll-contain">
+      <div className="max-h-80 divide-y divide-slate-200 overflow-y-auto overscroll-contain" aria-label="Estado de teléfonos">
         {status.data?.sessions.map((s) => (
           <div
             key={s.id}
-            className="flex items-center justify-between gap-3 text-sm"
+            className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
           >
-            <span>
-              {s.name}{s.allowTablePayments ? " · cobros habilitados" : ""} ·{" "}
-              {s.expiresAt === null
-                ? "hasta el cierre de caja"
-                : `hasta ${clock(s.expiresAt)}`}
-            </span>
+            <div className="min-w-0 space-y-1">
+              <div>
+                <strong>{s.name}</strong>{s.allowTablePayments ? " · cobros habilitados" : ""} ·{" "}
+                {s.expiresAt === null ? "hasta el cierre de caja" : `hasta ${clock(s.expiresAt)}`}
+              </div>
+              <WaiterContactStatus contact={s.contact} relayAvailable={
+                !status.isError && !status.data?.relayFailed && !!status.data?.relayLastCheckedAt &&
+                Date.now() - Date.parse(status.data.relayLastCheckedAt) < 15000
+              } />
+            </div>
             <Button
               variant="secondary"
               disabled={!!busy}
@@ -262,4 +266,30 @@ function clock(value: string) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+const issueLabels: Record<WaiterIssue, string> = {
+  network: "Conexión del teléfono", box: "Caja no disponible", busy: "Servicio ocupado",
+  timeout: "Tiempo de espera agotado", session: "Sesión no disponible", storage: "Almacenamiento local",
+};
+
+function WaiterContactStatus({ contact, relayAvailable }: {
+  contact?: WaiterContact;
+  relayAvailable: boolean;
+}) {
+  const age = contact ? Math.max(0, Math.floor((Date.now() - Date.parse(contact.lastContactAt)) / 1000)) : null;
+  const [label, tone] = !relayAvailable ? ["Caja sin contacto con el servicio", "bg-red-50 text-red-800"] :
+    age === null ? ["Sin informe del teléfono", "bg-slate-100 text-slate-700"] :
+    age <= 50 ? ["Contacto reciente", "bg-emerald-50 text-emerald-800"] :
+      ["Sin señal reciente o app en segundo plano", "bg-amber-50 text-amber-900"];
+  return <div className="space-y-1 text-xs text-slate-600">
+    <div className="flex flex-wrap items-center gap-2">
+      <span className={`rounded-md px-2 py-1 font-semibold ${tone}`}>{label}</span>
+      {age !== null && <span>Último contacto hace {age < 60 ? `${age} s` : `${Math.floor(age / 60)} min`}</span>}
+      {contact && <span className={contact.pendingCount ? "font-semibold text-amber-900" : ""}>
+        {contact.pendingCount === 1 ? "1 envío pendiente" : `${contact.pendingCount} envíos pendientes`} al último informe
+      </span>}
+    </div>
+    {contact?.lastIssue && <p>Última interrupción: {issueLabels[contact.lastIssue]}{contact.lastIssueAt ? ` · ${new Date(contact.lastIssueAt).toLocaleString("es-AR")}` : ""}</p>}
+  </div>;
 }

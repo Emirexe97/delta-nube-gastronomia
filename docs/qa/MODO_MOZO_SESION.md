@@ -1,5 +1,20 @@
 # Modo Mozo: continuidad del turno
 
+## PWA y continuidad · validación local, sin publicar
+
+Pruebas sobre perfiles descartables. No se usaron datos de caja real, impresora física ni el sitio público. No se agregó transporte directo por Wi-Fi.
+
+Resultados acumulados, sin sumar repeticiones: typecheck y build correctos en 11 paquetes, 110 pruebas del servicio, 40 de base de datos y escritorio, 1 circuito de integración con pérdida de confirmación y 98 recorridos por motor (Chromium y WebKit). Los motores de escritorio no reemplazan la prueba en celulares físicos.
+
+- `waiter-pwa.spec.ts`: servicio local, instalación del worker, caché de seis recursos públicos y reapertura de `/waiter` y `/waiter/` al cortar las conexiones del servidor. La API, las invitaciones y Cajero quedan fuera de la caché.
+- `waiter-stability.spec.ts`: corte durante consultas, 503, dos mesas, respuesta perdida, cancelación, turno cambiado, sesión revocada y recuperación. Antes de cerrar, esperar **Guardado en este teléfono**: aceptar el diálogo todavía no confirma el guardado.
+- `waiter-offline-pos.spec.ts`: con indicador de app instalada simulado, QR emitido por la caja de laboratorio, PIN, cierre del móvil, reapertura sin servicio, otra mesa y recuperación. Comprobar una comanda de la mesa 41, el borrador de la 42 y la incidencia en Accesos activos. La impresora es simulada.
+- Los recorridos antiguos `waiter-mobile` y `waiter-shift-continuity` bloquean el worker sólo para interceptar respuestas perdidas con Playwright. Los recorridos PWA lo dejan activo y cortan el transporte en el servidor.
+
+Para repetir: `pnpm typecheck`, `pnpm build`, `pnpm --filter @gastronomy/orders-service test` y `pnpm exec playwright test waiter-stability.spec.ts waiter-pwa.spec.ts waiter-offline-pos.spec.ts --browser=chromium`. Repetir con `--browser=webkit`. El circuito con caja requiere los módulos nativos de Electron.
+
+**Pendiente antes del despliegue:** instalar desde un origen HTTPS de prueba en Android y iPhone físicos. Comprobar la vinculación desde el ícono, suspensión y reapertura, cambio de red, corte superior a un minuto, revisión desde Salón y una sola impresión física. No asumir que el sistema entrega pedidos con la app cerrada.
+
 ## Carta directa · 24/12/2026, 20:47:16 ART
 
 Se publicó `mozo-directo-131c841a9e45-20261224-r1` únicamente para GET/HEAD de `/waiter` y `/waiter/`. Se validó que el único cambio en las rutas del proxy fuera la carpeta de HTML y su CSP. El servicio de personal y el proxy mantuvieron sus tiempos de inicio, Cajero siguió en `93fb8343cf68` y los 35 controles HTTPS durante el cambio devolvieron 200. La sesión sin credenciales sigue respondiendo 401 sin emitir cookies.

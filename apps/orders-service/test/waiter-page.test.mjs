@@ -310,17 +310,19 @@ test("manual status guidance focuses and reveals the visible result with reduced
 test("manual pending lookup guides to result, background lookup does not scroll and concurrent clicks do not requery", async () => {
   const match = waiterHtml.match(/async function checkPending\(reveal = false\) \{([\s\S]*?)\n        \}\n        el\('checkPending'\)/);
   assert.ok(match);
-  const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'updateBatch', 'revealOrderStatus',
-    `let checkingPending = false, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
+  const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'batchReply', 'revealOrderStatus', 'markOnline',
+    `let checkingPending = false, busy = false, activeCheck, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
   let queries = 0, reveals = 0, updates = 0, resolveRpc;
   const response = new Promise(resolve => { resolveRpc = resolve; });
   const check = create(() => ({ requestId: 'same-order' }), () => {}, () => ({}), () => {},
-    () => { queries++; return response; }, () => { updates++; }, () => { reveals++; });
+    () => { queries++; return response; }, (record, result) => {
+      assert.equal(record.requestId, result.requestId); updates++;
+    }, () => { reveals++; }, () => {});
   const first = check(true);
   await check(true);
   assert.equal(queries, 1);
   assert.equal(reveals, 1);
-  resolveRpc({ status: 'PENDING_REVIEW' }); await first;
+  resolveRpc({ requestId: 'same-order', status: 'PENDING_REVIEW' }); await first;
   assert.equal(reveals, 2); assert.equal(updates, 1);
   await check();
   assert.equal(queries, 2); assert.equal(reveals, 2);
@@ -328,8 +330,8 @@ test("manual pending lookup guides to result, background lookup does not scroll 
 
 test("failed lookup releases pending controls and still reveals feedback", async () => {
   const match = waiterHtml.match(/async function checkPending\(reveal = false\) \{([\s\S]*?)\n        \}\n        el\('checkPending'\)/);
-  const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'updateBatch', 'revealOrderStatus',
-    `let checkingPending = false, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
+  const create = new Function('pending', 'showPending', 'el', 'render', 'rpc', 'batchReply', 'revealOrderStatus',
+    `let checkingPending = false, busy = false, activeCheck, pendingTimer, pendingDelay; let oldShiftNotFoundId = ''; return async function(reveal = false) { ${match[1]} };`);
   let queries = 0, reveals = 0; const messages = [];
   const check = create(() => ({ requestId: 'same-order' }), title => messages.push(title), () => ({}), () => {},
     async () => { queries++; throw new Error('not_found'); }, () => { throw new Error('must not accept'); }, () => { reveals++; });

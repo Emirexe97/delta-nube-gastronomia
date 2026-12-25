@@ -6,7 +6,9 @@ test("turno compartido: corte, recuperación por QR, denegaciones transitorias, 
   test.setTimeout(120_000);
   const lab = await localLab();
   const { pos, origin } = lab;
-  const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+  // Use direct routing for deliberate 401s and lost recovery responses.
+  // waiter-offline-pos covers the controlled PWA with the same real relay.
+  const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block" as const };
   const deviceA = await browser.newContext(mobile);
   const deviceB = await browser.newContext(mobile);
   let pairs = 0;

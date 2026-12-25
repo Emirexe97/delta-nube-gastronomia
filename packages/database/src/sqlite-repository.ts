@@ -411,6 +411,8 @@ function withoutAuthorizerPin<T extends { authorizerPin?: string }>({authorizerP
 }
 
 export class SqliteGastronomyRepository implements GastronomyRepository {
+  // Operational telemetry only: never persist bearer tokens or free-form diagnostics.
+  private readonly waiterContacts = new Map<string, import("@gastronomy/contracts").WaiterContact>();
   readonly db: SqliteDatabase;
   readonly qrPayments: QrLedger;
   private readonly adminUserId = "user-admin";
@@ -764,6 +766,30 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     };
   }
 
+  /** Lightweight, shift-bound presence report; no menu, orders or customer data. */
+  recordWaiterHeartbeat(token: string, input: { pendingCount: number; lastIssue?: string; lastIssueAt?: string }) {
+    const issues = ["network", "box", "busy", "timeout", "session", "storage"];
+    if (!Number.isSafeInteger(input.pendingCount) || input.pendingCount < 0 || input.pendingCount > 10000 ||
+        (input.lastIssue !== undefined && !issues.includes(input.lastIssue)) ||
+        (input.lastIssueAt !== undefined && (!input.lastIssue || typeof input.lastIssueAt !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(input.lastIssueAt) ||
+          !Number.isFinite(Date.parse(input.lastIssueAt)) || Date.parse(input.lastIssueAt) > Date.now() + 300000 ||
+          Date.parse(input.lastIssueAt) < Date.now() - 7 * 86400000)))
+      throw Object.assign(new Error("Informe de contacto inválido."), { code: "invalid_heartbeat" });
+    const session = this.requireWaiterSession(token);
+    const serverNow = nowIso();
+    const key = String(session.tokenHash);
+    const previous = this.waiterContacts.get(key);
+    const issueAt = input.lastIssue ? input.lastIssueAt ?? serverNow : undefined;
+    const latest = issueAt && (!previous?.lastIssueAt || Date.parse(issueAt) >= Date.parse(previous.lastIssueAt));
+    this.waiterContacts.set(key, {
+      lastContactAt: serverNow, pendingCount: input.pendingCount,
+      ...(latest ? { lastIssue: input.lastIssue as import("@gastronomy/contracts").WaiterIssue, lastIssueAt: issueAt }
+        : previous?.lastIssue ? { lastIssue: previous.lastIssue, lastIssueAt: previous.lastIssueAt } : {}),
+    });
+    return { cashSessionId: String(session.cash_session_id), waiterId: String(session.user_id), serverNow };
+  }
+
   /** The live table selector does not need a fresh copy of the menu. */
   getWaiterTableState(token: string) {
     const session = this.requireWaiterSession(token);
@@ -775,6 +801,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     const collections = this.tableCollections(tables.map(t => t.open_order_id));
     return {
       waiterTableWorkflow: true,
+      waiterHeartbeat: true,
       collectionTracking: true,
       serverNow: nowIso(),
       waiter: { id: String(session.user_id), name: String(session.full_name) },
@@ -822,6 +849,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     const hash = createHash("sha256").update(token).digest("hex");
     this.db.prepare("UPDATE waiter_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL")
       .run(nowIso(), hash);
+    this.waiterContacts.delete(hash);
   }
 
   listWaiterDevices(mode: "WAITER" | "CASHIER" = "WAITER") {
@@ -830,7 +858,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     return (this.db.prepare(`SELECT s.token_hash AS id,u.full_name AS name,s.expires_at AS expiresAt,s.expires_on_cash_close,s.allow_table_payments FROM waiter_sessions s
       JOIN users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id JOIN cash_sessions cs ON cs.id=s.cash_session_id
       WHERE s.revoked_at IS NULL AND (s.expires_on_cash_close=1 OR s.expires_at>?) AND u.active=1 AND s.mode=? AND ${mode === "WAITER" ? "r.code='WAITER'" : cashierRoleSql} AND cs.status='OPEN' ORDER BY s.created_at DESC`).all(nowIso(), mode) as Row[])
-      .map((row) => ({ id: String(row.id), name: String(row.name), ...(flag(row.allow_table_payments) ? { allowTablePayments: true } : {}), expiresAt: flag(row.expires_on_cash_close) ? null : String(row.expiresAt) }));
+      .map((row) => ({ id: String(row.id), name: String(row.name), ...(mode === "WAITER" && this.waiterContacts.has(String(row.id)) ? { contact: this.waiterContacts.get(String(row.id))! } : {}), ...(flag(row.allow_table_payments) ? { allowTablePayments: true } : {}), expiresAt: flag(row.expires_on_cash_close) ? null : String(row.expiresAt) }));
   }
 
   /** Lightweight authoritative scope for the outbound waiter worker. */
@@ -842,11 +870,13 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   revokeWaiterDevice(sessionId: string) {
     assertPermission(this.currentUser().permissions, "settings.manage");
     this.db.prepare("UPDATE waiter_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL").run(nowIso(), sessionId);
+    this.waiterContacts.delete(sessionId);
   }
 
   resetWaiterAccess() {
     assertPermission(this.currentUser().permissions, "settings.manage");
     const timestamp = nowIso();
+    this.waiterContacts.clear();
     this.db.transaction(() => {
       this.db.prepare("UPDATE waiter_sessions SET revoked_at=? WHERE revoked_at IS NULL").run(timestamp);
       this.db.prepare("DELETE FROM waiter_challenges").run();
@@ -3072,6 +3102,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           // Revoke in the same transaction as closing: failed closure rolls back
           // both operations, and a future shift cannot revive these credentials.
           this.db.prepare("UPDATE waiter_sessions SET revoked_at=? WHERE cash_session_id=? AND revoked_at IS NULL").run(closedAt, session.id);
+          this.waiterContacts.clear();
           this.db.prepare("DELETE FROM waiter_challenges WHERE cash_session_id=?").run(session.id);
           this.db
             .prepare(

@@ -44,6 +44,8 @@ export async function localLab() {
     ],
   });
   const accepted: number[] = [];
+  let relayOutage = false;
+  service.server.on("connection", socket => { if (relayOutage) socket.destroy(); });
   const rejected: {
     waiter: number;
     table?: number;
@@ -182,6 +184,10 @@ export async function localLab() {
       accepted,
       rejected,
       dbFile: join(dir, "gastronomy.sqlite"),
+      setRelayOutage(value: boolean) {
+        relayOutage = value;
+        if (value) service.server.closeAllConnections();
+      },
       slips: () => app!.evaluate(({ app }) => (app as any).__qaSlips as Slip[]),
     };
   } catch (error) {

@@ -1,5 +1,14 @@
+export type WaiterIssue = "network" | "box" | "busy" | "timeout" | "session" | "storage";
+export interface WaiterContact {
+  lastContactAt: string;
+  pendingCount: number;
+  lastIssue?: WaiterIssue;
+  lastIssueAt?: string;
+}
+
 export interface WaiterDevice {
   allowTablePayments?: boolean;
+  contact?: WaiterContact;
   id: string;
   name: string;
   /** null means valid until the current cash session closes or is revoked. */
@@ -12,6 +21,8 @@ export interface WaiterDeskStatus {
   printerReady: boolean;
   sessions: WaiterDevice[];
   connectionError: string | null;
+  relayLastCheckedAt?: string | null;
+  relayFailed?: boolean;
 }
 
 export interface DelayedWaiterBatch {

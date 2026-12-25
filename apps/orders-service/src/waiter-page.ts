@@ -1,6 +1,8 @@
 import { sharedThemeCss } from '@gastronomy/ui/theme';
 import { waiterRedesignCss } from './waiter-redesign-style.ts';
 import { waiterSplitHtml, waiterSplitScript } from './waiter-split.ts';
+import { waiterContinuityScript } from './waiter-continuity.ts';
+import { waiterPwaHead, waiterPwaControls, waiterPwaScript } from './waiter-pwa.ts';
 
 /** Mobile-first companion UI. Resumable access uses an HttpOnly cookie; the
  * browser never writes a PIN or bearer token to localStorage. */
@@ -11,6 +13,7 @@ export const waiterHtml = String.raw`<!doctype html>
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="color-scheme" content="light" />
     <title>Comandas</title>
+    ${waiterPwaHead}
     <style>
       ${sharedThemeCss}
       :root { font: 16px var(--dn-font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif); color: var(--dn-color-text); background: var(--dn-color-background); }
@@ -253,6 +256,16 @@ export const waiterHtml = String.raw`<!doctype html>
         overflow-wrap: anywhere;
       }
       ${waiterRedesignCss}
+      #connection[data-state="retry"]::before { background: #ffd065; }
+      #connection[data-state="offline"]::before { background: #ff9389; }
+      #networkNotice { padding: 10px 12px; border-left: 4px solid #b45309; background: #fff7e6; color: #733810; margin-bottom: 12px; border-radius: 8px; font-size: 14px; line-height: 1.4; }
+      #networkNotice button { width: 100%; margin-top: 6px; }
+      #morePending { display: grid; gap: 6px; }
+      #morePending button, #resumePending { margin-bottom: 8px; width: 100%; white-space: normal; }
+      #queueOffline { grid-column: 1 / -1; width: 100%; background: #88450d; color: white; white-space: normal; }
+      #otherTables .has-pending { background: #fff6dd; border-color: #c87616; color: #713d03; }
+      #inviteLink { width: 100%; min-width: 0; }
+      #inviteBox { margin-top: 12px; }
     </style>
   </head>
   <body>
@@ -287,8 +300,19 @@ export const waiterHtml = String.raw`<!doctype html>
         </form>
         <div id="pairMessage" class="status" role="status" aria-live="polite" tabindex="-1" hidden></div>
         <button id="retrySession" type="button" hidden>Reintentar conexión</button>
+        <div id="startInstall" hidden>${waiterPwaControls}</div>
+        <details id="inviteBox" hidden>
+          <summary>Vincular desde la app instalada</summary>
+          <p class="muted">Con la cámara del teléfono, copiá el enlace de un QR nuevo de caja sin abrirlo. Pegalo acá y luego ingresá tu PIN. No compartas el enlace.</p>
+          <form id="inviteForm"><label for="inviteLink">Enlace del QR de caja</label>
+            <input id="inviteLink" type="password" autocomplete="off" maxlength="1200" required />
+            <button type="submit" class="secondary">Continuar con el QR</button>
+          </form>
+        </details>
       </section>
       <section id="app" hidden>
+        <div id="networkNotice" role="status" hidden><span id="networkText"></span></div>
+        <div id="deliveryNotice" class="status" role="status" hidden></div>
         <div id="appMessage" class="status" role="status" tabindex="-1" hidden></div>
         <div id="printCard" class="card" tabindex="-1" hidden>
           <h2 id="receiptTitle">Último envío</h2>
@@ -301,6 +325,7 @@ export const waiterHtml = String.raw`<!doctype html>
         <div id="tableChooser" class="card">
           <div class="stage-heading"><h2 tabindex="-1" id="tablesTitle">Elegí una mesa</h2><p class="muted" id="tablesHint"></p></div>
           <button type="button" id="resumePending" hidden>Ver seguimiento</button>
+          <div id="morePending" hidden></div>
           <section id="savedDrafts" aria-labelledby="draftsTitle" hidden>
             <h3 id="draftsTitle">Pedidos sin enviar</h3>
             <div id="draftList"></div>
@@ -342,6 +367,7 @@ export const waiterHtml = String.raw`<!doctype html>
             <button id="checkPending" type="button">Ver estado</button>
             <button id="retryPending" type="button" hidden>Volver a intentar</button>
             <button id="closeOldPending" class="secondary" type="button" hidden>Quitar aviso anterior</button>
+            <button id="undoOffline" class="secondary" type="button" hidden>Volver a borrador</button>
           </div>
         </div>
         <div class="card" id="tableCard" hidden>
@@ -385,6 +411,9 @@ export const waiterHtml = String.raw`<!doctype html>
     <dialog id="sessionDialog" aria-labelledby="sessionTitle">
       <p class="eyebrow">Modo mozo · Sesión</p><h2 id="sessionTitle">Mi sesión</h2><p class="muted" id="sessionExpiry"></p>
       <p class="muted" id="recoveryStatus"></p>
+      <p class="muted" id="offlineReady"></p>
+      <p class="muted" id="offlineShell"></p>
+      ${waiterPwaControls}
       <button id="sessionRefresh" type="button" class="secondary">Actualizar conexión</button>
       <details><summary>Ayuda del modo mozo</summary><p>Elegí una mesa, sumá productos desde la carta y revisá el pedido antes de confirmar. Podés volver a Mesas y retomar cada borrador en este teléfono. Si un envío queda pendiente, consultá su estado sin volver a cargarlo.</p></details>
       <button id="logout" class="secondary" type="button">Desvincular este dispositivo</button>
@@ -437,6 +466,7 @@ export const waiterHtml = String.raw`<!doctype html>
       <button id="reviewOrder" type="button" hidden>Ver pedido <span id="reviewUnits"></span></button>
       <button id="send" type="button">Enviar pedido</button>
       <button id="confirmOnly" class="secondary" type="button" hidden disabled>Confirmar sin imprimir</button>
+      <button id="queueOffline" type="button" hidden>Enviar cuando vuelva la conexión</button>
       </div>
     </div>
     <script>
@@ -600,7 +630,7 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         // A single receipt per browser. Do not store a PIN, bearer or raw
         // signing secret. IDB can be unavailable or blocked by an old tab.
-        function receiptStore(action) {
+        function receiptStore(action, key = 'current') {
           return new Promise(resolve => {
             let done = false, db;
             const finish = value => {
@@ -617,7 +647,7 @@ export const waiterHtml = String.raw`<!doctype html>
                 try {
                   const tx = db.transaction('device', 'readwrite');
                   const store = tx.objectStore('device');
-                  const read = store.get('current');
+                  const read = store.get(key);
                   read.onsuccess = () => {
                     if (done) return;
                     try { action?.(store, read.result); } catch { tx.abort(); }
@@ -711,7 +741,8 @@ export const waiterHtml = String.raw`<!doctype html>
           },
           errorText = (e) =>
             e && typeof e === 'object' ? e.message || e.code || 'Error' : String(e || 'Error'),
-          waitRequest = async (id, signal) => {
+          waitRequest = async (id, signal, bounded) => {
+            const started = Date.now();
             for (let i = 0; i < 120; i++) {
               const r = await request('/requests/' + encodeURIComponent(id), { signal, headers: { Prefer: 'wait=3' } });
               if (r.status === 'completed') {
@@ -730,6 +761,9 @@ export const waiterHtml = String.raw`<!doctype html>
                 throw e;
               }
               if (r.status === 'expired') throw new Error(errorText(r.error) || r.status);
+              // A reachable intermediary can keep saying "pending" long after
+              // the POS stopped polling. Break out to the offline scratchpad.
+              if (bounded && Date.now() - started >= 7000) throw new Error('request_timeout');
               await new Promise((resolve) => setTimeout(resolve, 1000));
             }
             throw new Error('request_timeout');
@@ -748,7 +782,8 @@ export const waiterHtml = String.raw`<!doctype html>
             throw new Error('request_timeout');
           },
           rpc = async (method, params = {}, stableId = newRequestId(), signal) => {
-            if (checkingAccess && ['waiter.submitBatch', 'waiter.reprintTable', 'waiter.tablePayment'].includes(method))
+            if ((checkingAccess || !verifiedTurn || !boxReachable || offlineMode) &&
+                ['waiter.submitBatch', 'waiter.reprintTable', 'waiter.tablePayment'].includes(method))
               throw new Error('Esperá a que caja confirme tu sesión.');
             const version = accessVersion;
             const live = () => version === accessVersion && !signal?.aborted;
@@ -758,7 +793,7 @@ export const waiterHtml = String.raw`<!doctype html>
                 method: 'POST', signal,
                 body: JSON.stringify({ requestId: stableId, method, params }),
               });
-              return await waitRequest(queued.requestId, signal);
+              return await waitRequest(queued.requestId, signal, method.startsWith('waiter.get') || method === 'waiter.submitBatch');
             };
             try {
               return method === 'waiter.getState' ? await readWithAuthCheck(submit, live) : await submit();
@@ -846,18 +881,22 @@ export const waiterHtml = String.raw`<!doctype html>
           return true;
         }
         function showMissingCredential() {
+          el('pairing').append(el('retrySession'));
           const ended = safeGet(sessionStorage, ENDED_KEY);
           if (ended && !device) { endAccess(ended, false); return; }
           el('connection').textContent = 'Verificando acceso';
           el('pairing').hidden = false;
           el('pairForm').hidden = true; el('pairGuide').hidden = true;
           el('retrySession').hidden = false;
-          setMsg('pairMessage', device
+          setMsg('pairMessage', inStandalone && !device
+            ? 'Si ya ingresaste en esta app, vamos a reintentar. Si es tu primer ingreso, pegá el enlace del QR de caja en «Vincular desde la app instalada».'
+            : device
             ? 'Todavía no pudimos verificar este teléfono. Vamos a reintentar. Usá el mismo navegador y permití las cookies. Si borraste los datos del sitio, pedí una vinculación en caja.'
             : 'Si ya ingresaste, volvé al navegador donde abriste Comandas. Vamos a reintentar. Si es tu primer ingreso, escaneá el QR de caja.', 'warn');
           scheduleResume();
         }
         function endAccess(message, forget = true) {
+          stopContinuity(forget);
           accessVersion++;
           canDiscoverSession = false;
           if (forget && (!device?.generation || readDevice()?.generation === device.generation)) {
@@ -887,7 +926,12 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         window.addEventListener('storage', e => {
           if (e.key === DEVICE_KEY && !challengeId && deviceWasReplaced()) replaceTab();
-          if (e.key !== PENDING_KEY || !state?.waiterTableWorkflow || busy || checkingPending) return;
+          if (!state?.waiterTableWorkflow || !e.key || (e.key !== pendingBase && !e.key.startsWith(pendingPrefix))) return;
+          if (e.key !== PENDING_KEY) {
+            if (storedRecord(e.key)?.tableId !== draft.tableId) { renderFollowUps(); return; }
+            PENDING_KEY = e.key;
+          }
+          if (busy || checkingPending) return;
           if (pending()) {
             el('retryPending').hidden = true;
             if (el('printDialog').open) el('printDialog').close();
@@ -905,6 +949,7 @@ export const waiterHtml = String.raw`<!doctype html>
         const parkedDrafts = new Map();
         const emptyDraft = (tableId = '') => ({ tableId, expectedOrderId: null, lines: [] });
         let draft = emptyDraft(), pendingOverview = false, draftUnsaved = false, savedSnapshot = null;
+        ${waiterContinuityScript}
         function loadDraft() {
           parkedDrafts.clear();
           savedSnapshot = safeGet(localStorage, DRAFT_KEY);
@@ -929,6 +974,7 @@ export const waiterHtml = String.raw`<!doctype html>
             return true;
           } catch {
             draftUnsaved = true;
+            incident('storage');
             setMsg(
               'appMessage',
               'No se pudo guardar el borrador en este dispositivo. No cierres la pestaña.',
@@ -947,6 +993,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (el('categoryDialog').open) el('categoryDialog').close();
           if (el('itemDialog').open) el('itemDialog').close();
           draft = loadDraft();
+          selectPendingKey(draft.tableId, true);
           draftUnsaved = false;
           pendingOverview = false;
           workView = draft.lines.length ? 'review' : 'catalog';
@@ -957,6 +1004,8 @@ export const waiterHtml = String.raw`<!doctype html>
         function switchDraft(id) {
           if (draft.tableId && draft.lines.length) parkedDrafts.set(draft.tableId, draft);
           draft = parkedDrafts.get(id) || emptyDraft(id);
+          selectPendingKey(id);
+          pendingOverview = false;
           parkedDrafts.delete(id);
           workView = 'catalog';
           printChoice = 'ADDED';
@@ -1195,7 +1244,7 @@ export const waiterHtml = String.raw`<!doctype html>
             if (el('itemDialog').open) el('itemDialog').close();
           }
         }
-        async function loadTable(snapshot, delay = 1000) {
+        async function loadTable(snapshot, delay = 1000, probe = false) {
           clearTimeout(tableTimer);
           const id = draft.tableId, version = ++detailVersion;
           tableDetail = null; tableError = '';
@@ -1205,12 +1254,21 @@ export const waiterHtml = String.raw`<!doctype html>
             render();
             return;
           }
+          if (!snapshot && !probe && (!boxReachable || offlineMode)) {
+            tableDetail = offlineDetail();
+            render();
+            return;
+          }
           if (!snapshot) render();
           try {
             const result = snapshot || await rpc('waiter.getTable', { tableId: id });
             if (version !== detailVersion || draft.tableId !== id || !state) return;
             if (!result || result.tableId !== id || !Array.isArray(result.items)) throw new Error();
             tableDetail = result;
+            if (verifiedTurn) {
+              lastPrinter = !!result.canPrint;
+              if (!checkingAccess && !offlineMode) markOnline();
+            }
             const table = state.tables.find((t) => String(t.id) === id);
             if (table) table.openOrderId = result.orderId || null;
           } catch (error) {
@@ -1218,12 +1276,16 @@ export const waiterHtml = String.raw`<!doctype html>
             if (error.definitive) {
               tableError = 'No se pudo abrir esta mesa. Revisá la asignación en caja.';
             } else {
+              if (networkFailure(error) || isBusyResponse(error)) {
+                markUnavailable(error, !isBusyResponse(error));
+                if (!isBusyResponse(error) && !checkingAccess && verifiedTurn) tableDetail = offlineDetail();
+              }
               tableError = isBusyResponse(error)
                 ? 'Caja está ocupada. Volvemos a consultar la mesa en unos segundos.'
                 : 'No pudimos conectar con caja. Vamos a volver a consultar la mesa.';
               tableTimer = setTimeout(() => {
-                if (version === detailVersion && state && draft.tableId === id && !document.hidden && boxReachable && !pending())
-                  void loadTable(null, Math.min(15000, delay * 2));
+                if (version === detailVersion && state && draft.tableId === id && !document.hidden && !offlineMode && !pending())
+                  void loadTable(null, Math.min(15000, delay * 2), true);
               }, retryDelay(error, delay));
             }
           }
@@ -1234,7 +1296,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (pending()) return pendingOverview ? 'tables' : 'status';
           if (!draft.tableId) return 'tables';
           if (workView === 'done' && !draft.lines.length && !el('printCard').hidden) return 'done';
-          if (draft.lines.length && (workView === 'review' || tableError ||
+          if (draft.lines.length && (workView === 'review' || (tableError && !tableDetail?.localOnly) ||
               (tableDetail && (tableDetail.orderId || null) !== draft.expectedOrderId))) return 'review';
           return !tableDetail ? 'detail' : 'catalog';
         }
@@ -1277,7 +1339,8 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         function renderTableTiles(container, tables, locked, modern) {
           const enabled = collectionEnabled(state);
-          const signature = tables.map(t => [t.id, t.number, t.name, t.label, t.openOrderId, t.servedByMe, t.collection, parkedDrafts.has(String(t.id))]);
+          const tracked = new Set(pendingRecords().map(item => item.record.tableId));
+          const signature = tables.map(t => [t.id, t.number, t.name, t.label, t.openOrderId, t.servedByMe, t.collection, parkedDrafts.has(String(t.id)), tracked.has(String(t.id))]);
           renderIfChanged(container, JSON.stringify([modern, enabled, signature]), () => {
             const focusedId = container.contains(document.activeElement) ? document.activeElement?.dataset.tableId : null;
             container.replaceChildren(...tables.map(t => {
@@ -1293,7 +1356,8 @@ export const waiterHtml = String.raw`<!doctype html>
                 number.textContent = t.number == null ? name : String(t.number);
                 copy.className = 'table-copy';
                 const mine = !!(t.servedByMe && t.openOrderId);
-                const hasDraft = parkedDrafts.has(String(t.id));
+                const hasPending = tracked.has(String(t.id));
+                const hasDraft = parkedDrafts.has(String(t.id)) && !hasPending;
                 const collectionState = tableCollectionState(t, enabled);
                 const labels = { FREE: 'Libre', OCCUPIED: 'Ocupada', DUE: 'Por cobrar', PARTIAL: 'Pago parcial', PAID: 'Cobrada' };
                 const status = enabled ? labels[collectionState] : hasDraft ? 'Sin enviar' : mine ? 'Mi mesa' : t.openOrderId ? 'Con pedido' : 'Sin pedido';
@@ -1303,8 +1367,9 @@ export const waiterHtml = String.raw`<!doctype html>
                 b.classList.toggle('has-order', !!t.openOrderId);
                 b.classList.toggle('is-mine', mine);
                 b.classList.toggle('has-draft', hasDraft);
+                b.classList.toggle('has-pending', hasPending);
                 if (t.number != null && name !== 'Mesa ' + t.number && name !== String(t.number)) title.textContent = name;
-                sub.textContent = status;
+                sub.textContent = hasPending ? 'Ver seguimiento' : status;
                 copy.append(title, sub);
                 if (enabled && t.collection && ['DUE', 'PARTIAL', 'PAID'].includes(collectionState)) {
                   const amounts = document.createElement('small');
@@ -1448,23 +1513,21 @@ export const waiterHtml = String.raw`<!doctype html>
           const units = quantity + (quantity === 1 ? ' unidad' : ' unidades');
           el('draftUnits').textContent = units;
           const record = modern && pending();
+          el('undoOffline').hidden = !record?.queuedOffline || record.expectedCashSessionId !== state.cashSessionId;
           const pendingTable = record && state.tables?.find(t => String(t.id) === String(record.tableId));
           const contextName = record ? (pendingTable?.name || pendingTable?.label || (pendingTable?.number != null ? 'Mesa ' + pendingTable.number : 'Pedido pendiente')) : tableName;
           el('stageTable').textContent = contextName;
           el('stageContext').hidden = !modern || stage === 'tables';
           el('stageBack').textContent = stage === 'review' && !el('addMore').hidden ? '‹ Carta' : '‹ Mesas';
           if (modern) el('pendingCard').hidden = stage !== 'status';
-          el('resumePending').hidden = !record;
-          el('resumePending').textContent = 'Ver seguimiento · ' + contextName;
-          el('tablesHint').textContent = record
-            ? 'Hay un envío pendiente. Comprobá su estado antes de abrir otra mesa.'
-            : modern ? '' : 'Elegí la mesa que vas a atender.';
-          el('tablesHint').hidden = modern && !record;
+          if (modern && stage === 'tables') renderFollowUps();
+          else el('resumePending').hidden = true;
           el('dockTable').textContent = contextName;
           el('dockCount').textContent = stage === 'catalog' ? 'Sin enviar' : units + (quantity === 1 ? ' nueva' : ' nuevas');
           el('reviewUnits').textContent = String(quantity);
           const notice = !tableDetail ? (tableError || 'Consultando mesa…') :
             (tableDetail.orderId || null) !== draft.expectedOrderId ? 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.' :
+            tableDetail.localOnly || !boxReachable ? 'Borrador local. Caja verificará la mesa al reconectar.' :
             !tableDetail.canPrint ? 'No hay impresora disponible. Confirmá sin imprimir para registrar el pedido en la mesa.' : '';
           el('reviewNotice').hidden = !notice || stage !== 'review';
           el('reviewNotice').textContent = notice;
@@ -1566,6 +1629,8 @@ export const waiterHtml = String.raw`<!doctype html>
           sel.disabled =
             locked || Boolean(state.waiterTableWorkflow && draft.lines.length) ||
             Boolean(draft.lines.length && !ts.some((t) => String(t.id) === String(draft.tableId)));
+          if (state.waiterTableWorkflow && pendingOverview && pending() && !draftUnsaved &&
+              (!busy || ts.some(t => String(t.id) !== draft.tableId))) sel.disabled = false;
           el('tableNumber').disabled = sel.disabled;
           el('openTableNumber').disabled = sel.disabled;
           syncTableNumber();
@@ -1648,21 +1713,26 @@ export const waiterHtml = String.raw`<!doctype html>
           const modern = state.waiterTableWorkflow && !pending();
           el('changePrint').hidden = true;
           el('confirmOnly').hidden = true;
+          el('queueOffline').hidden = true;
+          el('queueOffline').disabled = true;
           el('reviewOrder').hidden = stage !== 'catalog';
           el('reviewOrder').disabled = locked || !quantity;
           el('dockSummary').hidden = !modern || !quantity;
           if (modern) {
             el('sendBar').hidden = stage !== 'review' && stage !== 'catalog';
             const changed = !tableDetail || (tableDetail.orderId || null) !== draft.expectedOrderId;
+            const local = offlineMode || !boxReachable || tableDetail?.localOnly;
             const scope = tableDetail?.canPrint ? printChoice : 'NONE';
-            el('changePrint').hidden = stage !== 'review' || !tableDetail?.canPrint;
+            el('changePrint').hidden = local || stage !== 'review' || !tableDetail?.canPrint;
             el('changePrint').disabled = locked || changed || checkingAccess || !boxReachable;
             el('printChoice').textContent = scope === 'ADDED' ? 'Solo lo nuevo' : scope === 'FULL' ? 'Comanda completa' : 'Sin imprimir';
-            el('send').hidden = stage !== 'review' || scope === 'NONE';
-            el('confirmOnly').hidden = stage !== 'review' || scope !== 'NONE';
+            el('send').hidden = local || stage !== 'review' || scope === 'NONE';
+            el('confirmOnly').hidden = local || stage !== 'review' || scope !== 'NONE';
+            el('queueOffline').hidden = !local || stage !== 'review' || checkingAccess;
+            el('queueOffline').disabled = !local || changed || action.disabled || draftUnsaved || checkingAccess;
             el('send').textContent = busy ? 'Procesando…' : 'Confirmar e imprimir';
-            el('send').disabled = checkingAccess || action.disabled || changed || !tableDetail?.canPrint || !boxReachable;
-            el('confirmOnly').disabled = checkingAccess || action.disabled || changed || !boxReachable;
+            el('send').disabled = checkingAccess || action.disabled || changed || !tableDetail?.canPrint || !!local;
+            el('confirmOnly').disabled = checkingAccess || action.disabled || changed || !!local;
             el('send').onclick = () => sendBatch(scope);
             if (changed && tableDetail && draft.lines.length)
               setMsg('appMessage', 'El pedido de la mesa cambió. Revisalo en caja o vaciá el borrador antes de continuar.', 'warn');
@@ -1904,7 +1974,7 @@ export const waiterHtml = String.raw`<!doctype html>
             if (!menu?.version) return next; // Legacy desktop.
             if (!Number.isSafeInteger(menu.productCount) || menu.productCount < 0 || !Array.isArray(menu.products))
               throw new Error('Menú de caja inválido.');
-            if (state?.menu?.version === menu.version && state.waiter?.id === next.waiter?.id &&
+            if (!offlineMode && state?.menu?.version === menu.version && state.waiter?.id === next.waiter?.id &&
                 state.cashSessionId === next.cashSessionId && state.menu.products.length === menu.productCount) {
               // Keep the normalized search index too when only table/session data changed.
               if (menu.halfAndHalfEnabled === state.menu.halfAndHalfEnabled &&
@@ -1931,30 +2001,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (live()) throw new Error('El menú cambió mientras se cargaba.');
           return null;
         }
-        async function refresh(signal) {
-          const version = accessVersion;
-          const live = () => !signal.aborted && version === accessVersion && !tabReplaced;
-          try {
-            const nextState = await readSessionWithMenu(live, signal);
-            if (!nextState || !live()) return;
-            if (deviceWasReplaced()) { replaceTab(); return; }
-            state = nextState;
-            el('collectionStale').hidden = true;
-            safeRemove(sessionStorage, ENDED_KEY);
-            checkingAccess = false;
-            // A fresh, authorized POS reply is stronger than a stale offline
-            // hint. Never use this signal to replay a write.
-            boxReachable = true;
-            const nextDevice = {...device, tenantId, terminalId, waiterId: state.waiter?.id, cashSessionId: state.cashSessionId,
-              restored: device?.restored ?? (!token && !device?.generation),
-              invitationHash: invitationHash || device?.invitationHash, generation: device?.generation || newRequestId()};
-            device = nextDevice;
-            const markerSaved = safeSet(localStorage, DEVICE_KEY, JSON.stringify(nextDevice));
-            if (markerSaved) {
-              safeSet(sessionStorage, TAB_GENERATION, nextDevice.generation);
-            }
-            resumeDelay = 3000;
-            serverClockAnchor = createServerClockAnchor(state?.serverNow, performance.now(), Date.now());
+        function bindStorage() {
             const scope =
               encodeURIComponent(tenantId) +
               ':' +
@@ -1971,36 +2018,72 @@ export const waiterHtml = String.raw`<!doctype html>
               encodeURIComponent(tenantId) + ':' +
               encodeURIComponent(terminalId) + ':' +
               encodeURIComponent(state.waiter?.id || 'unknown');
+            pendingBase = PENDING_KEY;
+            pendingPrefix = pendingBase + ':table:';
             // Migrate the older cash-session-scoped key once, without replacing
             // an existing pending request for this waiter.
             if (!safeGet(localStorage, PENDING_KEY)) {
               const legacyPendingKey = 'waiter:pending:v1:' + scope;
               const legacyPending = safeGet(localStorage, legacyPendingKey);
               if (legacyPending) {
-                safeSet(localStorage, PENDING_KEY, legacyPending);
-                safeRemove(localStorage, legacyPendingKey);
+                if (safeSet(localStorage, PENDING_KEY, legacyPending)) safeRemove(localStorage, legacyPendingKey);
+                else { PENDING_KEY = pendingBase = legacyPendingKey; incident('storage'); }
               }
             }
             WATCH_KEY = 'waiter:watch:v1:' + scope;
             if (previousKey !== DRAFT_KEY || draftChangedElsewhere()) restoreDraft();
+            else selectPendingKey(draft.tableId, !!pendingOverview);
+        }
+        async function refresh(signal) {
+          const version = accessVersion;
+          const live = () => !signal.aborted && version === accessVersion && !tabReplaced;
+          try {
+            const nextState = await readSessionWithMenu(live, signal);
+            if (!nextState || !live()) return;
+            if (deviceWasReplaced()) { replaceTab(); return; }
+            state = nextState;
+            el('collectionStale').hidden = true;
+            safeRemove(sessionStorage, ENDED_KEY);
+            checkingAccess = false;
+            offlineMode = false; verifiedTurn = true;
+            clearTimeout(offlineDeadline);
+            const nextDevice = {...device, tenantId, terminalId, waiterId: state.waiter?.id, cashSessionId: state.cashSessionId,
+              restored: device?.restored ?? (!token && !device?.generation),
+              invitationHash: invitationHash || device?.invitationHash, generation: device?.generation || newRequestId()};
+            device = nextDevice;
+            const markerSaved = safeSet(localStorage, DEVICE_KEY, JSON.stringify(nextDevice));
+            if (markerSaved) safeSet(sessionStorage, TAB_GENERATION, nextDevice.generation);
+            resumeDelay = 3000;
+            serverClockAnchor = createServerClockAnchor(state?.serverNow, performance.now(), Date.now());
+            bindStorage();
+            if (markerSaved) rememberCatalog(state);
             tableDetail = null; tableError = ''; detailVersion++;
-            el('connection').textContent = 'En línea';
-            el('connection').dataset.state = 'online';
+            markOnline();
+            startHeartbeat();
             if (!markerSaved) setMsg('appMessage', 'El navegador no permite guardar datos. Habilitá el almacenamiento antes de confirmar pedidos.', 'warn');
             else if (!draftUnsaved) el('appMessage').hidden = true;
             render();
-            if (state.waiterTableWorkflow && draft.tableId) void loadTable();
             const p = pending();
-            if (p && !busy) await checkPending();
+            if (state.waiterTableWorkflow && draft.tableId && !p) void loadTable();
+            void syncParked();
+            if (p && !busy && (!p.queuedOffline || p.expectedCashSessionId !== state.cashSessionId)) await checkPending();
             else if (readWatch()) await checkPrint();
           } catch (e) {
             if (!live()) return;
             const occupied = isBusyResponse(e);
+            if (!state && networkFailure(e) && !accessEnded(e)) await restoreCatalog(live);
+            if (!live()) return;
+            if (httpUnauthorized(e)) incident('session');
+            if (state && (networkFailure(e) || occupied)) {
+              markUnavailable(e);
+              render();
+            }
             el('connection').textContent = occupied ? 'Caja ocupada' : 'Desconectado';
-            el('connection').dataset.state = 'offline';
+            el('connection').dataset.state = occupied ? 'retry' : 'offline';
             if (!state && e.sessionStatus === 'missing' && !token) { showMissingCredential(); return; }
             setMsg('appMessage', checkingAccess ? 'Estamos verificando tu acceso con caja. Conservamos tu pedido; no repitas el envío.'
               : occupied ? 'Caja está ocupada. Tu pedido sigue guardado y volveremos a consultar.' : 'Sin conexión con caja. Tu pedido sigue guardado. Vamos a reconectar.', 'warn');
+            if (state?.waiterTableWorkflow && !checkingAccess && !el('networkNotice').hidden) el('appMessage').hidden = true;
             if (!challengeId && (token || device)) {
               if (!state) {
                 el('pairing').hidden = false;
@@ -2106,8 +2189,9 @@ export const waiterHtml = String.raw`<!doctype html>
           setMsg('tableLookupMessage', 'Mesa ' + matches[0].number + ' seleccionada.');
         };
         el('table').onchange = () => {
-          if (!state || busy || pending()) return;
+          if (!state) return;
           if (state.waiterTableWorkflow) return openTable(el('table').value);
+          if (busy || pending()) return;
           draft.tableId = el('table').value;
           draft.expectedOrderId =
             (state.tables || []).find((t) => String(t.id) === draft.tableId)?.openOrderId ?? null;
@@ -2116,8 +2200,11 @@ export const waiterHtml = String.raw`<!doctype html>
           syncTableNumber();
         };
         function openTable(id) {
-          if (!state || busy || pending() || activeStage() !== 'tables' || !id) return;
+          if (!state || ((busy || pending()) && !pendingOverview) || activeStage() !== 'tables' || !id || draftUnsaved) return;
           if (draftChangedElsewhere()) { restoreDraft(); void loadTable(); return; }
+          const tracked = pendingRecords().find(item => item.record.tableId === id);
+          if (tracked) { viewPending(tracked.key); return; }
+          if (pendingOverview) detachPending();
           switchDraft(id);
           el('printCard').hidden = true;
           void loadTable().then(() => {
@@ -2167,11 +2254,6 @@ export const waiterHtml = String.raw`<!doctype html>
           if (busy || pending() || !draft.lines.length) return;
           workView = 'review'; render(); el('addedToast').hidden = true; stageFocus('draftTitle');
         };
-        el('resumePending').onclick = () => {
-          if (!pending()) return;
-          pendingOverview = false;
-          render(); stageFocus('pendingCard');
-        };
         function goBack() {
           if (!state?.waiterTableWorkflow) return;
           const dialog = document.querySelector('dialog[open]');
@@ -2184,7 +2266,12 @@ export const waiterHtml = String.raw`<!doctype html>
           } else if ((stage === 'catalog' || stage === 'review') && draft.lines.length) {
             parkDraft();
           } else {
-            if (stage === 'status') pendingOverview = true;
+            if (stage === 'status') {
+              pendingOverview = true;
+              tableFilter = 'all';
+              el('tableNumber').value = '';
+              el('tableLookupMessage').hidden = true;
+            }
             else {
               if (busy || draftChangedElsewhere()) {
                 if (!busy) { restoreDraft(); void loadTable(); }
@@ -2233,6 +2320,15 @@ export const waiterHtml = String.raw`<!doctype html>
           syncBackNavigation();
         };
         el('confirmOnly').onclick = () => sendBatch('NONE');
+        el('queueOffline').onclick = () => {
+          if (el('queueOffline').disabled || el('queueOffline').hidden || checkingAccess || !state || pending()) return;
+          const mode = tableDetail?.localOnly ? (lastPrinter === false ? 'NONE' : lastPrinter ? printChoice : undefined)
+            : tableDetail?.canPrint ? printChoice : 'NONE';
+          const print = mode === 'NONE' ? 'Sin impresión.' : mode === 'FULL' ? 'Se imprimirá la comanda completa.' :
+            mode === 'ADDED' ? 'Se imprimirá solo lo nuevo.' : 'Se aplicará la configuración de impresión de caja.';
+          if (confirm('¿Enviar ' + (draft.tableName || 'este pedido') + ' automáticamente cuando vuelva la conexión? ' + print +
+              ' Si llega demorado, caja tendrá que aprobarlo.')) void sendBatch(mode, true);
+        };
         el('reprint').onclick = () => askPrint('copy');
         el('changePrint').onclick = () => askPrint('confirm');
         function askPrint(kind) {
@@ -2317,28 +2413,48 @@ export const waiterHtml = String.raw`<!doctype html>
         // A transport error says nothing about the durable order. Only query
         // its status automatically; a new submission always needs a human.
         function recoverPending(record, error) {
+          if (state && (networkFailure(error) || isBusyResponse(error))) {
+            markUnavailable(error, pending()?.requestId !== record.requestId);
+            render();
+          }
           if (!state || pending()?.requestId !== record.requestId) return;
           el('retryPending').hidden = true;
           showPending(isBusyResponse(error) ? 'Caja está ocupada' : 'Comprobando el envío',
             'Tu pedido está guardado. Consultaremos si llegó. No lo envíes de nuevo.');
           clearTimeout(pendingTimer);
           pendingTimer = setTimeout(() => {
-            if (state && !document.hidden && boxReachable && !busy && pending()?.requestId === record.requestId)
+            if (state && !document.hidden && verifiedTurn && !offlineMode && !busy && pending()?.requestId === record.requestId)
               void checkPending();
+            else if (state && !document.hidden && !boxReachable) scheduleResume();
           }, retryDelay(error, pendingDelay));
           pendingDelay = Math.min(15000, pendingDelay * 2);
         }
-        async function sendBatch(printMode) {
+        async function sendBatch(printMode, queueOffline = false, locked = false) {
           if (!state || checkingAccess || busy || pending() || !draft.lines.length) return;
+          if (!locked && navigator.locks?.request) {
+            const original = draft, version = accessVersion;
+            try {
+              await claimSlot(() => {
+                if (draft === original && version === accessVersion && !deviceWasReplaced())
+                  void sendBatch(printMode, queueOffline, true);
+              });
+            } catch {
+              incident('storage');
+              setMsg('appMessage', 'El navegador no pudo proteger el envío. No se envió el pedido.', 'error');
+            }
+            return;
+          }
+          if (queueOffline && (!state.waiterTableWorkflow || (boxReachable && !offlineMode && !tableDetail?.localOnly))) return;
+          if (!queueOffline && (!verifiedTurn || offlineMode || tableDetail?.localOnly || !boxReachable)) return;
           if (state.waiterTableWorkflow && draftChangedElsewhere()) {
             restoreDraft();
             setMsg('appMessage', 'El pedido cambió en otra pestaña. Revisalo antes de confirmar.', 'warn');
             void loadTable();
             return;
           }
-          if (state.waiterTableWorkflow && (activeStage() !== 'review' || !boxReachable || !tableDetail ||
+          if (state.waiterTableWorkflow && (activeStage() !== 'review' || !tableDetail ||
               tableDetail.tableId !== draft.tableId || (tableDetail.orderId || null) !== draft.expectedOrderId ||
-              !['NONE','FULL','ADDED'].includes(printMode) || (printMode !== 'NONE' && !tableDetail.canPrint))) return;
+              (!queueOffline && (!['NONE','FULL','ADDED'].includes(printMode) || (printMode !== 'NONE' && !tableDetail.canPrint))))) return;
           if (
             draft.lines.some(
               (x) => x.quantity < 1 || x.quantity > 99 || String(x.note || '').length > 300,
@@ -2346,9 +2462,12 @@ export const waiterHtml = String.raw`<!doctype html>
             draft.lines.length > 80
           )
             return;
+          selectPendingKey(draft.tableId);
+          if (pending() || safeGet(localStorage, PENDING_KEY)) { render(); return; }
           busy = true;
           const record = {
             requestId: newRequestId(),
+            ...(queueOffline ? { queuedOffline: true, menuVersion: state.menu?.version } : {}),
             ...(printMode ? { printMode } : {}),
             // Immutable across retries; the DB uses this to quarantine delayed sends.
             submittedAt: estimateServerTimestamp(serverClockAnchor, performance.now(), Date.now()),
@@ -2364,10 +2483,18 @@ export const waiterHtml = String.raw`<!doctype html>
             localStorage.setItem(PENDING_KEY, JSON.stringify(record));
           } catch {
             busy = false;
+            incident('storage');
             setMsg('appMessage', 'No pudimos guardar el pedido. No se envió; mantené esta pantalla abierta.', 'error');
             render();
             return;
           }
+          if (queueOffline) {
+            busy = false;
+            describePending(record); render(); revealOrderStatus();
+            scheduleResume();
+            return;
+          }
+          activeSend = record.requestId;
           showPending('Enviando pedido…', 'Podés volver a Mesas. No vuelvas a cargar los productos.');
           el('retryPending').hidden = true;
           render();
@@ -2375,12 +2502,14 @@ export const waiterHtml = String.raw`<!doctype html>
             await submit(record);
           } catch (err) {
             if (err.definitive)
-              updateBatch({ requestId: record.requestId, status: 'rejected', error: err.message });
+              batchReply(record, { requestId: record.requestId, status: 'rejected', error: err.message });
             else recoverPending(record, err);
           } finally {
-            busy = false;
-            render();
-            revealOrderStatus();
+            if (activeSend === record.requestId) {
+              activeSend = ''; busy = false;
+              render();
+              if (!pendingOverview) revealOrderStatus();
+            }
           }
         }
         async function submit(record) {
@@ -2397,7 +2526,7 @@ export const waiterHtml = String.raw`<!doctype html>
             },
             record.requestId,
           );
-          updateBatch(d);
+          batchReply(record, d);
         }
         function applyAccepted(record, d) {
           const sameCashSession =
@@ -2600,7 +2729,14 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         async function checkPending(reveal = false) {
           const p = pending();
-          if (!p || checkingPending) return;
+          if (!p || checkingPending || busy) return;
+          if (p.queuedOffline && p.expectedCashSessionId === state.cashSessionId) {
+            describePending(p);
+            if (verifiedTurn && boxReachable) void syncParked();
+            else reconnectNow();
+            return;
+          }
+          activeCheck = p.requestId;
           clearTimeout(pendingTimer);
           checkingPending = true;
           oldShiftNotFoundId = '';
@@ -2611,9 +2747,11 @@ export const waiterHtml = String.raw`<!doctype html>
           if (reveal) revealOrderStatus();
           try {
             const d = await rpc('waiter.getBatch', { requestId: p.requestId });
+            if (d?.requestId === p.requestId) markOnline();
             pendingDelay = 1200;
-            updateBatch(d);
+            batchReply(p, d);
           } catch (err) {
+            if (activeCheck !== p.requestId) return;
             if (String(err.message).toLowerCase().includes('not_found')) {
               // An RPC/relay error is not authoritative proof the durable POS
               // lacks this request; only a successful getBatch result unlocks closure.
@@ -2623,18 +2761,31 @@ export const waiterHtml = String.raw`<!doctype html>
             el('closeOldPending').hidden = true;
             recoverPending(p, err);
           } finally {
-            checkingPending = false;
-            render();
-            if (reveal) revealOrderStatus();
+            if (activeCheck === p.requestId) {
+              activeCheck = ''; checkingPending = false;
+              render();
+              if (reveal) revealOrderStatus();
+            }
           }
         }
         el('checkPending').onclick = () => checkPending(true);
+        el('undoOffline').onclick = async () => {
+          const record = pending(), key = PENDING_KEY;
+          if (!record?.queuedOffline || record.expectedCashSessionId !== state?.cashSessionId ||
+              !confirm('¿Volver a borrador? El pedido no se enviará al reconectar.')) return;
+          await claimSlot(() => {
+            if (!state || pending()?.requestId !== record.requestId || !pending()?.queuedOffline) return;
+            cancelQueued(key, record, 'Se canceló el envío automático. El borrador sigue guardado.');
+          });
+        };
         el('closeOldPending').onclick = closeOldPending;
         el('retryPending').onclick = async () => {
           const p = pending();
-          if (!p || busy || checkingPending || !state || el('retryPending').hidden) return;
+          if (!p || busy || checkingPending || !state || el('retryPending').hidden || p.queuedOffline) return;
+          if (checkingAccess || !boxReachable || !verifiedTurn || offlineMode) { reconnectNow(); return; }
           const version = accessVersion;
           checkingPending = true;
+          activeCheck = p.requestId;
           clearTimeout(pendingTimer);
           el('retryPending').disabled = true;
           render();
@@ -2664,9 +2815,11 @@ export const waiterHtml = String.raw`<!doctype html>
             // A failed query is not proof that the original submission failed.
             recoverPending(p, err);
           } finally {
-            checkingPending = false;
-            el('retryPending').disabled = false;
-            render();
+            if (activeCheck === p.requestId) {
+              activeCheck = ''; checkingPending = false;
+              el('retryPending').disabled = false;
+              render();
+            }
             revealOrderStatus();
           }
         };
@@ -2689,6 +2842,8 @@ export const waiterHtml = String.raw`<!doctype html>
           resumeTimer = null;
         }
         function suspendSessionRead() {
+          clearTimeout(heartbeatTimer);
+          heartbeatRead?.abort(); heartbeatRead = null;
           cancelResumeTimer();
           clearTimeout(tableTimer); clearTimeout(pendingTimer);
           // Never abort or replay a pairing, order, print or revoke on wake.
@@ -2710,6 +2865,10 @@ export const waiterHtml = String.raw`<!doctype html>
           cancelResumeTimer();
           const read = new AbortController();
           resumeRead = read;
+          if (state && !boxReachable) {
+            el('connection').textContent = 'Reconectando';
+            el('connection').dataset.state = 'retry';
+          }
           if (!state) {
             el('connection').textContent = 'Reconectando';
             el('pairTitle').textContent = 'Recuperando tu sesión';
@@ -2750,9 +2909,12 @@ export const waiterHtml = String.raw`<!doctype html>
             serverClockAnchor = createServerClockAnchor(next.serverNow, performance.now(), Date.now()) || serverClockAnchor;
             // Also refresh the underlying selector if the cashier added a new table.
             render();
-          } catch {
+          } catch (error) {
             // Background reads must not replace the current screen or replay any action.
-            if (state === current && version === accessVersion) el('collectionStale').hidden = false;
+            if (state === current && version === accessVersion) {
+              el('collectionStale').hidden = false;
+              if (networkFailure(error) || isBusyResponse(error)) { markUnavailable(error); render(); }
+            }
           } finally { collectionRead = false; }
         }
         setInterval(() => { updateCollectionClocks(); void refreshTableCollections(); }, 15000);
@@ -2766,9 +2928,9 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         el('retrySession').onclick = () => challengeId ? void start() : reconnectNow();
         window.addEventListener('offline', () => {
-          boxReachable = false;
           suspendSessionRead();
-          if (!canResume()) return;
+          if (!canResume()) { boxReachable = false; return; }
+          markUnavailable({ code: 'offline' });
           // Some phones miss the matching online event after sleep or a Wi-Fi handoff.
           scheduleResume();
           el('connection').textContent = 'Sin conexión';
@@ -2781,6 +2943,7 @@ export const waiterHtml = String.raw`<!doctype html>
           if (el('printDialog').open) el('printDialog').close();
           setMsg('appMessage', pending() ? 'Sin conexión. Consultá el estado cuando vuelva la conexión; no repitas el envío.' :
             'Sin conexión. Conservá el borrador y esperá a recuperar la conexión para confirmar.', 'warn');
+          if (state.waiterTableWorkflow && !pending()) el('appMessage').hidden = true;
           render();
         });
         window.addEventListener('online', reconnectNow);
@@ -2821,7 +2984,7 @@ export const waiterHtml = String.raw`<!doctype html>
             } else {
               // Just viewing another invitation must not discard a still-valid tab.
               token = '';
-              el('pairGuide').hidden = false; el('pairForm').hidden = false;
+              el('pairGuide').hidden = !!inStandalone; el('pairForm').hidden = false;
               return;
             }
           }
@@ -2829,6 +2992,7 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         void start();
       })();
+      ${waiterPwaScript}
     </script>
   </body>
 </html>`;

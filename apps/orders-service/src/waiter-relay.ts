@@ -49,6 +49,9 @@ const STORE_BUDGET = 64 * MAX_RESPONSE;
 const TOTAL_BUDGET = 512 * MAX_RESPONSE;
 const MIN_RECEIPT_BYTES = 32 * 1024;
 const QUEUE_TTL_MS = 120_000;
+const HEARTBEAT_TTL_MS = 15_000;
+const TERMINAL_STALE_MS = 15_000;
+const HEARTBEAT_STORE_LIMIT = 8;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const SESSION_LIMIT = 10_000;
 const SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
@@ -59,6 +62,7 @@ const RPC_METHODS = new Set([
   "cashier.getCustomers",
   "cashier.command",
   "waiter.getState",
+  "waiter.heartbeat",
   "waiter.getMenuPage",
   "waiter.getTable",
   "waiter.tablePayment",
@@ -147,6 +151,18 @@ function validRelayError(v: unknown): v is RelayError {
   );
 }
 
+function validHeartbeat(v: unknown): boolean {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const p = v as Record<string, unknown>;
+  return Object.keys(p).every(k => ["pendingCount", "lastIssue", "lastIssueAt"].includes(k)) &&
+    Number.isInteger(p.pendingCount) && (p.pendingCount as number) >= 0 && (p.pendingCount as number) <= 10_000 &&
+    (p.lastIssue === undefined || (typeof p.lastIssue === "string" &&
+      ["network", "box", "busy", "timeout", "session", "storage"].includes(p.lastIssue))) &&
+    (p.lastIssueAt === undefined || (typeof p.lastIssueAt === "string" &&
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(p.lastIssueAt) &&
+      Number.isFinite(Date.parse(p.lastIssueAt))));
+}
+
 /** Short-lived, RAM-only bridge. It deliberately does not write mobile payloads, PINs, or session tokens to disk/logs. */
 export class WaiterRelay {
   private readonly publicBaseUrl: string;
@@ -154,6 +170,8 @@ export class WaiterRelay {
   private requests = new Map<string, RelayRequest>();
   private pendingByStore = new Map<string, Set<RelayRequest>>();
   private byKey = new Map<string, RelayRequest>();
+  private terminalPolls = new Map<string, number>();
+  private heartbeats = new Set<RelayRequest>();
   private sessions = new Map<string, Session>();
   private recoverySessions = new Map<string, string>();
   private recoveryNonces = new Map<string, { id: string; until: number }>();
@@ -245,6 +263,7 @@ export class WaiterRelay {
   }
   private drop(entry: RelayRequest) {
     this.dequeue(entry);
+    this.heartbeats.delete(entry);
     this.requests.delete(entry.id);
     if (entry.dedupeKey) this.byKey.delete(entry.dedupeKey);
     entry.wake?.();
@@ -256,9 +275,13 @@ export class WaiterRelay {
     }
     for (const [k, v] of this.challenges)
       if (v.expiresAt <= now) this.challenges.delete(k);
-    // Insertion order is expiry order (same TTL); avoid scanning every
+    // Heartbeats have a shorter TTL than normal requests.
+    for (const v of this.heartbeats)
+      if (v.expiresAt <= now) this.drop(v);
+    // Insertion order is expiry order for normal requests; avoid scanning every
     // retained receipt on each status poll.
     for (const v of this.requests.values()) {
+      if (v.method === "waiter.heartbeat") continue;
       if (v.expiresAt > now) break;
       this.drop(v);
     }
@@ -398,9 +421,10 @@ export class WaiterRelay {
       ...req,
       id: randomUUID(),
       createdAt: now,
-      expiresAt: now + QUEUE_TTL_MS,
+      expiresAt: now + (req.method === "waiter.heartbeat" ? HEARTBEAT_TTL_MS : QUEUE_TTL_MS),
     };
     this.requests.set(entry.id, entry);
+    if (entry.method === "waiter.heartbeat") this.heartbeats.add(entry);
     queue.add(entry);
     this.pendingByStore.set(entry.storeId, queue);
     if (entry.dedupeKey) this.byKey.set(entry.dedupeKey, entry);
@@ -592,6 +616,13 @@ export class WaiterRelay {
           if (session.storeId === scope.storeId && session.terminalId === terminalId && session.validUntil === "CASH_CLOSE" && session.cashSessionId !== cashSessionHeader)
             this.deleteSession(key, cashSessionHeader ? "shift_changed" : "shift_closed");
       }
+      // Only authenticated terminal polls count as liveness evidence. No
+      // entry means unknown (e.g. relay restart or an older terminal).
+      const pollKey = JSON.stringify([scope.storeId, terminalId]);
+      this.terminalPolls.delete(pollKey);
+      if (this.terminalPolls.size >= 10_000)
+        this.terminalPolls.delete(this.terminalPolls.keys().next().value!);
+      this.terminalPolls.set(pollKey, Date.now());
       // Idle terminals never scan other stores or the retained receipts.
       const requests = [...(this.pendingByStore.get(scope.storeId) ?? [])]
         .filter((x) => x.terminalId === terminalId && x.expiresAt > Date.now())
@@ -748,6 +779,8 @@ export class WaiterRelay {
         return true;
       }
       this.rate(`session:${s.hash}`, 60);
+      if (b.method === "waiter.heartbeat" && !validHeartbeat(b.params))
+        fail(400, "bad_request");
       const dedupeKey = `${s.hash}:${b.requestId}`;
       const payloadHash = digest(
         JSON.stringify({ method: b.method, params: b.params }),
@@ -757,6 +790,32 @@ export class WaiterRelay {
         if (existing.payloadHash !== payloadHash)
           fail(409, "idempotency_conflict");
         return (send(res, 202, { requestId: existing.id }), true);
+      }
+      if (b.method === "waiter.heartbeat") {
+        const lastPoll = this.terminalPolls.get(JSON.stringify([s.value.storeId, s.value.terminalId]));
+        if (lastPoll !== undefined && Date.now() - lastPoll > TERMINAL_STALE_MS) {
+          send(res, 503, { error: "pos_unavailable" });
+          return true;
+        }
+        let outstanding = 0;
+        for (const heartbeat of this.heartbeats) {
+          // Keep at most the latest delivered receipt per session.
+          if (heartbeat.readDelivered) {
+            if (heartbeat.sessionHash === s.hash) this.drop(heartbeat);
+            continue;
+          }
+          if (heartbeat.storeId === s.value.storeId) {
+            if (heartbeat.sessionHash === s.hash) {
+              send(res, 429, { error: "heartbeat_busy" });
+              return true;
+            }
+            outstanding++;
+          }
+        }
+        if (outstanding >= HEARTBEAT_STORE_LIMIT) {
+          send(res, 429, { error: "heartbeat_busy" });
+          return true;
+        }
       }
       const entry = this.add({
         storeId: s.value.storeId,
@@ -786,7 +845,7 @@ export class WaiterRelay {
         if (!this.sessionResponse(req, res)) return true;
       }
       const status = this.requestStatus(r.id);
-      if (status.status !== "pending" && (r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get")))
+      if (status.status !== "pending" && (r.method === "waiter.heartbeat" || r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get")))
         r.readDelivered = true;
       const cookieHeaders: Record<string, string> = {};
       const mode = r.method === "cashier.getState" ? "cashier" : "waiter";
@@ -805,6 +864,8 @@ export class WaiterRelay {
     this.requests.clear();
     this.pendingByStore.clear();
     this.byKey.clear();
+    this.heartbeats.clear();
+    this.terminalPolls.clear();
     this.sessions.clear();
     this.ended.clear();
     this.rates.clear();

@@ -99,6 +99,58 @@ async function startRelay(t) {
   return {port, origin, terminalToken, sessionToken};
 }
 
+test("heartbeat bounds pending work and detects a stale terminal without changing writes or reconciliation", async t => {
+  const { port, origin, terminalToken, sessionToken } = await startRelay(t);
+  const terminal = { auth: terminalToken, terminal: true };
+  const challengeId = randomBytes(24).toString("base64url");
+  await call(port, "/v1/waiter/invitations", { ...terminal, method: "POST", body: { challengeId } });
+  const pair = await call(port, "/v1/waiter/pair", { origin, method: "POST", body: {
+    challengeId, tenantId: "shop1", terminalId: "terminal1", pin: "1234",
+  } });
+  await call(port, `/v1/waiter/terminal/requests/${pair.json.requestId}/response`, {
+    ...terminal, method: "POST", body: { result: {
+      sessionToken, expiresAt: null, validUntil: "CASH_CLOSE", cashSessionId: "cash1",
+    } },
+  });
+  await call(port, `/v1/waiter/pair/${pair.json.requestId}`, { challenge: challengeId });
+  const rpc = (method, params, requestId = token()) => call(port, "/v1/waiter/rpc", {
+    auth: sessionToken, origin, method: "POST", body: { method, params, requestId },
+  });
+  const poll = () => call(port, "/v1/waiter/terminal/requests", terminal);
+  const heartbeat = { pendingCount: 2, lastIssue: "timeout", lastIssueAt: new Date().toISOString() };
+  for (const invalid of [
+    {}, { pendingCount: -1 }, { pendingCount: 10001 }, { pendingCount: 1.5 },
+    { pendingCount: 0, lastIssue: "secret" }, { pendingCount: 0, lastIssueAt: "yesterday" },
+    { pendingCount: 0, extra: true },
+  ]) assert.equal((await rpc("waiter.heartbeat", invalid)).status, 400);
+  await poll();
+  const first = await rpc("waiter.heartbeat", heartbeat);
+  assert.equal(first.status, 202);
+  assert.equal((await rpc("waiter.heartbeat", heartbeat)).json.error, "heartbeat_busy");
+  const queued = (await poll()).json.requests.find(r => r.requestId === first.json.requestId);
+  assert.deepEqual(queued.params, heartbeat);
+  await call(port, `/v1/waiter/terminal/requests/${first.json.requestId}/response`, {
+    ...terminal, method: "POST", body: { result: { cashSessionId: "cash1", waiterId: "w1", serverNow: new Date().toISOString() } },
+  });
+  assert.equal((await call(port, `/v1/waiter/requests/${first.json.requestId}`, { auth: sessionToken })).json.status, "completed");
+  const second = await rpc("waiter.heartbeat", { pendingCount: 0 });
+  assert.equal(second.status, 202);
+  assert.equal((await call(port, `/v1/waiter/requests/${first.json.requestId}`, { auth: sessionToken })).status, 404);
+
+  const realNow = Date.now;
+  const later = realNow() + 16000;
+  Date.now = () => later;
+  try {
+    assert.equal((await rpc("waiter.heartbeat", { pendingCount: 0 })).json.error, "pos_unavailable");
+    assert.equal((await rpc("waiter.getBatch", { requestId: token() })).status, 202);
+    assert.equal((await rpc("waiter.submitBatch", { requestId: token() })).status, 202);
+    await poll();
+    assert.equal((await rpc("waiter.heartbeat", { pendingCount: 0 })).status, 202);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("completed reads release capacity, while unclaimed results, mutations and the 32 pending limit survive a rush", async t => {
   const { port, origin, terminalToken } = await startRelay(t);
   const terminal = { auth: terminalToken, terminal: true };

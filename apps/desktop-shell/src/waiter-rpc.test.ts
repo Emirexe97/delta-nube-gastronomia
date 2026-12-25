@@ -22,6 +22,21 @@ const pairRequest = {
   params: { challengeId: "c".repeat(32), pin: "1234" },
 };
 
+test("heartbeat accepts only bounded reports and delegates session validation", () => {
+  const rpc = { ...request([]), method: "waiter.heartbeat", params: { pendingCount: 3, lastIssue: "timeout" } };
+  const repo = { recordWaiterHeartbeat(token: string, report: unknown) {
+    assert.equal(token, rpc.sessionId);
+    assert.deepEqual(report, rpc.params);
+    return { cashSessionId: "cash", waiterId: "waiter", serverNow: "now" };
+  } } as any;
+  assert.deepEqual(handleWaiterRequest(repo, rpc, () => {}), { cashSessionId: "cash", waiterId: "waiter", serverNow: "now" });
+  for (const params of [{ pendingCount: -1 }, { pendingCount: 10001 }, { pendingCount: 1, lastIssue: "private" },
+    { pendingCount: 1, lastIssueAt: "now" }]) {
+    assert.throws(() => handleWaiterRequest(repo, { ...rpc, params }, () => {}),
+      (e: unknown) => e instanceof WaiterRequestError && e.code === "invalid_request");
+  }
+});
+
 test("individual receipt RPC checks IDs, dispatches once and hides internal payment errors", () => {
   const rpc = { ...request([]), method: "waiter.tablePayment", params: {
     requestId: "p".repeat(16), orderId: "order-1", tableId: "table-1", action: "PRINT", paymentId: "payment-1",

@@ -1,5 +1,22 @@
 # Modo Mozo: teléfonos, caja y comandero
 
+## PWA y continuidad del turno
+
+La aplicación instalable usa el servicio de Comandas. No hay conexión directa con la PC por Wi-Fi.
+
+1. **Preparar el teléfono con Internet.** Abrí Comandas en el navegador habitual, en la dirección limpia `/waiter` y sin el QR. Elegí **Instalar Comandas**. En iPhone usá Compartir → Agregar a pantalla de inicio. Instalá antes del turno, nunca en medio de un envío: el navegador y el ícono pueden tener almacenamientos distintos.
+2. **Entrar desde el ícono.** Si no hay sesión, pedí un QR nuevo, copiá el enlace desde la cámara sin abrirlo, desplegá **Vincular desde la app instalada**, pegalo e ingresá el PIN. No compartas ese enlace. Si usás el navegador en lugar de la app, sigue funcionando el escaneo habitual.
+3. **Comprobar antes del servicio.** Abrí el menú del mozo. Verificá por separado el respaldo del turno, **Carta disponible sin conexión** y **Comandas está lista para abrir sin Internet**. Son funciones distintas: si el navegador bloquea el almacenamiento, no se garantiza la reapertura. Usá el mismo dispositivo, perfil e ícono.
+4. **Durante el corte.** La copia local permite preparar borradores, cantidades, notas y mitades por mesa. No muestra cobros ni habilita reimpresiones sin caja. El estado real de las mesas puede haber cambiado. Al reabrir se admite la última copia de esa vinculación durante un máximo de 18 horas desde que se guardó. No reemplaza la autenticación.
+5. **Elegir qué hacer con cada pedido.** Un borrador común nunca se manda solo. Para autorizar la entrega al recuperar señal, tocá **Enviar cuando vuelva la conexión** y aceptá la confirmación. Esperá a que aparezca **Guardado en este teléfono** antes de cerrar o recargar. Antes del primer intento se puede usar **Volver a borrador**. Si lo resolviste manualmente, cancelá el envío automático antes de reconectar. Si ya se intentó enviar, consultá **Ver estado** en lugar de repetirlo.
+6. **Volver a conectar.** Abrí Comandas y mantenela visible. Se comprueba el turno y se valida cada mesa antes de enviar. Si cambió la cuenta o la versión de la carta, revisá el borrador. Un envío demorado más de 60 segundos o sin referencia fiable de hora —por ejemplo, al arrancar sin red— necesita aprobación desde **Salón → Mozos**. Esperá el recibo de caja; el teléfono no puede garantizar entrega mientras la app está cerrada.
+
+### Seguimiento en la caja
+
+En **Configuración → Modo Mozo → Accesos activos** se ve el último contacto por teléfono, el número de envíos por entregar o verificar y la última incidencia informada. No se cuentan borradores. La app visible informa aproximadamente cada 20 segundos; tras 50 segundos sin contacto puede estar minimizada, no necesariamente desvinculada. Si el conector de caja no responde, el monitor no atribuye el corte al teléfono. Los informes son orientativos y se reconstruyen tras un reinicio. No contienen notas, PIN ni enlaces.
+
+**Para publicar:** entregar juntos la página con su CSP, el servicio de personal, las rutas explícitas del proxy para manifest, worker e íconos, y el escritorio para la telemetría. La página estática anterior puede ocultar el HTML del servicio. El worker precarga sólo recursos públicos; nunca guarda en caché la API. No forzar recarga de teléfonos activos. Verificar ambos caminos de Comandas, Cajero, revocación y recuperación con equipos físicos antes de extender el cambio.
+
 ## Usar Comandas durante el turno
 
 ### Elegir una mesa
@@ -21,7 +38,7 @@
 - Usá el botón de arriba a la izquierda o **Atrás** del navegador. El recorrido es **Revisá el pedido → Carta → Mesas**. Si hay un diálogo abierto, primero se cierra sin confirmar. Guardá las notas que quieras conservar antes de salir del diálogo.
 - Desde la carta, tocá **Mesas**. Desde la revisión, tocá **Volver a mesas sin enviar**. Para continuar, elegí **Sin enviar** y tocá la mesa correspondiente. Los productos, cantidades, notas y mitades se guardan por mesa, mozo y turno en ese navegador.
 - Si no se puede abrir la mesa, **Actualizar mesa** vuelve a consultar y **Mesas** te permite salir sin descartar el borrador. Si cambió el pedido en caja, verificá el cambio antes de continuar: las líneas no se transfieren a otro pedido.
-- Si ya confirmaste y falta la respuesta de caja, podés volver a **Mesas → Ver seguimiento**. Hasta resolver ese envío no se habilita otra mesa. Usá **Ver estado**; no vuelvas a cargar los productos. Si caja rechazó el pedido, revisá el borrador antes de intentar otra vez.
+- Si ya confirmaste y falta la respuesta de caja, podés volver a **Mesas → Ver seguimiento**. En la nueva versión se bloquea sólo la mesa afectada; las anteriores bloquean las demás hasta resolver el envío. Usá **Ver estado**; no vuelvas a cargar los productos. Si caja rechazó el pedido, revisá el borrador antes de intentar otra vez.
 
 ### Revisar, confirmar e imprimir
 
@@ -36,7 +53,7 @@ En **Revisá el pedido**, verificá la mesa y corregí cantidades o notas. Si fa
 
 Si bloqueás el celular o cambiás de Wi-Fi a datos móviles, **no te desvincules ni escanees otro QR**. Volvé a la misma pestaña o abrí [Comandas](https://pedidos.deltanubeweb.com/waiter) en el mismo navegador y perfil. La página vuelve a comprobar el turno automáticamente. Si aparece **Recuperando tu sesión**, no tenés que ingresar el PIN. Si no vuelven tus mesas, tocá **Reintentar conexión** o, desde el menú de tu nombre, **Actualizar conexión**.
 
-Sin señal podés conservar el borrador, pero para confirmar necesitás conexión con caja. Recuperar la sesión no vuelve a enviar pedidos ni a imprimir. Un cierre de caja, una revocación o la pérdida de **todas** las credenciales del navegador sí requieren una nueva vinculación.
+Sin señal podés conservar el borrador, pero para confirmar necesitás conexión con caja. Al recuperar la sesión no se repiten entregas ni impresiones. Sólo se inicia un primer envío si lo autorizaste expresamente en la nueva versión. Un cierre de caja, una revocación o la pérdida de **todas** las credenciales del navegador sí requieren una nueva vinculación.
 
 **Al vincularte**, usá el navegador habitual del teléfono, fuera de una ventana privada o del visor temporal de otra aplicación. Guardá [Comandas](https://pedidos.deltanubeweb.com/waiter) en favoritos, sin el QR. En el menú de tu nombre, **Recuperación del turno configurada** indica que ese navegador guardó un respaldo del acceso. Si aparece **Verificando acceso**, dejá que reintente o tocá **Reintentar conexión**. No hace falta reenviar el PIN.
 
@@ -96,7 +113,7 @@ Probar con una tanda ficticia y una sola impresora: recepción inmediata; pérdi
 
 Actualizar juntos escritorio y servicio para esta política: el escritorio informa la caja abierta con `X-POS-Cash-Session` y mantiene el conector activo durante el turno. Un escritorio anterior no informa el cierre al intermediario; la validación local sigue siendo obligatoria. El intermediario conserva en SQLite el hash del token, la caja y la vigencia, no el token de acceso en texto claro. La caja sigue validando las operaciones.
 
-**No es un modo de envío sin Internet.** Con el teléfono desconectado se puede conservar un borrador; si la caja o el servicio están sin conexión no se confirma el pedido. No borrar datos del navegador mientras haya tandas inciertas. La cola de solicitudes del servicio intermediario sigue siendo efímera; no es el registro de ventas: la recepción e impresión se registran en SQLite en la caja. Usar una sola instancia del intermediario para este circuito (sin balanceo entre memorias independientes).
+**No hay entrega a cocina sin Internet.** Se pueden preparar pedidos sin conexión; si la caja o el servicio están desconectados no se confirma el pedido. No borrar datos del navegador mientras haya tandas inciertas. La cola de solicitudes del servicio intermediario sigue siendo efímera; no es el registro de ventas: la recepción e impresión se registran en SQLite en la caja. Usar una sola instancia del intermediario para este circuito (sin balanceo entre memorias independientes).
 
 ## Prueba de aceptación en el local
 

@@ -62,6 +62,8 @@ for (const example of cases) {
         }
         // Chromium can request the icon independently of the page.
         if (method === "GET" && path === "/favicon.ico") return route.fulfill({ status: 204 });
+        if (method === "GET" && path === "/waiter/manifest.webmanifest" && !target.search)
+          return route.fulfill({ contentType: "application/manifest+json", body: JSON.stringify({ name: "Comandas", start_url: "/waiter" }) });
         // A fresh phone checks for a previous pairing before showing the PIN.
         if (method === "GET" && path === "/v1/waiter/session" && !pairCount) {
           expect(req.headers()["x-waiter-invitation"]).toBe(createHash("sha256").update(challengeId).digest("hex"));

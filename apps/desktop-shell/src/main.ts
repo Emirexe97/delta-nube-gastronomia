@@ -1031,7 +1031,8 @@ function registerIpcHandlers() {
     if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
     const kitchen=repo.getSettings().printing.kitchen;
     const printerReady = isDirectKitchenPrinterConfigured(kitchen) && (kitchen.mode !== "ESC_POS" || process.platform === "darwin");
-    return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(mode),connectionError:waiterRelay.connectionError()};
+    const relay = waiterRelay.diagnostics();
+    return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(mode),connectionError:waiterRelay.connectionError(), relayLastCheckedAt:relay.lastCheckedAt, relayFailed:relay.failed};
   });
   handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER";allowTablePayments?:boolean})=>{
     const repo=services().localRepository;

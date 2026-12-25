@@ -119,6 +119,23 @@ export function handleWaiterRequest(
         } catch { /* A normal state refresh will reconcile the receipt. */ }
         return result;
       }
+      case "waiter.heartbeat": {
+        if (!Number.isSafeInteger(p.pendingCount) || Number(p.pendingCount) < 0 || Number(p.pendingCount) > 10000 ||
+            (p.lastIssue !== undefined && (typeof p.lastIssue !== "string" || !["network", "box", "busy", "timeout", "session", "storage"].includes(p.lastIssue))) ||
+            (p.lastIssueAt !== undefined && (typeof p.lastIssueAt !== "string" || p.lastIssueAt.length > 32 || !p.lastIssue)))
+          return fail("invalid_request", "Informe de contacto inválido.");
+        try {
+          return repo.recordWaiterHeartbeat(token, {
+            pendingCount: Number(p.pendingCount),
+            ...(typeof p.lastIssue === "string" ? { lastIssue: p.lastIssue } : {}),
+            ...(typeof p.lastIssueAt === "string" ? { lastIssueAt: p.lastIssueAt } : {}),
+          });
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "invalid_heartbeat")
+            return fail("invalid_request", "Informe de contacto inválido.");
+          throw error;
+        }
+      }
       case "waiter.getState":
         if (p.tablesOnly === true) return repo.getWaiterTableState(token);
         return repo.getWaiterSessionState(token, p.menuProtocol === 2);
