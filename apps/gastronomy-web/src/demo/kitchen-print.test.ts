@@ -35,6 +35,35 @@ async function setup() {
 }
 
 describe("demo kitchen print snapshots", () => {
+  it("excluye las bebidas de cocina y mantiene los nombres comerciales en la cuenta", async () => {
+    const storage = new MemoryStorage();
+    const api = createDemoApi(storage);
+    const categoryId = (await api.bootstrap()).categories.find(c => c.active)!.id;
+    const prices = [
+      { priceListCode: "SALON" as const, amountMinor: 10000 },
+      { priceListCode: "TAKEAWAY" as const, amountMinor: 10000 },
+    ];
+    const drink = await api.createProduct({ categoryId, name: "Agua", prices, printInKitchen: false });
+    const pizza = await api.createProduct({ categoryId, name: "La Especial", prices, kitchenName: "  Nº 8  " });
+    const { id: orderId } = await api.createOrder({ type: "TAKEAWAY", customerName: "Demo", customerPhone: "111" });
+    await api.addOrderItem({ orderId, productId: drink.id });
+    await api.confirmOrder({ orderId });
+    await expect(api.printOrder({ orderId, kind: "KITCHEN_ORDER" })).rejects.toThrow(/no tiene productos/);
+    await api.addOrderItem({ orderId, productId: pizza.id });
+    const reopened = createDemoApi(storage);
+    const kitchen = await reopened.printOrder({ orderId, kind: "KITCHEN_ORDER" });
+    const bill = await reopened.printOrder({ orderId, kind: "CUSTOMER_BILL" });
+    const snapshots = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!).printSnapshots;
+    expect(snapshots[kitchen.jobId].ticket.items).toMatchObject([{ productNameSnapshot: "Nº 8" }]);
+    expect(snapshots[bill.jobId].ticket.items).toMatchObject([
+      { productNameSnapshot: "Agua" }, { productNameSnapshot: "La Especial" },
+    ]);
+    expect(snapshots[bill.jobId].ticket.totalMinor).toBe(20000);
+    const updated = await reopened.addOrderItem({ orderId, productId: drink.id });
+    expect(getKitchenAdditions(updated)).toEqual([]);
+    expect(updated.kitchenChanges?.lines).toEqual([]);
+  });
+
   it("conserva cambios de cocina independientes de la cuenta y continúa la revisión al recargar", async () => {
     const { api, orderId, itemId, storage } = await setup();
     const print = { orderId, kind: "KITCHEN_ORDER", kitchenScope: "CHANGES" } as const;

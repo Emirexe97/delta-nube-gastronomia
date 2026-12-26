@@ -8,6 +8,7 @@ import type {
   WebOrderDraft,
 } from "@gastronomy/contracts";
 import { ArrowRight, Trash } from "@phosphor-icons/react";
+import { kitchenItems } from "@gastronomy/domain";
 import { useQueryClient } from "@tanstack/react-query";
 import { bootstrapKey } from "../api";
 import { orderPrintCoordinator } from "../order-print";
@@ -437,7 +438,8 @@ export function WebOrdersInbox({
       inbox.updateEntry(confirmed);
       if (result.created) {
         await queryClient.invalidateQueries({ queryKey: bootstrapKey });
-        await printKitchen(result.order.id, result.order.number);
+        if (kitchenItems(result.order.items).length) await printKitchen(result.order.id, result.order.number);
+        else setNotice("Pedido creado sin productos para imprimir en cocina.");
       } else setNotice("El pedido POS ya estaba creado; no se duplicó.");
     } catch (e) {
       reportDraftError(e);

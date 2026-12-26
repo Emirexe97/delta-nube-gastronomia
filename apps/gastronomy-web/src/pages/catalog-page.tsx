@@ -53,6 +53,7 @@ import {
 import { useApiMutation } from "../api";
 import { catalogOffsets, catalogWindow } from "./catalog-window";
 import { ComboConfigModal } from "../components/combo-config-modal";
+import { ProductKitchenFields } from "../components/product-kitchen-fields";
 import { OperationReview } from "../components/operation-review";
 import { CombosTable } from "../components/combos-table";
 import { IngredientsPanel } from "../components/ingredients-panel";
@@ -2775,6 +2776,8 @@ function ProductFormModal({
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageProcessing, setImageProcessing] = useState(false);
   const [active, setActive] = useState(true);
+  const [printInKitchen, setPrintInKitchen] = useState(true);
+  const [kitchenName, setKitchenName] = useState("");
   const [basePrice, setBasePrice] = useState("");
   const [bookOverrides, setBookOverrides] = useState<Record<string, string>>({});
   const [reason, setReason] = useState("");
@@ -2835,6 +2838,10 @@ function ProductFormModal({
     setCode(initialCode);
     setStock(initialStock);
     setActive(duplicateSource ? true : product?.active ?? true);
+    const initialPrintInKitchen = stockSource?.printInKitchen ?? true;
+    const initialKitchenName = stockSource?.kitchenName ?? "";
+    setPrintInKitchen(initialPrintInKitchen);
+    setKitchenName(initialKitchenName);
     setStockTarget(initialTarget);
     setStockMin(initialMin);
     setStockCritical(initialCritical);
@@ -2845,7 +2852,7 @@ function ProductFormModal({
     setReason("");
     setPin("");
     setError(null);
-    cleanDraftRef.current = productDraftSnapshot([initialCatId, initialName, initialCode, initialTrackStock, initialStock, initialTarget, initialMin, initialCritical, initialImage, duplicateSource ? true : product?.active ?? true, initialPrice, initialOverrides, (duplicateSource ?? product)?.halfAndHalf ?? { mode: "INHERIT" }]);
+    cleanDraftRef.current = productDraftSnapshot([initialCatId, initialName, initialCode, initialTrackStock, initialStock, initialTarget, initialMin, initialCritical, initialImage, duplicateSource ? true : product?.active ?? true, initialPrice, initialOverrides, (duplicateSource ?? product)?.halfAndHalf ?? { mode: "INHERIT" }, initialPrintInKitchen, initialKitchenName]);
     setShowDuplicateNotice(Boolean(duplicateSource));
   }, [categories, initialCategoryId, open, product, duplicateSource]);
 
@@ -2921,12 +2928,14 @@ function ProductFormModal({
   }, [open, product, activeTab]);
 
   const hasDraftChanges = Boolean(
-    (!product && cleanDraftRef.current && cleanDraftRef.current !== productDraftSnapshot([categoryId,name,code,trackStock,stock,stockTarget,stockMin,stockCritical,imageDataUrl,active,basePrice,bookOverrides,halfAndHalf])) ||
+    (!product && cleanDraftRef.current && cleanDraftRef.current !== productDraftSnapshot([categoryId,name,code,trackStock,stock,stockTarget,stockMin,stockCritical,imageDataUrl,active,basePrice,bookOverrides,halfAndHalf,printInKitchen,kitchenName])) ||
     product &&
     (categoryId !== product.categoryId ||
       name !== product.name ||
       code !== (product.code ?? "") ||
       active !== product.active ||
+      printInKitchen !== (product.printInKitchen ?? true) ||
+      kitchenName !== (product.kitchenName ?? "") ||
       imageDataUrl !== (product.imageDataUrl ?? null) ||
       basePrice !== moneyInput(product.priceBook?.baseMinor ?? product.prices.find((p) => p.priceListCode === "SALON")?.amountMinor ?? 0) ||
       JSON.stringify(bookOverrides) !== JSON.stringify(Object.fromEntries(Object.entries(product.priceBook?.overrides ?? {}).map(([id, amount]) => [id, moneyInput(amount)]))) ||
@@ -3019,10 +3028,10 @@ function ProductFormModal({
     { onSuccess: (_result, variables) => {
       if (variables.intent === "another" && !variables.isEditing) {
         const stockEnabled = categories.find((item) => item.id === variables.categoryId)?.stockControlEnabled ?? true;
-        const empty = productDraftSnapshot([variables.categoryId, "", "", stockEnabled, "", "", "", "", null, true, "", {}, { mode: "INHERIT" }]);
+        const empty = productDraftSnapshot([variables.categoryId, "", "", stockEnabled, "", "", "", "", null, true, "", {}, { mode: "INHERIT" }, true, ""]);
         setTrackStock(stockEnabled); setName(""); setCode(""); setStock("");
         setStockTarget(""); setStockMin(""); setStockCritical(""); setImageDataUrl(null);
-        setActive(true); setBasePrice(""); setBookOverrides({}); setHalfAndHalf({ mode: "INHERIT" }); setError(null); setReason(""); setPin("");
+        setActive(true); setPrintInKitchen(true); setKitchenName(""); setBasePrice(""); setBookOverrides({}); setHalfAndHalf({ mode: "INHERIT" }); setError(null); setReason(""); setPin("");
         cleanDraftRef.current = empty; setShowDuplicateNotice(false);
         requestAnimationFrame(() => nameInputRef.current?.focus());
       } else onCloseRef.current();
@@ -3062,13 +3071,13 @@ function ProductFormModal({
       stockMinor: parsedStockMinor, stockTargetMinor: parsedTarget, stockMinMinor: parsedMin,
       stockCriticalMinor: parsedCritical, ...(imageDataUrl !== product.imageDataUrl ? { imageDataUrl } : {}), prices: normalizedPrices,
       priceBook: { baseMinor, overrides }, reason, authorizerPin: pin,
-      halfAndHalf,
+      halfAndHalf, printInKitchen, kitchenName: kitchenName.trim() || null,
     }) : window.gastronomy.createProduct({
       categoryId, name, code: code || null, stockMinor: parsedStockMinor,
       stockTargetMinor: parsedTarget, stockMinMinor: parsedMin,
       stockCriticalMinor: parsedCritical, imageDataUrl, prices: normalizedPrices,
       priceBook: { baseMinor, overrides },
-      halfAndHalf,
+      halfAndHalf, printInKitchen, kitchenName: kitchenName.trim() || null,
     });
     mutation.mutate({ intent, isEditing, categoryId, run });
   };
@@ -3222,6 +3231,7 @@ function ProductFormModal({
                 <Input value={code} onChange={(event) => setCode(event.target.value)} placeholder="MUZG" />
               </Field>
             </div>
+            <ProductKitchenFields printInKitchen={printInKitchen} kitchenName={kitchenName} onPrintChange={setPrintInKitchen} onNameChange={setKitchenName} />
           </div>
           </OperationSection></div>
           <div className="pf-general-photo"><OperationSection title="Foto del producto">
@@ -3661,6 +3671,8 @@ function CreateVariantModal({
   const [halfAndHalf, setHalfAndHalf] = useState<HalfAndHalfAssignment>({ mode: "INHERIT" });
   const [name, setName] = useState("");
   const [selectedAttribute, setSelectedAttribute] = useState("");
+  const [printInKitchen, setPrintInKitchen] = useState(true);
+  const [kitchenName, setKitchenName] = useState("");
   const [code, setCode] = useState("");
   const [trackStock, setTrackStock] = useState(false);
   const [stock, setStock] = useState("");
@@ -3702,6 +3714,8 @@ function CreateVariantModal({
     setHalfAndHalf({ mode: "INHERIT" });
     setName(`${baseProduct.name} `);
     setSelectedAttribute("");
+    setPrintInKitchen(true);
+    setKitchenName("");
     setCode(baseProduct.code ? `${baseProduct.code}-` : "");
     const initialTrack = baseProduct.stockMinor != null;
     setTrackStock(initialTrack);
@@ -3814,6 +3828,7 @@ function CreateVariantModal({
         name: name.trim(),
         code: code.trim() || null,
         parentProductId: baseProduct.id,
+        printInKitchen, kitchenName: kitchenName.trim() || null,
         stockMinor: parsedStockMinor,
         stockTargetMinor: parsedTarget,
         stockMinMinor: parsedMin,
@@ -3978,6 +3993,8 @@ function CreateVariantModal({
             />
           </Field>
         </div>
+
+        <ProductKitchenFields printInKitchen={printInKitchen} kitchenName={kitchenName} onPrintChange={setPrintInKitchen} onNameChange={setKitchenName} />
 
         <section
           className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"

@@ -301,7 +301,7 @@ export const cashierClient = String.raw`
   }
   // Only the same command may be retried after a timeout. The POS owns the
   // receipt and print job. Refreshing a page never resends mutations.
-  async function deliver() {
+  async function deliver(returnReceipt = false) {
     const job = pending;
     let result;
     try {
@@ -323,7 +323,7 @@ export const cashierClient = String.raw`
     pending = null;
     save(operationKey, null);
     el('recover').hidden = true;
-    return byId(result.orderId);
+    return returnReceipt ? result : byId(result.orderId);
   }
   async function command(action, fields = {}, order = current) {
     if (pending) throw problem('Primero verificá la operación anterior.');
@@ -338,7 +338,7 @@ export const cashierClient = String.raw`
     // this tab until the POS acknowledges the draft, even across a reload.
     if (action === 'CREATE' && dirty) pending.form = details();
     save(operationKey, pending);
-    return deliver();
+    return deliver(action === 'CONFIRM');
   }
   async function run(task, recovery = false) {
     if (saving) return;
@@ -901,9 +901,10 @@ export const cashierClient = String.raw`
         !confirm('Ya hay otro borrador con este teléfono (#' + same.number + '). ¿Confirmar igualmente?')
       )
         return;
-      await command('CONFIRM', { print });
+      const receipt = await command('CONFIRM', { print });
       board();
-      say(print ? 'Pedido confirmado. Revisá la impresión en caja.' : 'Pedido confirmado sin imprimir.');
+      say(receipt.printJobId ? 'Pedido confirmado. Revisá la impresión en caja.'
+        : print ? 'Pedido confirmado sin productos para imprimir en cocina.' : 'Pedido confirmado sin imprimir.');
     });
   }
   el('confirmOnly').onclick = () => confirmOrder(false);

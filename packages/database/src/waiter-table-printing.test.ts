@@ -38,6 +38,43 @@ function printOrder(repository: SqliteGastronomyRepository, jobId: string) {
   return repository.getPrintOrder(jobId);
 }
 
+test("Modo Mozo confirma bebidas sin papel, filtra tandas mixtas y repite sólo la cocina", () => {
+  withRepository(repo => {
+    const { token } = setup(repo);
+    const tableId = repo.ensureTable(105).id;
+    repo.db.exec(`UPDATE products SET print_in_kitchen=0 WHERE id='starter-gaseosa';
+      UPDATE products SET kitchen_name='Pizza 1' WHERE id='starter-muzza-grande';`);
+    const send = (ids: string[], expectedOrderId?: string, printMode: "ADDED" | "FULL" = "ADDED") =>
+      repo.submitWaiterBatch(token, {
+        tableId, expectedOrderId, printMode, submittedAt: new Date().toISOString(), requestId: randomUUID(),
+        lines: ids.map(productId => ({ productId, quantity: 1, lineId: randomUUID() })),
+      });
+    const first = send(["starter-gaseosa"], undefined, "FULL");
+    const orderId = first.orderId!;
+    assert.equal(first.printJobId, null);
+    assert.equal(first.status, "RECORDED");
+    assert.equal(repo.getWaiterTable(token, { tableId }).canReprint, false);
+    const mixed = send(["starter-gaseosa", "starter-muzza-grande"], orderId);
+    assert.deepEqual(repo.getPrintOrder(mixed.printJobId!).items.map(i => i.productNameSnapshot), ["Pizza 1"]);
+    repo.markPrintJob(mixed.printJobId!, "PRINTED");
+    const copy = (scope: "ADDED" | "FULL") => repo.reprintWaiterTable(token, {
+      tableId, orderId, scope, requestId: randomUUID(),
+    });
+    const repeat = copy("ADDED");
+    assert.deepEqual(repo.getPrintOrder(repeat.printJobId).items.map(i => i.productNameSnapshot), ["Pizza 1"]);
+    repo.markPrintJob(repeat.printJobId, "PRINTED");
+    const last = send(["starter-gaseosa"], orderId);
+    assert.equal(last.printJobId, null);
+    assert.equal(repo.getWaiterTable(token, { tableId }).canPrintLast, false);
+    assert.throws(() => copy("ADDED"), /última tanda no tiene productos/);
+    const full = copy("FULL");
+    assert.deepEqual(repo.getPrintOrder(full.printJobId).items.map(i => i.productNameSnapshot), ["Pizza 1"]);
+    const bill = repo.getPrintOrder(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId);
+    assert.deepEqual(bill.items.map(i => [i.productId, i.quantity]), [["starter-gaseosa", 3], ["starter-muzza-grande", 1]]);
+    assert.deepEqual(bill.kitchenChanges?.lines, []);
+  });
+});
+
 test("getWaiterTable reports NONE/no open order and receipts; FULL then ADDED print only new additions", () => {
   withRepository((repository) => {
     const { token } = setup(repository);

@@ -94,6 +94,74 @@ function makeOrder(repository: SqliteGastronomyRepository) {
   return order.id;
 }
 
+test("la cuenta conserva las bebidas y nombres originales, cocina sólo recibe preparaciones y sus cambios", () => {
+  withRepository((repo) => {
+    repo.db.exec(`UPDATE products SET print_in_kitchen=0 WHERE id='starter-gaseosa';
+      UPDATE products SET kitchen_name='Muzza G' WHERE id='starter-muzza-grande';`);
+    const orderId = makeOrder(repo);
+    const pizza = repo.getOrder(orderId).items[0]!;
+    const mixed = repo.addOrderItem({ orderId, productId: "starter-gaseosa", notes: "Con hielo" });
+    const drink = mixed.items[1]!;
+    const job = repo.queuePrint(orderId, "KITCHEN_ORDER");
+    const ticket = repo.getPrintOrder(job.jobId);
+    assert.deepEqual(ticket.items.map(i => i.productNameSnapshot), ["Muzza G"]);
+    repo.markPrintJob(job.jobId, "PRINTED");
+    const bill = repo.queuePrint(orderId, "CUSTOMER_BILL");
+    const receipt = repo.getPrintOrder(bill.jobId);
+    assert.deepEqual(receipt.items.map(i => i.productNameSnapshot), [pizza.productNameSnapshot, drink.productNameSnapshot]);
+    assert.equal(receipt.totalMinor, pizza.lineTotalMinor + drink.lineTotalMinor);
+    repo.markPrintJob(bill.jobId, "PRINTED");
+    repo.updateOrderItemQuantity({ orderId, itemId: drink.id, quantity: 2 });
+    assert.deepEqual(repo.getOrder(orderId).kitchenChanges?.lines, []);
+    assert.throws(() => repo.queuePrint(orderId, "KITCHEN_ORDER", "ADDED"), /No hay productos/);
+    repo.db.exec("UPDATE products SET kitchen_name='P1' WHERE id='starter-muzza-grande'");
+    const updated = repo.addOrderItem({ orderId, productId: pizza.productId! });
+    assert.equal(updated.items.length, 3, "no agrupa bajo el alias anterior");
+    const added = repo.queuePrint(orderId, "KITCHEN_ORDER", "ADDED");
+    assert.deepEqual(repo.getPrintOrder(added.jobId).items.map(i => i.productNameSnapshot), ["P1"]);
+    repo.markPrintJob(added.jobId, "PRINTED");
+    repo.removeOrderItem(orderId, pizza.id);
+    repo.removeOrderItem(orderId, updated.items[2]!.id);
+    const changes = repo.queuePrint(orderId, "KITCHEN_ORDER", "CHANGES");
+    assert.deepEqual(repo.getPrintOrder(changes.jobId).kitchenChanges?.lines.map(l =>
+      [l.action, l.item.productNameSnapshot]), [["REMOVE", "Muzza G"], ["REMOVE", "P1"]]);
+    repo.markPrintJob(changes.jobId, "PRINTED");
+    assert.throws(() => repo.queuePrint(orderId, "KITCHEN_ORDER"), /no tiene productos para imprimir/);
+    assert.deepEqual(repo.getOrder(orderId).kitchenPrintedQuantities, {});
+    assert.equal(repo.getPrintOrder(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId).items[0]!.quantity, 2);
+  });
+});
+
+test("las mitades y los componentes del combo usan su propia configuración sin alterar el pedido", () => {
+  withRepository((repo) => {
+    repo.db.exec(`UPDATE products SET print_in_kitchen=0 WHERE id='starter-gaseosa';
+      UPDATE products SET kitchen_name='MZ' WHERE id='starter-muzza-grande';`);
+    const combo = repo.createCombo({
+      categoryId: "category-1", name: "Promo familiar", kitchenName: "Promo 1",
+      prices: [{ priceListCode: "TAKEAWAY", amountMinor: 1000000 }, { priceListCode: "SALON", amountMinor: 1000000 }],
+      reason: "Prueba de cocina", authorizerPin: "2468", idempotencyKey: randomUUID(),
+      definition: { slots: [
+        { id: "pizza", name: "Pizza", quantity: 1, productIds: ["starter-muzza-grande"] },
+        { id: "drink", name: "Bebida", quantity: 1, productIds: ["starter-gaseosa"] },
+      ] },
+    });
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const { id: orderId } = repo.createOrder({ type: "TAKEAWAY", customerName: "Prueba", customerPhone: "1111111111" });
+    repo.addHalfAndHalfItem({ orderId, firstProductId: "starter-muzza-grande", secondProductId: "starter-napo-grande" });
+    repo.addComboItem({ orderId, comboProductId: combo.id, idempotencyKey: randomUUID(), selections: [
+      { slotId: "pizza", productId: "starter-muzza-grande" }, { slotId: "drink", productId: "starter-gaseosa" },
+    ] });
+    const original = repo.confirmOrder({ orderId });
+    const ticket = repo.getPrintOrder(repo.queuePrint(orderId, "KITCHEN_ORDER").jobId);
+    assert.deepEqual(ticket.items[0]!.halves.map(h => h.nameSnapshot), ["MZ", original.items[0]!.halves[1]!.nameSnapshot]);
+    assert.equal(ticket.items[1]!.productNameSnapshot, "Promo 1");
+    assert.deepEqual(ticket.items[1]!.comboComponents?.map(c => c.nameSnapshot), ["MZ"]);
+    const bill = repo.getPrintOrder(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId);
+    assert.deepEqual(bill.items, original.items);
+    assert.equal(bill.items[1]!.comboComponents?.length, 2);
+  });
+});
+
 test("modificaciones: bajas, notas y agregados usan el último éxito, aun tras reabrir la base", () => {
   withRepository((repo, path) => {
     const orderId = makeOrder(repo);

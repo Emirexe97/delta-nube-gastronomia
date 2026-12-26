@@ -347,7 +347,14 @@ export interface ProductPriceDto {
   amountMinor: MoneyMinor;
 }
 
-export interface ProductDto {
+export interface ProductKitchenSettings {
+  /** Enabled by default for legacy products and imports. */
+  printInKitchen?: boolean;
+  /** Blank uses the commercial name. */
+  kitchenName?: string | null;
+}
+
+export interface ProductDto extends ProductKitchenSettings {
   halfAndHalf?: HalfAndHalfAssignment;
   priceBook?: ProductPriceBookDto;
   webPublished?: boolean;
@@ -394,7 +401,7 @@ export interface ConfigureProductComboInput extends IdempotentRequest {
   authorizerPin: string;
 }
 
-export interface CreateComboInput extends IdempotentRequest {
+export interface CreateComboInput extends IdempotentRequest, ProductKitchenSettings {
   priceBook?: ProductPriceBookDto;
   categoryId: Id;
   name: string;
@@ -642,6 +649,8 @@ export interface OrderItemHalfDto {
 }
 
 export interface OrderItemDto {
+  /** Non-default kitchen options frozen at sale time by product ID, including halves and combo parts. */
+  kitchenOptions?: Record<Id, string | false>;
   halfAndHalfGroupNameSnapshot?: string;
   id: Id;
   productId: Id | null;
@@ -1256,7 +1265,7 @@ export interface UpdateCategoryInput extends CreateCategoryInput {
   authorizerPin: string;
 }
 
-export interface CreateProductInput {
+export interface CreateProductInput extends ProductKitchenSettings {
   halfAndHalf?: HalfAndHalfAssignment;
   priceBook?: ProductPriceBookDto;
   categoryId: Id;
@@ -1274,7 +1283,7 @@ export interface CreateProductInput {
   }>;
 }
 
-export interface UpdateProductInput {
+export interface UpdateProductInput extends ProductKitchenSettings {
   halfAndHalf?: HalfAndHalfAssignment;
   priceBook?: ProductPriceBookDto;
   productId: Id;

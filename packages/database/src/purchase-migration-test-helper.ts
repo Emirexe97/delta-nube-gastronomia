@@ -10,6 +10,13 @@ export function rewindPurchaseTestSchema(
   db: InstanceType<typeof Database>,
   targetVersion: number,
 ) {
+  if (targetVersion < 73) {
+    db.exec(`
+      ALTER TABLE products DROP COLUMN kitchen_name;
+      ALTER TABLE products DROP COLUMN print_in_kitchen;
+      ALTER TABLE order_items DROP COLUMN kitchen_options_json;
+    `);
+  }
   if (targetVersion < 72) {
     db.exec(`
       DROP TABLE waiter_table_payment_requests;

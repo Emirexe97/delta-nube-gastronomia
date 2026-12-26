@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { OrderItemDto } from "@gastronomy/contracts";
-import { getKitchenAdditions, getKitchenChanges, hasKitchenCorrections } from "./kitchen-print";
+import { getKitchenAdditions, getKitchenChanges, hasKitchenCorrections, kitchenItems, snapshotKitchenOptions } from "./kitchen-print";
 import { kitchenChangeLabels } from "./kitchen-change-labels";
 
 const item = (id: string, quantity: number): OrderItemDto => ({
@@ -15,6 +15,31 @@ const item = (id: string, quantity: number): OrderItemDto => ({
   halves: [],
   modifiers: [],
   lineTotalMinor: quantity * 1000,
+});
+
+test("el alias sólo se aplica a cocina y una mitad excluida no desplaza a la otra", () => {
+  const pizza = item("pizza", 1);
+  pizza.productId = null;
+  pizza.halves = [
+    { productId: "a", nameSnapshot: "Fugazza", priceMinorSnapshot: 500, position: "FIRST" },
+    { productId: "b", nameSnapshot: "Muzzarella", priceMinorSnapshot: 500, position: "SECOND" },
+  ];
+  pizza.modifiers = [
+    { id: "m", nameSnapshot: "Cebolla", unitPriceMinorSnapshot: 0, scope: "FIRST_HALF" },
+    { id: "n", nameSnapshot: "Aceitunas", unitPriceMinorSnapshot: 0, scope: "SECOND_HALF" },
+  ];
+  pizza.kitchenOptions = snapshotKitchenOptions([
+    { id: "a", printInKitchen: false, kitchenName: "Fuga" },
+    { id: "b", kitchenName: "  MZ " },
+  ]);
+  const source = structuredClone(pizza);
+  const projected = kitchenItems([pizza]);
+  assert.deepEqual(projected[0]!.halves.map(h => h.nameSnapshot), ["Sin preparar", "MZ"]);
+  assert.deepEqual(projected[0]!.modifiers.map(m => m.nameSnapshot), ["Aceitunas"]);
+  assert.deepEqual(kitchenItems(projected), projected);
+  assert.deepEqual(pizza, source);
+  assert.deepEqual(kitchenItems([{ ...pizza, kitchenOptions: { a: false, b: false } }]), []);
+  assert.equal(snapshotKitchenOptions([{ id: "a", kitchenName: "    " }]), undefined);
 });
 
 test("kitchen additions distinguish line IDs, increases, decreases and unchanged quantities", () => {

@@ -69,6 +69,18 @@ test("cashier adapter allows only takeaway/delivery and never accepts client-set
     assert.equal(added.items[0]!.quantity, 2);
   }));
 
+test("el cajero móvil confirma una bebida excluida de cocina sin generar un ticket vacío", () =>
+  fixture((repo) => {
+    repo.db.prepare("UPDATE products SET print_in_kitchen=0 WHERE id=?").run("starter-gaseosa");
+    const { id: orderId } = repo.createOrder({ type: "TAKEAWAY", customerName: "Bebidas", customerPhone: "1122221111" });
+    executeCashierCommand(repo, { action: "ADD", orderId, productId: "starter-gaseosa", quantity: 1 });
+    const result = executeCashierCommand(repo, { action: "CONFIRM", orderId, print: true });
+    assert.equal(result.order?.lifecycleStatus, "CONFIRMED");
+    assert.equal(result.printJobId, undefined);
+    assert.equal(repo.bootstrap().printJobs.length, 0);
+    assert.equal(repo.getPrintOrder(repo.queuePrint(orderId, "CUSTOMER_BILL").jobId).items[0]!.productId, "starter-gaseosa");
+  }));
+
 test("cashier detail updates preserve omitted customer/order fields and reject unsafe controls", () =>
   fixture((repo) => {
     const customer = repo.createCustomer({

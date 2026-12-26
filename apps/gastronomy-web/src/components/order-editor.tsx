@@ -63,7 +63,7 @@ import { FiscalOrderReview } from "./fiscal-preview";
 import { NewOrderModal } from "./order-details-form";
 import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
-import { canAddTableRound, accountPaymentMinor, calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, resolveHalfAndHalfGroup } from "@gastronomy/domain";
+import { canAddTableRound, accountPaymentMinor, calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, kitchenItems, resolveHalfAndHalfGroup } from "@gastronomy/domain";
 import { KitchenChangesPreview } from "./kitchen-changes-preview";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import { DraftIntakeTabs } from "../pages/draft-intake-tabs";
@@ -642,15 +642,18 @@ export function OrderEditor({
     printedKinds.add("KITCHEN_ORDER");
   }
   const corrections = hasKitchenCorrections(order?.kitchenChanges);
+  const hasKitchenItems = Boolean(order && kitchenItems(order.items).length);
+  const noKitchenTicket = Boolean(order?.items.length && !hasKitchenItems && !corrections);
   const legacyKitchen = order?.kitchenChanges === null || order?.kitchenPrintedQuantities === null;
   const kitchenAdditions = order && !legacyKitchen && !corrections ? getKitchenAdditions(order) : [];
   const invalidKitchenSelection = printConfirmKind === "KITCHEN_ORDER" && (
+    (kitchenPrintScope === "FULL" && !hasKitchenItems) ||
     (kitchenPrintScope === "ADDED" && !kitchenAdditions.length) ||
     (kitchenPrintScope === "CHANGES" && !corrections)
   );
   // In a draft F7 confirms the order before it prints, so the same prerequisites apply.
   const canPrintComanda = Boolean(
-    order && !intakeReadOnly && order.items.length > 0 && !orderPrintBusy && !pendingKitchen &&
+    order && !intakeReadOnly && order.items.length > 0 && !noKitchenTicket && !orderPrintBusy && !pendingKitchen &&
     (order.lifecycleStatus !== "DRAFT" || (!confirm.isPending && guardOrderAction(order, "CONFIRM").allowed)),
   );
   const requestPrint = (kind: "KITCHEN_ORDER" | "CUSTOMER_BILL") => {
@@ -1613,9 +1616,10 @@ export function OrderEditor({
                 variant="secondary"
                 onClick={() => requestPrint("KITCHEN_ORDER")}
                 disabled={!canPrintComanda}
+                title={noKitchenTicket ? "No hay productos para imprimir en cocina" : undefined}
               >
                 <Printer size={16} />{" "}
-                {orderPrintBusy
+                {noKitchenTicket ? "Sin comanda" : orderPrintBusy
                   ? "Enviando…"
                   : skippedPrintKind === "KITCHEN_ORDER"
                     ? "Reintentar comanda"
@@ -2248,16 +2252,16 @@ export function OrderEditor({
                     aria-label="Comanda completa"
                     value="FULL"
                     checked={kitchenPrintScope === "FULL"}
-                    disabled={orderPrintBusy}
+                    disabled={orderPrintBusy || !hasKitchenItems}
                     onChange={() => setKitchenPrintScope("FULL")}
                   />
-                  <span className="text-sm"><strong>Comanda completa</strong><span className="mt-1 block text-xs">Todos los productos del pedido actual.</span></span>
+                  <span className="text-sm"><strong>Comanda completa</strong><span className="mt-1 block text-xs">Todos los productos habilitados para cocina.</span></span>
                 </label>
               </fieldset>
               {corrections && order.kitchenChanges ? (
                 kitchenPrintScope === "CHANGES"
                   ? <KitchenChangesPreview changes={order.kitchenChanges} />
-                  : <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La comanda completa incluye todo el pedido actual y no indica qué se canceló o cambió.</p>
+                  : <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La comanda completa incluye los productos habilitados para cocina y no indica qué se canceló o cambió.</p>
               ) : kitchenAdditions.length > 0 ? (
                 <div className="rounded-xl bg-slate-50 p-3 text-sm">
                   <p className="font-semibold">Agregados pendientes</p>

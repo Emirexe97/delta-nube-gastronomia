@@ -4,6 +4,7 @@ import type {
   RepeatOrderInput,
 } from "@gastronomy/contracts";
 import { randomUUID } from "node:crypto";
+import { kitchenItems } from "@gastronomy/domain";
 import type { SqliteGastronomyRepository } from "./sqlite-repository";
 import { populateRepeatedOrder } from "./repeat-order";
 
@@ -423,7 +424,7 @@ export function executeCashierCommand(
         ...request(),
         orderId: id(p.orderId, "orderId"),
       });
-      if (!p.print) return { order };
+      if (!p.print || !kitchenItems(order.items).length) return { order };
       const queued = repo.queuePrint(order.id, "KITCHEN_ORDER", "FULL");
       return { order, printJobId: queued.jobId };
     }

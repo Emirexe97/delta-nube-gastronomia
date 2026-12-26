@@ -12,6 +12,7 @@ import { assertComboDefinition, calculateBookPrice } from "@gastronomy/domain";
 import { Button, Field, Input, Select } from "@gastronomy/ui";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import { OperationReview } from "./operation-review";
+import { ProductKitchenFields } from "./product-kitchen-fields";
 import { useApiMutation } from "../api";
 import { formatMoney, humanError, normalizeSearch, parsePriceInput } from "../lib";
 
@@ -186,6 +187,8 @@ export function ComboConfigModal({
   };
   const [slots, setSlots] = useState<ComboDefinitionDto["slots"]>([]);
   const [name, setName] = useState("");
+  const [printInKitchen, setPrintInKitchen] = useState(true);
+  const [kitchenName, setKitchenName] = useState("");
   const [code, setCode] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [basePrice, setBasePrice] = useState("");
@@ -220,6 +223,8 @@ export function ComboConfigModal({
   useLayoutEffect(() => {
     if (!open) return;
     setName("");
+    setPrintInKitchen(true);
+    setKitchenName("");
     setCode("");
     setCategoryId(categories.find((category) => category.active)?.id ?? "");
     setBasePrice("");
@@ -433,6 +438,8 @@ export function ComboConfigModal({
         input: {
           ...common,
           name: name.trim(),
+          printInKitchen,
+          kitchenName: kitchenName.trim() || null,
           code: code.trim() || null,
           categoryId,
           definition,
@@ -544,7 +551,9 @@ export function ComboConfigModal({
                 onChange={(event) => setCode(event.target.value)}
               />
             </Field>
-            <div />
+            <div className="sm:col-span-2">
+              <ProductKitchenFields printInKitchen={printInKitchen} kitchenName={kitchenName} onPrintChange={setPrintInKitchen} onNameChange={setKitchenName} disabled={mutation.isPending} />
+            </div>
             <Field label="Precio base · Principal">
               <Input
                 aria-label="Precio base del combo"

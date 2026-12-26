@@ -53,7 +53,7 @@ import type {
   AdjustCustomerAccountInput,
 } from "@gastronomy/contracts";
 import { assertTutorialProgressInput, isPriceBookRoundingIncrementMinor, normalizeImportProductsInput } from "@gastronomy/contracts";
-import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses, sortTableRows } from "@gastronomy/domain";
+import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses, sortTableRows, normalizeKitchenName } from "@gastronomy/domain";
 import { demoFinanceBookSources, applyDemoFinanceBookChange } from "./finance-book-sources";
 import { createDemoBootstrap, emptyDashboard } from "./demo-data";
 import { billContent, tableCollection } from "@gastronomy/domain";
@@ -76,6 +76,7 @@ import {
   assertOrderItemPrice,
   captureKitchenPrint,
   getKitchenChanges,
+  snapshotKitchenOptions,
   readKitchenBaseline,
   type KitchenBaseline,
   paymentStatusFor,
@@ -510,7 +511,11 @@ function seedState(): DemoState {
   const oldBusinessDate = oldDate.toISOString().slice(0, 10);
   const bootstrap = createDemoBootstrap();
   initializeHalfAndHalfGroups(bootstrap);
-  for (const product of bootstrap.products) product.priceBook = productBookFromPrices(product.prices, { SALON: "book-base", TAKEAWAY: "book-off-premise", DELIVERY: "book-off-premise" });
+  for (const product of bootstrap.products) {
+    product.priceBook = productBookFromPrices(product.prices, { SALON: "book-base", TAKEAWAY: "book-off-premise", DELIVERY: "book-off-premise" });
+    product.printInKitchen ??= true;
+    product.kitchenName ??= null;
+  }
   return {
     version: 13,
     data: bootstrap,
@@ -663,6 +668,8 @@ function loadState(storage: DemoStorage): DemoState {
       table.shape ??= "SQUARE";
     }
     for (const product of parsed.data.products) {
+      product.printInKitchen ??= true;
+      product.kitchenName ??= null;
       product.stockTargetMinor ??= null;
       product.stockMinMinor ??= null;
       product.stockCriticalMinor ??= null;
@@ -3098,6 +3105,7 @@ export function createDemoApi(
       const unit = calculateComboPrice(orderPrice(combo, order.type, state), components);
       assertComboLineAmount(unit, quantity, order.subtotalMinor, order.deliveryFeeMinor);
       const item: OrderItemDto = { id: uid("item", state), productId: combo.id, productNameSnapshot: combo.name, quantity, unitPriceMinorSnapshot: unit, discountMinorSnapshot: 0, notes: input.notes?.trim() || null, halves: [], modifiers: [], comboComponents: components, lineTotalMinor: unit * quantity };
+      item.kitchenOptions = snapshotKitchenOptions([combo, ...components.map(c => productById(c.productId))]);
       if (order.lifecycleStatus === "CONFIRMED" && state.data.settings.stockEnabled) consumeComboStock({ ...order, items: [item] });
       order.items.push(item);
       refreshOrder(order);
@@ -3143,11 +3151,13 @@ export function createDemoApi(
         product.stockMinor -= required;
       }
       const normalizedNotes = input.notes?.trim() || null;
+      const kitchenOptions = snapshotKitchenOptions([product]);
       const existingItem = order.items.find(
         (candidate) =>
           order.paidMinor === 0 &&
           !candidate.comboComponents?.length &&
           candidate.productId === product.id &&
+          candidate.kitchenOptions?.[product.id] === kitchenOptions?.[product.id] &&
           candidate.unitPriceMinorSnapshot === unit &&
           candidate.modifiers.length === 0 &&
           candidate.halves.length === 0 &&
@@ -3162,6 +3172,7 @@ export function createDemoApi(
           id: uid("item", state),
           productId: product.id,
           productNameSnapshot: product.name,
+          kitchenOptions,
           quantity,
           unitPriceMinorSnapshot: unit,
           discountMinorSnapshot: 0,
@@ -3356,6 +3367,7 @@ export function createDemoApi(
         id: uid("item", state),
         productId: null,
         productNameSnapshot: halfAndHalfItemName(group.name, first.name, second.name),
+        kitchenOptions: snapshotKitchenOptions([first, second]),
         halfAndHalfGroupNameSnapshot: group.name,
         quantity,
         unitPriceMinorSnapshot: unit,
@@ -4358,10 +4370,14 @@ export function createDemoApi(
           "Sólo se puede reintentar una impresión fallida o pendiente.",
         );
       const order = orderById(job.orderId);
-      (state.printSnapshots ??= {})[job.id] ??= {
-        ticket: output({ ...order, ...(job.kind === "KITCHEN_ORDER" ? { kitchenPrintScope: "FULL" as const } : {}), ...(job.paymentId ? { receiptPaymentId: job.paymentId } : {}) }),
-        kitchenQuantities: Object.fromEntries(order.items.map((item) => [item.id, item.quantity])),
-      };
+      if (!state.printSnapshots?.[job.id]) {
+        const kitchen = job.kind === "KITCHEN_ORDER" ? captureKitchenPrint(order, "FULL") : null;
+        (state.printSnapshots ??= {})[job.id] = output({
+          ticket: kitchen?.order ?? { ...order, ...(job.paymentId ? { receiptPaymentId: job.paymentId } : {}) },
+          kitchenQuantities: kitchen?.quantities ?? {},
+          baseline: kitchen?.baseline,
+        });
+      }
       job.status = "PRINTED";
       job.attempts += 1;
       job.lastError = null;
@@ -5168,6 +5184,8 @@ export function createDemoApi(
         parentProductId: null,
         sortOrder: state.data.products.filter((p) => p.categoryId === category.id).length + 1,
         active: true,
+        printInKitchen: input.printInKitchen ?? true,
+        kitchenName: normalizeKitchenName(input.kitchenName),
         stockMinor: null,
         stockTargetMinor: null,
         stockMinMinor: null,
@@ -5219,6 +5237,7 @@ export function createDemoApi(
         const product: ProductDto = {
           id: uid("product", next), categoryId: category.id, categoryName: category.name,
           name: row.name, code: row.code, parentProductId: null, active: true,
+          printInKitchen: true, kitchenName: null,
           sortOrder: Math.max(0, ...next.data.products.filter(item => item.categoryId === category.id).map(item => item.sortOrder)) + 1,
           stockMinor: category.stockControlEnabled ? 0 : null,
           stockTargetMinor: null, stockMinMinor: null, stockCriticalMinor: null,
@@ -5237,6 +5256,7 @@ export function createDemoApi(
 
     async createProduct(input) {
       const category = categoryById(input.categoryId);
+      const kitchenName = normalizeKitchenName(input.kitchenName);
       const halfAndHalf = input.halfAndHalf ?? { mode: "INHERIT" } as const;
       validateHalfAndHalfAssignment(halfAndHalf, category.halfAndHalfGroups ?? []);
       const prices = input.priceBook ? [] : normalizeProductPrices(input.prices);
@@ -5262,6 +5282,8 @@ export function createDemoApi(
             (candidate) => candidate.categoryId === category.id,
           ).length + 1,
         active: true,
+        printInKitchen: input.printInKitchen ?? true,
+        kitchenName,
         stockMinor: input.stockMinor ?? null,
         stockTargetMinor: input.stockTargetMinor ?? null,
         stockMinMinor: input.stockMinMinor ?? null,
@@ -5283,6 +5305,7 @@ export function createDemoApi(
 
     async updateProduct(input) {
       requirePin(input.authorizerPin);
+      const kitchenName = input.kitchenName === undefined ? undefined : normalizeKitchenName(input.kitchenName);
       validateProductInventory(input);
       if (input.priceBook) validateDemoProductBook(input.priceBook, state.priceBooks!);
       const product = productById(input.productId);
@@ -5319,6 +5342,8 @@ export function createDemoApi(
         code: input.code?.trim() || null,
         parentProductId: nextParentId,
         active: input.active,
+        printInKitchen: input.printInKitchen ?? product.printInKitchen ?? true,
+        kitchenName: kitchenName === undefined ? (product.kitchenName ?? null) : kitchenName,
         stockMinor:
           input.stockMinor === undefined
             ? product.stockMinor

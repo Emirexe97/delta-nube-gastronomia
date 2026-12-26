@@ -1714,4 +1714,13 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
       );
     `,
   },
+  {
+    version: 73,
+    name: "product_kitchen_print_options",
+    sql: `
+      ALTER TABLE products ADD COLUMN print_in_kitchen INTEGER NOT NULL DEFAULT 1 CHECK(print_in_kitchen IN (0,1));
+      ALTER TABLE products ADD COLUMN kitchen_name TEXT CHECK(kitchen_name IS NULL OR length(kitchen_name) <= 120);
+      ALTER TABLE order_items ADD COLUMN kitchen_options_json TEXT;
+    `,
+  },
 ];
