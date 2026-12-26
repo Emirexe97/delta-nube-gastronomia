@@ -47,22 +47,41 @@ export const waiterPwaScript = String.raw`
   const warn = () => { readiness.textContent = 'No se pudo preparar la apertura sin conexión. Mantené esta pantalla abierta.'; };
   if (!('serviceWorker' in navigator)) { warn(); return; }
   window.addEventListener('load', () => {
+    let ready = false, registering = false, retryTimer, delay = 3000, lastCheck = Date.now();
     const deadline = setTimeout(warn, 15000);
+    // Registration can resolve before the public shell finishes installing.
+    // If Wi-Fi drops during either step, try again without reloading the tab.
+    const prepare = async () => {
+      if (ready || registering) return;
+      registering = true;
+      clearTimeout(retryTimer);
+      try {
+        await navigator.serviceWorker.register('/waiter/sw.js', { scope: '/waiter', updateViaCache: 'none' });
+      } catch { if (!ready) warn(); }
+      finally {
+        registering = false;
+        if (!ready && !document.hidden) {
+          retryTimer = setTimeout(check, delay);
+          delay = Math.min(60000, delay * 2);
+        }
+      }
+    };
+    const check = () => {
+      if (document.hidden) return;
+      if (!ready) { void prepare(); return; }
+      if (!navigator.onLine || Date.now() - lastCheck < 3600000) return;
+      lastCheck = Date.now();
+      void navigator.serviceWorker.ready.then(registration => registration.update()).catch(() => {});
+    };
     void navigator.serviceWorker.ready.then(() => {
+      ready = true;
+      clearTimeout(retryTimer);
       clearTimeout(deadline);
       readiness.textContent = 'Comandas está lista para abrir sin Internet.';
     }).catch(warn);
-    navigator.serviceWorker.register('/waiter/sw.js', { scope: '/waiter', updateViaCache: 'none' })
-      .then(registration => {
-        let lastCheck = Date.now();
-        const check = () => {
-          if (document.hidden || !navigator.onLine || Date.now() - lastCheck < 3600000) return;
-          lastCheck = Date.now();
-          void registration.update().catch(() => {});
-        };
-        window.addEventListener('online', check);
-        document.addEventListener('visibilitychange', check);
-      }).catch(warn);
+    window.addEventListener('online', check);
+    document.addEventListener('visibilitychange', check);
+    void prepare();
   });
 })();
 `;
@@ -96,6 +115,7 @@ const ASSETS = {
   '/waiter/icon-180.png': 'image/png',
   '/waiter/icon-maskable-512.png': 'image/png',
 };
+const validShell = html => html.includes('name="waiter-pwa" content="shell-v1"') && /<\/html>\s*$/i.test(html);
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const entries = [[SHELL, 'text/html'], ...Object.entries(ASSETS)];
@@ -104,7 +124,7 @@ self.addEventListener('install', event => {
       if (!response.ok || response.url !== self.location.origin + path ||
           !(response.headers.get('content-type') || '').toLowerCase().startsWith(type))
         throw new Error('Invalid public shell resource');
-      if (path === SHELL && !(await response.clone().text()).includes('name="waiter-pwa" content="shell-v1"'))
+      if (path === SHELL && !validShell(await response.clone().text()))
         throw new Error('Invalid shell marker');
       return response;
     }));
@@ -122,21 +142,40 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.search || url.hash) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate' && (url.pathname === SHELL || url.pathname === SHELL + '/')) {
     // Never write navigation responses: only the anonymous shell is cached.
     event.respondWith((async () => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
+      let timer;
       try {
-        const response = await fetch(request, { signal: controller.signal });
-        if (response.status < 500) return response;
-        return (await (await caches.open(CACHE)).match(SHELL)) || response;
+        const network = (async () => {
+          const response = await fetch(request, { signal: controller.signal });
+          // Preserve redirects and explicit access denials; never replace them with a shell.
+          if (response.redirected) return response;
+          if (response.status === 429 || response.status >= 500) throw new Error('Unavailable');
+          if (!response.ok) return response;
+          if (!(response.headers.get('content-type') || '').toLowerCase().startsWith('text/html'))
+            throw new Error('Invalid document');
+          // Headers alone do not prove that the navigation body arrived intact.
+          const body = await response.arrayBuffer();
+          if (!validShell(new TextDecoder().decode(body))) throw new Error('Incomplete shell');
+          const headers = new Headers(response.headers);
+          // Fetch exposes decoded bytes; do not retain transport encoding or length.
+          headers.delete('content-encoding');
+          headers.delete('content-length');
+          headers.delete('transfer-encoding');
+          return new Response(body, { status: response.status, statusText: response.statusText, headers });
+        })();
+        const deadline = new Promise((_, reject) => {
+          timer = setTimeout(() => { controller.abort(); reject(new Error('Navigation timed out')); }, 4500);
+        });
+        return await Promise.race([network, deadline]);
       } catch {
         return (await (await caches.open(CACHE)).match(SHELL)) || Response.error();
       } finally { clearTimeout(timer); }
     })());
-  } else if (Object.prototype.hasOwnProperty.call(ASSETS, url.pathname)) {
+  } else if (!url.search && !url.hash && Object.prototype.hasOwnProperty.call(ASSETS, url.pathname)) {
     event.respondWith((async () => (await (await caches.open(CACHE)).match(url.pathname)) || fetch(request))());
   }
 });

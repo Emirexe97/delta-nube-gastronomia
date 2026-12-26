@@ -4,7 +4,7 @@ import test from "node:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { SqliteGastronomyRepository } from "./sqlite-repository";
 import { rewindPurchaseTestSchema } from "./purchase-migration-test-helper";
 
@@ -16,6 +16,34 @@ function withRepository(run: (repository: SqliteGastronomyRepository) => void) {
     for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
   }
 }
+
+test("interrupted pairing recovers only the same approved live waiter session", () => {
+  withRepository((repo) => {
+    repo.openCashSession({ openingAmountMinor: 0 });
+    const waiter = repo.createUser({ fullName: "Moza Continuidad", roleCode: "WAITER", pin: "1357", authorizerPin: "2468" });
+    const { challengeId } = repo.createWaiterChallenge(waiter.id);
+    const internal = { pairNonce: randomBytes(32).toString("hex"), requestId: randomUUID() };
+    const input = { challengeId, pin: "1357" };
+    assert.throws(() => repo.pairWaiterSession({ ...input, pin: "9999" }, internal), /PIN de mozo incorrecto/);
+    const paired = repo.pairWaiterSession(input, internal);
+    const expected = createHmac("sha256", Buffer.from(internal.pairNonce, "hex"))
+      .update(JSON.stringify(["waiter-pair-v1", internal.requestId, challengeId])).digest("hex");
+    assert.equal(paired.sessionToken, expected);
+    assert.deepEqual(repo.pairWaiterSession(input, internal), paired);
+    assert.equal(repo.listWaiterDevices().length, 1);
+    const stored = repo.db.prepare("SELECT * FROM waiter_sessions").all();
+    assert.ok(!JSON.stringify(stored).includes(expected));
+    assert.ok(!JSON.stringify(stored).includes(internal.pairNonce));
+    assert.throws(() => repo.pairWaiterSession({ ...input, pin: "9999" }, internal), /PIN de mozo incorrecto/);
+    assert.throws(() => repo.pairWaiterSession(input, { ...internal, requestId: randomUUID() }), /venció o fue bloqueado/);
+    assert.throws(() => repo.pairWaiterSession(input, { ...internal, pairNonce: randomBytes(32).toString("hex") }), /venció o fue bloqueado/);
+    assert.throws(() => repo.pairWaiterSession({ ...input, challengeId: "x".repeat(43) }, internal), /venció o fue bloqueado/);
+    assert.throws(() => repo.pairWaiterSession(input), /venció o fue bloqueado/);
+    repo.revokeWaiterDevice(repo.listWaiterDevices()[0]!.id);
+    assert.throws(() => repo.pairWaiterSession(input, internal), /venció o fue bloqueado/);
+    assert.equal(repo.listWaiterDevices().length, 0);
+  });
+});
 
 test("upgrading v64 keeps a shift-bound waiter session but invalidates unused QR codes", () => {
   withRepository((repository) => {

@@ -18,6 +18,9 @@ test("el PIN informa el progreso, no se duplica y muestra carga tras aceptarlo",
   const pairGate = new Promise<void>(resolve => { releasePair = resolve; });
   const stateGate = new Promise<void>(resolve => { releaseState = resolve; });
   let stateCallId = 0;
+  // A new phone receives a confirmed "missing", not an upstream 404.
+  await page.route("**/v1/waiter/session", route =>
+    route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } }));
   await page.route("**/v1/waiter/pair", async route => {
     pairPosts++;
     await pairGate;

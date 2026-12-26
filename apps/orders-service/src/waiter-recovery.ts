@@ -12,6 +12,16 @@ export function issueRecovery(wrappingKey: string, token: string) {
   return { ticket, secret: secret.toString("base64") };
 }
 
+// Only the requesting browser retains the non-exportable delivery key.
+// This second envelope lets it recover an undelivered backup after a
+// restart without persisting a bearer, PIN, invitation or unsealed ticket.
+export function sealPairBackup(deliveryKey: string, backup: ReturnType<typeof issueRecovery> & { id: string }) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(deliveryKey, "hex"), iv);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(backup), "utf8"), cipher.final()]);
+  return Buffer.concat([iv, ciphertext, cipher.getAuthTag()]).toString("base64");
+}
+
 export function openRecovery(wrappingKey: string, ticket: string, nonce: string, proof: string) {
   if (!/^[A-Za-z0-9_-]{138,251}$/.test(ticket) || !/^[a-f0-9]{64}$/.test(proof)) return;
   const data = Buffer.from(ticket, "base64url");

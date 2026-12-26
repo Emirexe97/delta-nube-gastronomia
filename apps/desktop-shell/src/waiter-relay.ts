@@ -1,6 +1,7 @@
 /** Outbound-only terminal connection. No POS listener, no receive credential in the QR. */
 export type RelayRequest = {
   requestId: string;
+  resumeOnly?: boolean;
   kind: "pair" | "rpc";
   method: string;
   params: Record<string, unknown>;
@@ -62,11 +63,24 @@ type Options = {
   cashSessionId?(): string | null | undefined;
   process(request: RelayRequest): Promise<unknown>;
   fetch?: typeof fetch;
+  /** Wall time for timestamps and legacy absolute expirations. */
   now?: () => number;
+  /** Monotonic elapsed time in milliseconds; injectable for deterministic tests. */
+  monotonicNow?: () => number;
 };
+// One counter per POS process, not per relay instance or shift. The wall-clock
+// prefix avoids ordinary process-restart collisions; the server can return a
+// higher floor after a clock rollback or restart.
+let pollSequence = 0;
+function nextPollSequence() {
+  pollSequence = Math.max(pollSequence + 1, Date.now() * 1000);
+  return pollSequence;
+}
 export function createWaiterRelay(options: Options) {
   const fetcher = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
+  // Changing the wall clock must never move a retry or extend an RPC.
+  const elapsedNow = options.monotonicNow ?? (() => performance.now());
   let activeUntil = 0,
     running = false,
     epoch = 0,
@@ -123,7 +137,7 @@ export function createWaiterRelay(options: Options) {
       connectionError = null;
     },
     wake() {
-      activeUntil = now() + 18 * 60_000;
+      activeUntil = elapsedNow() + 18 * 60_000;
     },
     async invite(
       challengeId: string,
@@ -165,7 +179,7 @@ export function createWaiterRelay(options: Options) {
         terminal: config.installation,
         challenge: challengeId,
       }).toString();
-      activeUntil = now() + 18 * 60_000;
+      activeUntil = elapsedNow() + 18 * 60_000;
       connectionError = null;
       backoff = 0;
       return {
@@ -176,38 +190,57 @@ export function createWaiterRelay(options: Options) {
     async tick() {
       const config = options.config(),
         generation = epoch;
-      if (running || !config || now() < backoff) return;
+      if (running || !config || elapsedNow() < backoff) return;
       running = true;
       let scope: string | undefined;
       try {
         const cashSessionId = options.cashSessionId?.();
         // Keep serving an open shift, even after 18 minutes or a PC restart.
         // The short tail also reports closure and drains already queued replies.
-        if (cashSessionId) activeUntil = now() + 120_000;
-        if (now() >= activeUntil) return;
+        if (cashSessionId) activeUntil = elapsedNow() + 120_000;
+        if (elapsedNow() >= activeUntil) return;
         scope = pollScope(config, cashSessionId);
-        for (const [id, v] of replies) if (v.until <= now()) replies.delete(id);
-        const { requests } = await request(
+        for (const [id, v] of replies) if (v.until <= elapsedNow()) replies.delete(id);
+        const sequence = nextPollSequence();
+        // Anchor server TTLs to the start of this poll. Counting the whole
+        // round trip is conservative: a slow response must not revive work
+        // that may already have expired on the server.
+        const pollStartedAt = elapsedNow();
+        const pollWallTime = now();
+        const { requests, pollSequenceFloor, serverNow } = await request(
           config,
           "/v1/waiter/terminal/requests",
           undefined,
-          cashSessionId !== undefined
-            ? { "x-pos-cash-session": cashSessionId ?? "" }
-            : {},
+          {
+            "x-pos-poll-sequence": String(sequence),
+            "x-pos-pair-resume": "v1",
+            ...(cashSessionId !== undefined ? { "x-pos-cash-session": cashSessionId ?? "" } : {}),
+          },
         );
+        if (Number.isSafeInteger(pollSequenceFloor) && pollSequenceFloor > pollSequence &&
+            pollSequenceFloor < Number.MAX_SAFE_INTEGER)
+          pollSequence = pollSequenceFloor;
         if (!Array.isArray(requests)) throw new Error("Respuesta inválida");
         for (const req of requests.slice(0, 32) as RelayRequest[]) {
           if (epoch !== generation) return;
           if (!req || !/^[a-zA-Z0-9_-]{8,128}$/.test(req.requestId)) continue;
-          const until =
+          const expiresAt =
             typeof req.expiresAt === "number"
               ? req.expiresAt
               : Date.parse(req.expiresAt);
-          if (!Number.isFinite(until) || until <= now()) continue;
+          // Server and POS wall clocks may differ. Convert the server's
+          // remaining TTL to the local timer domain once per poll; legacy
+          // servers without serverNow retain the old absolute-time behavior.
+          const until = Number.isFinite(serverNow)
+            ? pollStartedAt + (expiresAt - serverNow)
+            : pollStartedAt + (expiresAt - pollWallTime);
+          if (!Number.isFinite(until) || until <= elapsedNow()) continue;
           const key = [config.storeId, config.installation, req.requestId].join(
             ":",
           );
           let cached = replies.get(key);
+          // A resumed delivery is never executable: only an existing reply may be sent.
+          if (req.resumeOnly === true && !cached) continue;
           if (!cached) {
             let reply: Reply;
             try {
@@ -236,7 +269,7 @@ export function createWaiterRelay(options: Options) {
                       },
                     };
             }
-            cached = { until: Math.min(until, now() + 120_000), reply };
+            cached = { until: Math.min(until, elapsedNow() + 120_000), reply };
             if (epoch !== generation) return;
             replies.set(key, cached);
           }
@@ -259,7 +292,7 @@ export function createWaiterRelay(options: Options) {
         if (scope) poll = { scope, failed: true, lastCheckedAt: poll?.scope === scope ? poll.lastCheckedAt : null };
         connectionError =
           "Caja sin comunicación con el servicio de mozos. Revisá Internet.";
-        backoff = now() + 3000;
+        backoff = elapsedNow() + 3000;
       } finally {
         running = false;
       }

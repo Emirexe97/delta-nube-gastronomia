@@ -60,8 +60,16 @@ async function openWaiter(page: Page, options: { printerReady?: boolean; emptyTa
     }
     res.statusCode = 404; res.end("Not found");
   });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
+  const listen = async () => {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    return server.address();
+  };
+  let address = await listen();
+  // Windows can assign this browser-blocked port to the local test server.
+  while (address && typeof address !== "string" && address.port === 10080) {
+    await closeServer(server);
+    address = await listen();
+  }
   if (!address || typeof address === "string") throw new Error("Missing test server address");
   await page.addInitScript(() => {
     sessionStorage.setItem("waiter:tenant:v1", "test-tenant");
@@ -131,7 +139,7 @@ test("cuatro toques en mesa sin pedido: nombre, revisión e impresión de lo nue
     await expect(page.locator("#printDialog")).toBeHidden();
     expect(calls.filter(c => c.method === "waiter.submitBatch")).toHaveLength(0);
     // Stay outside the deliberate same-position double-tap guard.
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(900);
     await page.locator("#send").tap();
     await expect(page.locator("#receiptTitle")).toHaveText("Pedido confirmado · Mesa 13");
     const sends = calls.filter(c => c.method === "waiter.submitBatch");
@@ -400,6 +408,32 @@ test("elegir no imprimir no confirma y la desconexión bloquea el envío", async
     expect(sent[0].params?.printMode).toBe("NONE");
   } finally { await page.context().setOffline(false); await closeServer(server); }
 });
+
+for (const printerReady of [false, true]) {
+  test(`doble toque en revisión no confirma aunque se demore la transición (impresora ${printerReady})`, async ({ page }) => {
+    const { server, calls } = await openWaiter(page, { printerReady });
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await selectTable(page);
+      await addEmpanada(page).tap();
+      const box = (await page.locator("#reviewOrder").boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const submit = page.locator(printerReady ? "#send" : "#confirmOnly");
+      const sends = () => calls.filter(c => c.method === "waiter.submitBatch").length;
+      await page.touchscreen.tap(x, y);
+      await expect(submit).toBeVisible();
+      // Check that the same point really hits the new action, not empty space.
+      expect(await submit.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), { x, y })).toBe(true);
+      await page.waitForTimeout(335);
+      await page.touchscreen.tap(x + 3, y - 2);
+      await page.waitForTimeout(200);
+      expect(sends()).toBe(0);
+      await expect(submit).toBeEnabled();
+      await submit.tap();
+      await expect.poll(sends).toBe(1);
+    } finally { await closeServer(server); }
+  });
+}
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 660 }]) {
   for (const printerReady of [false, true]) {

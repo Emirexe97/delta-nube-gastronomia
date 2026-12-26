@@ -576,13 +576,21 @@ export const waiterHtml = String.raw`<!doctype html>
           };
         const fragment = new URLSearchParams(location.hash.slice(1));
         const DEVICE_KEY = 'waiter:device:v1';
+        const BINDING_KEY = 'waiter:binding:v1';
+        const BACKUP_INVITE = 'waiter:backup-invitation:v1';
+        const PAIR_KEY = 'waiter:pair-lookup:v1';
+        const DELIVERY_KEY = 'pending-pair';
         const ENDED_KEY = 'waiter:ended:v1';
+        const ENDED_GENERATION = 'waiter:ended-generation:v1';
         const readDevice = () => {
           try { return JSON.parse(safeGet(localStorage, DEVICE_KEY) || 'null'); } catch { return null; }
         };
-        let device = readDevice(), tabReplaced = false;
+        let device = readDevice(), tabReplaced = false, delivery = null, pairRetry = null;
         const TAB_GENERATION = 'waiter:tab-generation:v1';
-        if (device?.generation && safeGet(sessionStorage, TAB_GENERATION) !== device.generation)
+        const tabGeneration = safeGet(sessionStorage, TAB_GENERATION);
+        let binding = safeGet(localStorage, BINDING_KEY);
+        if ((device?.generation && tabGeneration !== device.generation) ||
+            (!device && binding && tabGeneration && tabGeneration !== binding))
           safeRemove(sessionStorage, TOKEN_KEY);
         const tabToken = safeGet(sessionStorage, TOKEN_KEY);
         let tenantId = fragment.get('tenant') || (tabToken && safeGet(sessionStorage, 'waiter:tenant:v1')) || device?.tenantId || '',
@@ -602,11 +610,27 @@ export const waiterHtml = String.raw`<!doctype html>
         let tableDetail = null, tableError = '', detailVersion = 0, workView = 'catalog', printIntent = null;
         let tableFilter = 'all', printChoice = 'ADDED', resumedTable = false;
         let tableTimer, pendingTimer, pendingDelay = 1200;
+        // Resume just the outstanding GET after a reload. A new invitation
+        // or another pairing in this browser supersedes this tab's lookup.
+        const pendingPair = safeGet(sessionStorage, PAIR_KEY);
+        if (pendingPair) {
+          try {
+            const p = JSON.parse(pendingPair);
+            if (!challengeId && p?.requestId && /^[a-f0-9]{64}$/.test(p.lookupKey) &&
+                p.until > Date.now() && p.generation === (device?.generation || binding || null)) {
+              tenantId = p.tenantId; terminalId = p.terminalId;
+              invitationHash = p.invitationHash; pairReceipt = p.requestId;
+              challengeId = p.lookupKey; token = '';
+            }
+          } catch { /* A malformed lookup never authorizes access. */ }
+          if (!pairReceipt) safeRemove(sessionStorage, PAIR_KEY);
+        }
         const isBusyResponse = error => error.status === 429 || error.code === 'queue_full';
         const retryDelay = (error, delay) => (error.code === 'rate_limited' ? 30000 : delay) + Math.random() * 350;
-        let canDiscoverSession = true, checkingAccess = false;
+        let canDiscoverSession = true, checkingAccess = false, booting = false;
+        let checkDelivery = true, storageWaitSince = null;
         let boxReachable = navigator.onLine;
-        const canResume = () => !pairPending && !tabReplaced && !challengeId && !!(token || device || canDiscoverSession);
+        const canResume = () => !booting && !pairPending && !tabReplaced && !challengeId && !!(token || device || canDiscoverSession);
         const httpUnauthorized = error => error.status === 401 && error.code === 'unauthorized';
         // A generic HTTP denial, even repeated, is not a POS revocation.
         // Only repeat session reads, never the PIN, a batch, a print or a logout.
@@ -630,17 +654,18 @@ export const waiterHtml = String.raw`<!doctype html>
         }
         // A single receipt per browser. Do not store a PIN, bearer or raw
         // signing secret. IDB can be unavailable or blocked by an old tab.
-        function receiptStore(action, key = 'current') {
+        const inaccessible = Symbol('inaccessible');
+        function receiptStore(action, key = 'current', failed = null) {
           return new Promise(resolve => {
             let done = false, db;
             const finish = value => {
               done = true; clearTimeout(timer); db?.close(); resolve(value);
             };
-            const timer = setTimeout(() => finish(null), 1500);
+            const timer = setTimeout(() => finish(failed), 1500);
             try {
               const open = indexedDB.open('waiter-turn-v1', 1);
               open.onupgradeneeded = () => open.result.createObjectStore('device');
-              open.onerror = open.onblocked = () => finish(null);
+              open.onerror = open.onblocked = () => finish(failed);
               open.onsuccess = () => {
                 db = open.result;
                 if (done) { db.close(); return; }
@@ -653,49 +678,166 @@ export const waiterHtml = String.raw`<!doctype html>
                     try { action?.(store, read.result); } catch { tx.abort(); }
                   };
                   tx.oncomplete = () => finish(action ? true : read.result || null);
-                  tx.onabort = () => finish(null);
-                } catch { finish(null); }
+                  tx.onabort = () => finish(failed);
+                } catch { finish(failed); }
               };
-            } catch { finish(null); }
+            } catch { finish(failed); }
           });
         }
-        async function rememberReceipt(receipt, marker) {
-          if (!receipt || !marker.generation || !crypto.subtle) return;
-          try {
-            const raw = Uint8Array.from(atob(receipt.secret), c => c.charCodeAt(0));
-            const key = await crypto.subtle.importKey('raw', raw, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
-            raw.fill(0);
-            return await receiptStore(store => {
-              if (readDevice()?.generation === marker.generation)
-                store.put({ generation: marker.generation, id: receipt.id, ticket: receipt.ticket, key }, 'current');
-            });
-          } catch { /* Cookie and tab access remain independent of IndexedDB. */ }
+        async function importReceipt(receipt) {
+          const raw = Uint8Array.from(atob(receipt.secret), c => c.charCodeAt(0));
+          try { return await crypto.subtle.importKey('raw', raw, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']); }
+          finally { raw.fill(0); }
         }
-        async function restoreReceipt(live, signal) {
-          const generation = device?.generation;
-          if (!generation || !crypto.subtle || !device?.recoveryId) return false;
-          const current = () => live() && readDevice()?.generation === generation;
-          const saved = await receiptStore();
-          if (!current() || saved?.generation !== generation || saved.id !== device.recoveryId ||
+        async function rememberReceipt(receipt, marker, repairing) {
+          let key;
+          try {
+            if (receipt && crypto.subtle) key = await importReceipt(receipt);
+          } catch { /* Cookie and tab access remain independent of IndexedDB. */ }
+          // A new pairing supersedes the previous person's proof, including
+          // when Web Storage is blocked or this pairing has no usable key.
+          let written = false;
+          const committed = await receiptStore((store, previous) => {
+            const active = readDevice();
+            if (active && active.generation !== marker.generation) return;
+            if (repairing && (!key || !repairing() || (previous && previous.id !== receipt.id &&
+                (!active || safeGet(localStorage, BINDING_KEY) !== marker.generation)))) return;
+            if (!key) { store.delete('current'); return; }
+            store.put({ generation: marker.generation, id: receipt.id, ticket: receipt.ticket, key }, 'current');
+            written = true;
+          });
+          return committed && written;
+        }
+        // Web Storage remembers a binding, not whether the proof is still on
+        // disk. Check the actual record after a verified POS read, independently
+        // of orders. A blocked database is not an invitation to overwrite it.
+        let verifiedBackup = '', backupCheck = 0, repairTimer;
+        function showBackupStatus() {
+          el('recoveryStatus').textContent = verifiedBackup && verifiedBackup === device?.generation
+            ? 'Recuperación del turno configurada en este navegador. Volvé a abrir Comandas acá.'
+            : 'Usá este mismo navegador y no borres los datos del sitio. Si el teléfono no guarda la sesión, mantené abierta esta pestaña.';
+        }
+        async function verifyTurnBackup(menu = false) {
+          const check = ++backupCheck, version = accessVersion, marker = device;
+          const live = () => check === backupCheck && version === accessVersion && !tabReplaced &&
+            marker?.generation && device?.generation === marker.generation &&
+            safeGet(localStorage, ENDED_GENERATION) !== marker.generation && !deviceWasReplaced();
+          if (menu) { verifiedBackup = ''; showBackupStatus(); }
+          if (!live() || !crypto.subtle || !verifiedTurn) return;
+          try {
+            const saved = await receiptStore(undefined, 'current', inaccessible);
+            if (!live()) return;
+            const id = marker.recoveryId || marker.expectedRecoveryId;
+            const usable = id && saved?.id === id && saved.key?.extractable === false &&
+              typeof saved.ticket === 'string' && saved.ticket && saved.generation &&
+              saved.generation !== safeGet(localStorage, ENDED_GENERATION) &&
+              (saved.generation === marker.generation || (marker.restored && marker.expectedRecoveryId === id));
+            verifiedBackup = usable ? marker.generation : '';
+            showBackupStatus();
+            if (usable || saved === inaccessible || !marker.cashSessionId || offlineMode || checkingAccess ||
+                (!id && !marker.invitationHash)) return;
+            if (menu) {
+              clearTimeout(repairTimer);
+              repairTimer = setTimeout(() => { if (live()) void verifyTurnBackup(); }, 1000);
+              return;
+            }
+            const { recovery } = await request('/recovery/repair', {
+              method: 'POST', headers: { 'X-Waiter-Recovery': 'v1' },
+              body: JSON.stringify({ tenantId, terminalId, cashSessionId: marker.cashSessionId,
+                recoveryId: id, invitationHash: marker.invitationHash }),
+            });
+            if (!live() || !recovery?.id || !recovery.ticket || (id && recovery.id !== id) ||
+                !await rememberReceipt(recovery, marker, live) || !live()) return;
+            device.recoveryId = recovery.id;
+            if (readDevice()?.generation === marker.generation) {
+              safeSet(localStorage, DEVICE_KEY, JSON.stringify(device));
+              if (device.invitationHash) safeSet(localStorage, BACKUP_INVITE, device.invitationHash);
+            }
+            verifiedBackup = marker.generation;
+            showBackupStatus();
+          } catch { /* Retry after the next confirmed POS read. Never interrupt a working session. */ }
+        }
+        async function restoreReceipt(live, signal, invitation) {
+          // A discarded tab can lose Web Storage and its cookie independently
+          // of IndexedDB. A marker is a conflict check, NOT the proof of access.
+          const marker = device;
+          if (!crypto.subtle || (challengeId && !invitation) ||
+              (!marker && (token || safeGet(sessionStorage, ENDED_KEY)))) return false;
+          const saved = await receiptStore(undefined, 'current', inaccessible);
+          // A locked store is not an empty one. A digest only identifies a
+          // previously backed-up invitation; it never grants access.
+          if (invitation && (saved === inaccessible || (!saved && checkDelivery)))
+            throw new Error('backup_temporarily_unavailable');
+          const rebuilt = marker?.restored && marker.expectedRecoveryId && marker.expectedRecoveryId === saved?.id;
+          if (!saved?.generation || saved.generation === safeGet(localStorage, ENDED_GENERATION) ||
+              !saved.id || (marker && ((!rebuilt && marker.generation !== saved.generation) ||
+              (marker.expectedRecoveryId && !rebuilt) ||
+              (marker.recoveryId && marker.recoveryId !== saved.id))) ||
               saved.key?.extractable !== false || typeof saved.ticket !== 'string') return false;
+          const current = () => {
+            if (!live() || tabReplaced || saved.generation === safeGet(localStorage, ENDED_GENERATION)) return false;
+            const bound = safeGet(localStorage, BINDING_KEY);
+            if (bound && bound !== saved.generation) return false;
+            const active = readDevice();
+            // A faster tab may have already validated this exact same
+            // receipt. A new QR or another receipt is never equivalent.
+            if (!marker) return !device && !token && (!active ||
+              (active.restored === true && active.generation === saved.generation && active.recoveryId === saved.id));
+            if (rebuilt) return device === marker && (!active || (active.generation === marker.generation &&
+              active.expectedRecoveryId === saved.id));
+            return device?.generation === saved.generation && (!active ||
+              (active.generation === saved.generation && (!active.recoveryId || active.recoveryId === saved.id)));
+          };
+          if (!await proveReceipt(saved, current, signal)) return false;
+          if (rebuilt) device.recoveryId = saved.id;
+          return saved.id;
+        }
+        async function proveReceipt(saved, current, signal, deliveryId) {
+          if (!current()) return false;
           const post = (path, data) => request(path, { method: 'POST', signal, body: JSON.stringify(data) }, false);
-          const { nonce } = await post('/recovery/challenge', {id: saved.id});
+          const { nonce } = await post('/recovery/challenge', {id: saved.id, deliveryId});
           if (!current() || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return false;
           const bytes = new TextEncoder().encode('waiter-recovery-v1:' + nonce);
           const signature = await crypto.subtle.sign('HMAC', saved.key, bytes);
           if (!current()) return false;
           const proof = Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, '0')).join('');
-          const response = await post('/recovery', { id: saved.id, ticket: saved.ticket, nonce, proof });
+          const response = await post('/recovery', { id: saved.id, ticket: saved.ticket, nonce, proof, deliveryId });
           return current() && response.restored === true;
         }
-        function deviceWasReplaced() {
+        async function attachReceipt(scope, live) {
+          // A validated cookie can reconnect only its own backup, even when
+          // the browser reopened the original invitation instead of /waiter.
+          if (device?.generation || !scope.recoveryId) return;
+          const saved = await receiptStore();
+          if (!live()) return;
+          const active = readDevice();
+          if (active) {
+            if (active.recoveryId !== scope.recoveryId) replaceTab();
+            else device = active;
+          } else if (saved?.id === scope.recoveryId && saved.generation)
+            device = { generation: saved.generation, recoveryId: saved.id, restored: true };
+          else {
+            // Cookie verified by the relay while IndexedDB was unavailable.
+            // Preserve the original binding and check the exact backup ID
+            // before reattaching it, even if all local markers were evicted.
+            device = { generation: binding || undefined, expectedRecoveryId: scope.recoveryId, restored: true };
+          }
+        }
+        function deviceWasReplaced(verified = state) {
           const current = readDevice();
-          if (!device?.generation || !current?.generation || device.generation === current.generation) return false;
+          const bound = safeGet(localStorage, BINDING_KEY);
+          if (!current && device?.generation && bound && bound !== binding && bound !== device.generation) return true;
+          if (!current?.generation || device?.generation === current.generation || (!device?.generation && !verified)) return false;
           // Recreating the marker from a validated cookie is not a new pairing.
-          // Never adopt an incomplete marker, another operator, box or shift.
-          if (current.restored === true && state &&
-              current.tenantId === tenantId && current.terminalId === terminalId &&
-              current.waiterId === state.waiter.id && current.cashSessionId === state.cashSessionId) {
+          // Concurrent tabs may still be waiting for the same POS reply. Allow
+          // that read to finish but only adopt the marker after checking it.
+          if (current.restored === true && current.tenantId === tenantId && current.terminalId === terminalId &&
+              current.waiterId && current.cashSessionId &&
+              (!device?.recoveryId || !current.recoveryId || device.recoveryId === current.recoveryId) &&
+              (!device?.waiterId || device.waiterId === current.waiterId) &&
+              (!device?.cashSessionId || device.cashSessionId === current.cashSessionId)) {
+            if (!verified) return false;
+            if (current.waiterId !== verified.waiter?.id || current.cashSessionId !== verified.cashSessionId) return true;
             device = current;
             safeSet(sessionStorage, TAB_GENERATION, current.generation);
             return false;
@@ -732,6 +874,7 @@ export const waiterHtml = String.raw`<!doctype html>
                 throw Object.assign(new Error(errorText(data.error) || 'Error de conexión'), {
                   status: res.status, code: data.error?.code || data.error,
                   sessionStatus: data.sessionStatus, reason: data.reason, reference: data.reference,
+                  invitationFresh: data.invitationFresh,
                 });
               return data;
             } finally {
@@ -840,13 +983,46 @@ export const waiterHtml = String.raw`<!doctype html>
           const ref = /^[a-f0-9]{8}$/.test(error.reference) ? ' Ref. ' + error.reference : '';
           return reason + ' Escaneá un QR nuevo en caja para continuar.' + ref;
         }
+        async function discoverScope(live, signal, invitation = '') {
+          const headers = { 'X-Waiter-Recovery': 'v1', ...(invitation ? { 'X-Waiter-Invitation': invitation } : {}) };
+          const lookup = async () => {
+            const scope = await request('/session', { signal, headers }, !!invitation);
+            if (typeof scope?.tenantId !== 'string' || !scope.tenantId || typeof scope.terminalId !== 'string' || !scope.terminalId)
+              throw new Error('No se pudo comprobar el vínculo con caja.');
+            return scope;
+          };
+          try { return await readWithAuthCheck(lookup, live); }
+          catch (error) {
+            // A marker rebuilt on /waiter from a cookie can be missing the
+            // invitation digest. Permit the original proof, never the marker
+            // alone. The service must still identify this exact invitation.
+            const rebuilt = invitation && device?.restored && !device.invitationHash &&
+              device.tenantId === tenantId && device.terminalId === terminalId;
+            if (!live() || token || (device && !rebuilt) || !httpUnauthorized(error) || error.sessionStatus !== 'missing') throw error;
+            const restoredId = await restoreReceipt(live, signal, invitation).catch(e => {
+              if (e.message === 'backup_temporarily_unavailable') e.invitationFresh = error.invitationFresh;
+              throw e;
+            });
+            if (!restoredId) throw error;
+            // Never infer a tenant, terminal or shift from local storage.
+            const scope = await readWithAuthCheck(lookup, live).catch(e => {
+              // The proof succeeded but the browser lost Set-Cookie. This
+              // is not a new invitation; retry only the read and proof.
+              if (invitation && live() && httpUnauthorized(e) && e.sessionStatus === 'missing')
+                throw new Error('recovery_cookie_missing');
+              throw e;
+            });
+            if (!scope.recoveryId) throw new Error('No se pudo comprobar el respaldo del turno.');
+            if (live() && (scope.recoveryId !== restoredId ||
+                (rebuilt && device?.cashSessionId && scope.cashSessionId !== device.cashSessionId))) replaceTab();
+            return scope;
+          }
+        }
         async function recoverCookieSession(version, signal) {
+          const live = () => version === accessVersion && !signal?.aborted;
           let scope;
           try {
-            scope = await readWithAuthCheck(
-              () => request('/session', { signal, headers: { 'X-Waiter-Recovery': 'v1' } }, false),
-              () => version === accessVersion && !signal?.aborted,
-            );
+            scope = await discoverScope(live, signal);
           } catch (error) {
             if (accessEnded(error)) {
               if (!token && version === accessVersion && !signal?.aborted) {
@@ -858,23 +1034,16 @@ export const waiterHtml = String.raw`<!doctype html>
             throw error;
           }
           if (version !== accessVersion || signal?.aborted) return false;
-          if (typeof scope.tenantId !== 'string' || !scope.tenantId || typeof scope.terminalId !== 'string' || !scope.terminalId)
-            throw new Error('No se pudo comprobar el vínculo con caja.');
           if ((tenantId && scope.tenantId !== tenantId) || (terminalId && scope.terminalId !== terminalId) ||
+              (device?.recoveryId && scope.recoveryId && device.recoveryId !== scope.recoveryId) ||
               (device?.cashSessionId && scope.cashSessionId && scope.cashSessionId !== device.cashSessionId)) {
             replaceTab();
             return false;
           }
           tenantId = scope.tenantId;
           terminalId = scope.terminalId;
-          // If a valid HttpOnly cookie rebuilt the local marker, reattach
-          // only the receipt explicitly identified by that same session.
-          if (!device?.generation && scope.recoveryId) {
-            const saved = await receiptStore();
-            if (version !== accessVersion || signal?.aborted) return false;
-            if (saved?.id === scope.recoveryId && saved.generation && !readDevice())
-              device = { generation: saved.generation, recoveryId: saved.id, restored: true };
-          }
+          await attachReceipt(scope, live);
+          if (!live()) return false;
           device = { ...device, tenantId, terminalId, cashSessionId: scope.cashSessionId ?? device?.cashSessionId };
           token = '';
           safeRemove(sessionStorage, TOKEN_KEY);
@@ -895,37 +1064,57 @@ export const waiterHtml = String.raw`<!doctype html>
             : 'Si ya ingresaste, volvé al navegador donde abriste Comandas. Vamos a reintentar. Si es tu primer ingreso, escaneá el QR de caja.', 'warn');
           scheduleResume();
         }
-        function endAccess(message, forget = true) {
+        function hideTurn(forget) {
           stopContinuity(forget);
           accessVersion++;
+          verifiedBackup = '';
+          clearTimeout(repairTimer);
+          state = null;
+          clearTimeout(watchTimer);
+          suspendSessionRead();
+          setAppVisible(false); el('sendBar').hidden = true; el('pairing').hidden = false;
+          el('pairForm').hidden = true; el('pairGuide').hidden = true;
+          el('sessionExpiry').textContent = '';
+        }
+        function endAccess(message, forget = true) {
+          hideTurn(forget);
           canDiscoverSession = false;
-          if (forget && (!device?.generation || readDevice()?.generation === device.generation)) {
+          const active = readDevice();
+          if (forget && (!active || active.generation === device?.generation)) {
             const generation = device?.generation;
             safeSet(sessionStorage, ENDED_KEY, message);
+            if (generation) safeSet(localStorage, ENDED_GENERATION, generation);
             if (generation) void receiptStore((store, current) => {
               if (current?.generation === generation) store.delete('current');
             });
             safeRemove(localStorage, DEVICE_KEY);
+            safeRemove(localStorage, BACKUP_INVITE);
           }
-          device = null; token = ''; state = null;
+          device = null; token = '';
           safeRemove(sessionStorage, TOKEN_KEY);
           safeRemove(sessionStorage, TAB_GENERATION);
-          clearTimeout(watchTimer);
-          suspendSessionRead();
-          setAppVisible(false); el('sendBar').hidden = true; el('pairing').hidden = false;
-          el('retrySession').hidden = true; el('pairForm').hidden = true; el('pairGuide').hidden = true;
+          el('retrySession').hidden = true;
           el('connection').textContent = 'Sin vincular';
           delete el('connection').dataset.state;
           el('pairTitle').textContent = 'Ingresar como mozo';
-          el('sessionExpiry').textContent = '';
           setMsg('pairMessage',message,'warn');
         }
         function replaceTab() {
           tabReplaced = true;
           endAccess('Cambió el acceso de este teléfono. Volvé a abrir la página para continuar.', false);
         }
+        function endedInAnotherTab() {
+          // A missing marker alone is not a logout. Only a confirmed denial
+          // or logout for this exact generation can close the other tabs.
+          if (challengeId || !device?.generation || safeGet(localStorage, ENDED_GENERATION) !== device.generation) return false;
+          const message = 'Terminó el acceso de este teléfono. Escaneá un QR nuevo en caja para continuar.';
+          safeSet(sessionStorage, ENDED_KEY, message);
+          endAccess(message, false);
+          return true;
+        }
         window.addEventListener('storage', e => {
-          if (e.key === DEVICE_KEY && !challengeId && deviceWasReplaced()) replaceTab();
+          if (e.key === ENDED_GENERATION && endedInAnotherTab()) return;
+          if ((e.key === DEVICE_KEY || e.key === BINDING_KEY) && !challengeId && deviceWasReplaced()) replaceTab();
           if (!state?.waiterTableWorkflow || !e.key || (e.key !== pendingBase && !e.key.startsWith(pendingPrefix))) return;
           if (e.key !== PENDING_KEY) {
             if (storedRecord(e.key)?.tableId !== draft.tableId) { renderFollowUps(); return; }
@@ -1574,9 +1763,7 @@ export const waiterHtml = String.raw`<!doctype html>
               ? 'Sesión hasta ' + new Date(state.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
               : '';
           el('tablesExpiry').textContent = el('sessionExpiry').textContent;
-          el('recoveryStatus').textContent = device?.recoveryId
-            ? 'Recuperación del turno configurada en este navegador. Volvé a abrir Comandas acá.'
-            : 'Usá este mismo navegador y no borres los datos del sitio. Si el teléfono no guarda la sesión, mantené abierta esta pestaña.';
+          showBackupStatus();
           el('welcome').textContent = state.waiter?.name || 'Mozo/a';
           el('sessionTitle').textContent = state.waiter?.name || 'Mi sesión';
           const locked = busy || !!pending(),
@@ -2040,7 +2227,7 @@ export const waiterHtml = String.raw`<!doctype html>
           try {
             const nextState = await readSessionWithMenu(live, signal);
             if (!nextState || !live()) return;
-            if (deviceWasReplaced()) { replaceTab(); return; }
+            if (deviceWasReplaced(nextState)) { replaceTab(); return; }
             state = nextState;
             el('collectionStale').hidden = true;
             safeRemove(sessionStorage, ENDED_KEY);
@@ -2053,6 +2240,7 @@ export const waiterHtml = String.raw`<!doctype html>
             device = nextDevice;
             const markerSaved = safeSet(localStorage, DEVICE_KEY, JSON.stringify(nextDevice));
             if (markerSaved) safeSet(sessionStorage, TAB_GENERATION, nextDevice.generation);
+            void verifyTurnBackup();
             resumeDelay = 3000;
             serverClockAnchor = createServerClockAnchor(state?.serverNow, performance.now(), Date.now());
             bindStorage();
@@ -2066,7 +2254,7 @@ export const waiterHtml = String.raw`<!doctype html>
             const p = pending();
             if (state.waiterTableWorkflow && draft.tableId && !p) void loadTable();
             void syncParked();
-            if (p && !busy && (!p.queuedOffline || p.expectedCashSessionId !== state.cashSessionId)) await checkPending();
+            if (p && !busy && !p.queuedOffline) await checkPending();
             else if (readWatch()) await checkPrint();
           } catch (e) {
             if (!live()) return;
@@ -2095,9 +2283,89 @@ export const waiterHtml = String.raw`<!doctype html>
             }
           }
         }
-        el('pairForm').onsubmit = async (e) => {
-          e.preventDefault();
+        // Prepare the return path BEFORE submitting. If even the 202 is
+        // lost, the phone can retrieve only its own encrypted backup, not
+        // another PIN response. No bearer, raw invitation or PIN goes to IDB.
+        async function stageDelivery() {
+          if (!crypto.subtle || !invitationHash) return;
+          const raw = crypto.getRandomValues(new Uint8Array(32));
+          try {
+            const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+            const header = hex(raw);
+            const id = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(header))));
+            const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+            delivery = { id, key, invitationHash, tenantId, terminalId, until: Date.now() + 120000,
+              generation: device?.generation || binding || null };
+            await receiptStore(store => store.put(delivery, DELIVERY_KEY), DELIVERY_KEY);
+            return header;
+          } catch { delivery = null; }
+          finally { raw.fill(0); }
+        }
+        function clearDelivery() {
+          clearTimeout(pairRetry);
+          const id = delivery?.id;
+          delivery = null;
+          if (id) void receiptStore((store, current) => {
+            if (current?.id === id) store.delete(DELIVERY_KEY);
+          }, DELIVERY_KEY);
+        }
+        const sameDeliveryDevice = d => !!d && !tabReplaced &&
+          d.generation === (readDevice()?.generation || safeGet(localStorage, BINDING_KEY) || null);
+        const deliveryCurrent = d => sameDeliveryDevice(d) && d.until > Date.now();
+        async function readDelivery() {
+          const d = delivery;
+          const current = () => delivery === d && deliveryCurrent(d);
+          for (let i = 0; i < 120 && current(); i++) {
+            const reply = await request('/recovery/delivery', {
+              method: 'POST', body: JSON.stringify({ id: d.id }),
+            }, false);
+            if (reply.status === 'pending') {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              continue;
+            }
+            if (reply.status === 'failed')
+              throw Object.assign(new Error('pair'), {code: reply.error?.code || 'pair_failed', finished: true});
+            if (!current() || reply.status !== 'completed' || reply.tenantId !== tenantId ||
+                reply.terminalId !== terminalId || reply.invitationHash !== invitationHash)
+              throw Object.assign(new Error('pair'), {code: 'session_changed'});
+            const data = Uint8Array.from(atob(reply.sealed), c => c.charCodeAt(0));
+            const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv:data.slice(0,12)}, d.key, data.slice(12));
+            const recovery = JSON.parse(new TextDecoder().decode(plain));
+            const saved = { id: recovery.id, ticket: recovery.ticket, key: await importReceipt(recovery) };
+            if (!await proveReceipt(saved, current, undefined, d.id)) throw new Error('request_interrupted');
+            return { result: { sessionToken: '' }, recovery };
+          }
+          throw Object.assign(new Error('pair'), {code: d?.until <= Date.now() ? 'pairing_expired' : 'session_changed'});
+        }
+        async function readPairResult() {
+          const expired = e => e.code === 'pairing_expired' || e.code === 'not_found';
+          try {
+            if (pairReceipt !== DELIVERY_KEY) {
+              try { return await waitPair(pairReceipt); }
+              catch (error) { if (!delivery || !expired(error)) throw error; }
+            }
+            return await readDelivery();
+          } catch (error) {
+            // Pickup expired, not necessarily the shift. A lost response body
+            // can leave a valid HttpOnly cookie. Confirm it without renewing
+            // the delivery, returning a bearer or submitting another PIN.
+            if (!invitationHash || !expired(error)) throw error;
+            let scope;
+            try {
+              scope = await request('/session', { headers: { 'X-Waiter-Invitation': invitationHash } }, false);
+            } catch (lookupError) {
+              if (accessEnded(lookupError)) throw error;
+              throw lookupError;
+            }
+            if (scope?.invitationMatches !== true || scope.tenantId !== tenantId || scope.terminalId !== terminalId)
+              throw error;
+            return { result: { sessionToken: '' }, confirmedCookie: true };
+          }
+        }
+        el('pairForm').onsubmit = e => { e.preventDefault(); void submitPair(); };
+        async function submitPair() {
           if (!challengeId || pairPending || tabReplaced) return;
+          clearTimeout(pairRetry);
           pairPending = true;
           el('pairSubmit').disabled = true; el('pin').disabled = true;
           el('pairSubmit').textContent = 'Verificando…';
@@ -2105,26 +2373,49 @@ export const waiterHtml = String.raw`<!doctype html>
           setMsg('pairMessage', pairReceipt ? 'Consultando la respuesta de caja…' : 'Verificando tu PIN con caja…');
           try {
             if (!pairReceipt) {
+              const deliveryKey = await stageDelivery();
               const queued = await request('/pair', {
                 method: 'POST',
+                headers: { 'X-Waiter-Recovery': 'v1', ...(deliveryKey ? { 'X-Waiter-Delivery': deliveryKey } : {}) },
                 body: JSON.stringify({ tenantId, terminalId, challengeId, pin: el('pin').value }),
               });
               pairReceipt = queued.requestId;
               el('pin').value = '';
+              if (queued.lookupKey) {
+                challengeId = queued.lookupKey;
+                safeSet(sessionStorage, PAIR_KEY, JSON.stringify({
+                  requestId: pairReceipt, lookupKey: queued.lookupKey, tenantId, terminalId,
+                  invitationHash, generation: device?.generation || binding || null, until: Date.now() + 120000,
+                }));
+              }
             }
-            const { result, recovery } = await waitPair(pairReceipt);
+            const { result, recovery, confirmedCookie } = await readPairResult();
+            if (delivery && !(confirmedCookie ? sameDeliveryDevice(delivery) : deliveryCurrent(delivery)))
+              throw Object.assign(new Error('pair'), {code: 'session_changed'});
             token = result.sessionToken;
             const pairedDevice = {tenantId, terminalId, invitationHash, generation: newRequestId()};
-            device = safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice)) ? pairedDevice : null;
+            device = pairedDevice;
+            // On quota failure do not let the previous marker override the
+            // newly accepted PIN. Keep a small separate fence in case the
+            // previous IndexedDB proof could not be overwritten either.
+            if (!safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice)))
+              safeRemove(localStorage, DEVICE_KEY);
+            if (safeSet(localStorage, BINDING_KEY, pairedDevice.generation)) binding = pairedDevice.generation;
             safeSet(sessionStorage, 'waiter:tenant:v1', tenantId);
             safeSet(sessionStorage, 'waiter:terminal:v1', terminalId);
             safeSet(sessionStorage, TAB_GENERATION, pairedDevice.generation);
-            safeSet(sessionStorage, TOKEN_KEY, token);
+            if (token) safeSet(sessionStorage, TOKEN_KEY, token);
+            else safeRemove(sessionStorage, TOKEN_KEY);
+            safeRemove(sessionStorage, PAIR_KEY);
             safeRemove(sessionStorage, ENDED_KEY);
-            if (device && await rememberReceipt(recovery, pairedDevice) && readDevice()?.generation === pairedDevice.generation) {
+            safeRemove(localStorage, BACKUP_INVITE);
+            if (await rememberReceipt(recovery, pairedDevice)) {
               pairedDevice.recoveryId = recovery.id;
-              safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice));
+              if (invitationHash) safeSet(localStorage, BACKUP_INVITE, invitationHash);
+              if (readDevice()?.generation === pairedDevice.generation)
+                safeSet(localStorage, DEVICE_KEY, JSON.stringify(pairedDevice));
             }
+            clearDelivery();
             challengeId = ''; pairReceipt = '';
             el('pairForm').hidden = true; el('pairGuide').hidden = true;
             // The PIN has been accepted. From now on this is a normal, resumable
@@ -2132,13 +2423,29 @@ export const waiterHtml = String.raw`<!doctype html>
             pairPending = false;
             await resume({ paired: true });
           } catch (err) {
-            if (err.finished || err.code === 'pairing_expired' || err.status === 404 || err.status === 401) {
+            if (err.code === 'session_changed') {
+              clearDelivery();
+              safeRemove(sessionStorage, PAIR_KEY);
+              replaceTab();
+            } else if (err.finished || err.code === 'pairing_expired' || err.code === 'not_found' ||
+                err.sessionStatus === 'ended' || err.code === 'invalid_recovery') {
+              clearDelivery();
+              safeRemove(sessionStorage, PAIR_KEY);
               challengeId = ''; pairReceipt = ''; el('pin').value = '';
               el('pairForm').hidden = true; el('pairGuide').hidden = true;
               setMsg('pairMessage', err.code === 'invalid_pin' ? 'PIN incorrecto. Pedí un QR nuevo en caja para volver a intentar.'
                 : err.code === 'pairing_expired' ? 'El QR venció o ya fue usado. Pedí un QR nuevo en caja.'
                 : 'Caja no confirmó el ingreso. Verificá tu PIN y pedí un QR nuevo en caja.', 'error');
             } else {
+              // A proxy's 401/5xx is not a decision from the POS. Never
+              // resubmit a PIN whose acknowledgement might have been lost.
+              if (!pairReceipt && delivery && (networkFailure(err) || err.status === 401 || err.name === 'SyntaxError')) {
+                pairReceipt = DELIVERY_KEY;
+                el('pin').value = '';
+              }
+              if (!pairReceipt) clearDelivery();
+              else if (delivery) pairRetry = setTimeout(retryInvitation, isBusyResponse(err) ? 30000 : 5000);
+              el('pairForm').hidden = false;
               setMsg('pairMessage', pairReceipt ? 'No pudimos leer la respuesta de caja. Recuperá la conexión y tocá «Consultar estado»; no reenvíes el PIN.'
                 : err.code === 'queue_full' ? 'Caja está ocupada. Esperá unos segundos y volvé a intentar con este QR.'
                 : err.status === 429 ? 'Hay demasiados intentos. Esperá un momento antes de volver a intentar.'
@@ -2150,7 +2457,7 @@ export const waiterHtml = String.raw`<!doctype html>
             el('pin').disabled = !!pairReceipt; el('pairSubmit').disabled = false;
             el('pairSubmit').textContent = pairReceipt ? 'Consultar estado' : 'Vincular';
           }
-        };
+        }
         function syncTableNumber() {
           const input = el('tableNumber');
           if (input.dataset.tableId === draft.tableId) return;
@@ -2227,18 +2534,24 @@ export const waiterHtml = String.raw`<!doctype html>
         el('addMore').onclick = showCatalog;
         el('keepTable').onclick = showCatalog;
         el('backToTables').onclick = goBack;
-        // After a screen change, a confirmation can land under the same finger.
-        // Suppress only the second touch there, never a keyboard or mouse click.
+        // A new action can land under the same finger. Arm on release and
+        // measure from the next paint opportunity, not the initial press.
+        // Consume only the next nearby touch, never a keyboard or mouse click.
+        const confirmationGuardMs = 800;
         function guardConfirmation(openers, confirmation) {
           let lastTouch = null;
-          for (const opener of openers) el(opener).addEventListener('touchstart', event => {
-            const touch = event.touches[0];
-            if (touch) lastTouch = { x: touch.clientX, y: touch.clientY, at: performance.now() };
+          for (const opener of openers) el(opener).addEventListener('touchend', event => {
+            const touch = event.changedTouches[0];
+            if (!touch) return;
+            const point = lastTouch = { x: touch.clientX, y: touch.clientY, at: performance.now() };
+            requestAnimationFrame(() => {
+              if (lastTouch === point && !document.hidden) point.at = performance.now();
+            });
           }, { passive: true });
           el(confirmation).addEventListener('touchstart', event => {
             const touch = event.touches[0], previous = lastTouch;
             lastTouch = null;
-            if (touch && previous && performance.now() - previous.at <= 250 &&
+            if (touch && previous && performance.now() - previous.at <= confirmationGuardMs &&
                 Math.abs(touch.clientX - previous.x) <= 24 && Math.abs(touch.clientY - previous.y) <= 24) {
               event.preventDefault();
               event.stopImmediatePropagation();
@@ -2316,6 +2629,7 @@ export const waiterHtml = String.raw`<!doctype html>
         });
         el('sessionDialog').addEventListener('close', syncBackNavigation);
         el('sessionMenuTrigger').onclick = () => {
+          void verifyTurnBackup(true);
           el('sessionDialog').showModal();
           syncBackNavigation();
         };
@@ -2467,7 +2781,7 @@ export const waiterHtml = String.raw`<!doctype html>
           busy = true;
           const record = {
             requestId: newRequestId(),
-            ...(queueOffline ? { queuedOffline: true, menuVersion: state.menu?.version } : {}),
+            ...(queueOffline ? { queuedOffline: true, queuedGeneration: device?.generation, menuVersion: state.menu?.version } : {}),
             ...(printMode ? { printMode } : {}),
             // Immutable across retries; the DB uses this to quarantine delayed sends.
             submittedAt: estimateServerTimestamp(serverClockAnchor, performance.now(), Date.now()),
@@ -2730,7 +3044,7 @@ export const waiterHtml = String.raw`<!doctype html>
         async function checkPending(reveal = false) {
           const p = pending();
           if (!p || checkingPending || busy) return;
-          if (p.queuedOffline && p.expectedCashSessionId === state.cashSessionId) {
+          if (p.queuedOffline) {
             describePending(p);
             if (verifiedTurn && boxReachable) void syncParked();
             else reconnectNow();
@@ -2860,9 +3174,12 @@ export const waiterHtml = String.raw`<!doctype html>
             resumeDelay = Math.min(30000, resumeDelay * 2);
           }
         }
-        async function resume({ paired = false } = {}) {
-          if (resumeRead || !canResume()) return;
+        async function resume({ paired = false, checkedDelivery = false } = {}) {
+          if (resumeRead || !canResume() || endedInAnotherTab()) return;
           cancelResumeTimer();
+          // A blocked store at launch says nothing about whether an approved
+          // pairing is waiting. Retry it on manual, timed and network resumes.
+          if (!checkedDelivery && !paired && !state && checkDelivery) return start();
           const read = new AbortController();
           resumeRead = read;
           if (state && !boxReachable) {
@@ -2877,6 +3194,14 @@ export const waiterHtml = String.raw`<!doctype html>
             setMsg('pairMessage', paired ? 'PIN aceptado. Cargando tus mesas…' : 'Reconectando con caja…');
           }
           try {
+            // A reload can retain the authenticated tab but lose the device
+            // marker. Keep its generation instead of orphaning a valid proof.
+            if (token && !device && tabGeneration) {
+              const saved = await receiptStore();
+              if (read.signal.aborted || tabReplaced) return;
+              device = { generation: tabGeneration, restored: true,
+                recoveryId: saved?.generation === tabGeneration ? saved.id : undefined };
+            }
             if (!token && !device) {
               const version = accessVersion;
               try {
@@ -2891,7 +3216,14 @@ export const waiterHtml = String.raw`<!doctype html>
               }
             }
             await refresh(read.signal);
-          } finally { if (resumeRead === read) resumeRead = null; }
+          } finally {
+            if (resumeRead === read) {
+              resumeRead = null;
+              // A retry timer may have fired while a pending receipt was
+              // still being checked. Don't strand the phone until a tap.
+              if (state && (checkingAccess || !boxReachable)) scheduleResume();
+            }
+          }
         }
         let collectionRead = false;
         async function refreshTableCollections() {
@@ -2915,7 +3247,12 @@ export const waiterHtml = String.raw`<!doctype html>
               el('collectionStale').hidden = false;
               if (networkFailure(error) || isBusyResponse(error)) { markUnavailable(error); render(); }
             }
-          } finally { collectionRead = false; }
+          } finally {
+            collectionRead = false;
+            // A partial tables response cannot unlock writes after a missing
+            // credential. Ask for a full session even if the retry succeeded.
+            if (checkingAccess && version === accessVersion) scheduleResume();
+          }
         }
         setInterval(() => { updateCollectionClocks(); void refreshTableCollections(); }, 15000);
         function reconnectNow() {
@@ -2946,15 +3283,38 @@ export const waiterHtml = String.raw`<!doctype html>
           if (state.waiterTableWorkflow && !pending()) el('appMessage').hidden = true;
           render();
         });
-        window.addEventListener('online', reconnectNow);
+        let invitationRetry = null;
+        function retryInvitation() {
+          if (booting || tabReplaced) return;
+          if (pairReceipt && !pairPending && !document.hidden) { void submitPair(); return; }
+          if (invitationRetry !== null && challengeId && !pairPending && !document.hidden && !el('pin').value) void start();
+        }
+        window.addEventListener('online', () => { if (challengeId) retryInvitation(); else reconnectNow(); });
         window.addEventListener('pagehide', suspendSessionRead);
-        window.addEventListener('pageshow', e => { if (e.persisted) void resume(); });
-        document.addEventListener('visibilitychange', () => { if (document.hidden) suspendSessionRead(); else void resume(); });
+        function resumeVisible() {
+          if (challengeId) retryInvitation();
+          else void resume();
+        }
+        window.addEventListener('pageshow', e => { if (e.persisted) resumeVisible(); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) suspendSessionRead(); else resumeVisible(); });
         async function start() {
+          if (booting || tabReplaced || pairPending) return;
+          if (checkDelivery) {
+            booting = true;
+            try { await checkPendingDelivery(); }
+            finally { booting = false; }
+            if (tabReplaced || pairPending) return;
+          }
           if (challengeId) {
+            clearTimeout(invitationRetry);
+            invitationRetry = null;
+            if (pairReceipt) {
+              el('pairForm').hidden = true; el('pairGuide').hidden = true;
+              return submitPair();
+            }
             // Invitations are per waiter, not per terminal. Remember only a digest
             // of the consumed invitation; a different QR still needs its own PIN.
-            if (crypto.subtle) {
+            if (crypto.subtle && !invitationHash) {
               const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(challengeId));
               invitationHash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
             }
@@ -2966,13 +3326,40 @@ export const waiterHtml = String.raw`<!doctype html>
               el('retrySession').hidden = true;
               el('pairForm').hidden = true;
               try {
-                const scope = await readWithAuthCheck(
-                  () => request('/session', { headers: { 'X-Waiter-Invitation': invitationHash } }),
-                  () => !!challengeId && !pairPending && !tabReplaced,
-                );
+                const live = () => !!challengeId && !pairPending && !tabReplaced;
+                // History can reopen the consumed URL instead of /waiter.
+                // A valid backup alone must never accept a different QR.
+                const scope = await discoverScope(live, undefined, invitationHash);
+                if (!live()) return;
                 sameInvitation = scope.invitationMatches === true && scope.tenantId === tenantId && scope.terminalId === terminalId;
-                if (sameInvitation) device = { tenantId, terminalId, invitationHash, cashSessionId: scope.cashSessionId };
+                if (sameInvitation) {
+                  await attachReceipt(scope, live);
+                  if (tabReplaced || !challengeId || pairPending) return;
+                  device = { ...device, tenantId, terminalId, invitationHash, cashSessionId: scope.cashSessionId };
+                }
               } catch (error) {
+                if (tabReplaced || pairPending || !challengeId) return;
+                if (!accessEnded(error) && !['invalid_recovery', 'session_changed', 'forbidden', 'bad_request'].includes(error.code)) {
+                  // An incomplete reply or a proxy's HTTP error cannot tell
+                  // us this QR is new. Never retry the PIN or pairing.
+                  el('connection').textContent = 'Reconectando';
+                  el('retrySession').hidden = false;
+                  setMsg('pairMessage', 'Vamos a comprobar tu acceso cuando vuelva la conexión. No hace falta otro QR.', 'warn');
+                  if (error.message === 'backup_temporarily_unavailable') {
+                    // Never reveal the PIN on a consumed QR just because
+                    // the database is slow. Older relays omit this hint.
+                    checkDelivery = true;
+                    storageWaitSince ??= performance.now();
+                    if (error.invitationFresh !== false && safeGet(localStorage, BACKUP_INVITE) !== invitationHash &&
+                        performance.now() - storageWaitSince >= 2500) {
+                      el('pairForm').hidden = false;
+                      setMsg('pairMessage', 'No podemos leer el respaldo del teléfono. Si ya ingresaste, reintentá la conexión. Para una vinculación nueva, ingresá tu PIN.', 'warn');
+                    }
+                  }
+                  invitationRetry = setTimeout(retryInvitation, resumeDelay);
+                  resumeDelay = Math.min(30000, resumeDelay * 2);
+                  return;
+                }
                 if (!accessEnded(error)) {
                   el('retrySession').hidden = false;
                   setMsg('pairMessage', 'Si ya te vinculaste, reintentá la conexión antes de ingresar el PIN.', 'warn');
@@ -2983,12 +3370,34 @@ export const waiterHtml = String.raw`<!doctype html>
               challengeId = '';
             } else {
               // Just viewing another invitation must not discard a still-valid tab.
+              el('connection').textContent = 'Sin vincular';
               token = '';
               el('pairGuide').hidden = !!inStandalone; el('pairForm').hidden = false;
               return;
             }
           }
-          await resume();
+          await resume({ checkedDelivery: true });
+        }
+        async function checkPendingDelivery() {
+          // sessionStorage covers reloads; IDB also survives a closed tab.
+          // A different QR must always go through its own PIN.
+          const d = await receiptStore(undefined, DELIVERY_KEY, inaccessible);
+          if (d === inaccessible || tabReplaced || pairPending) return;
+          checkDelivery = false;
+          if (d?.key?.extractable === false && deliveryCurrent(d)) {
+            if (challengeId && !pairReceipt && crypto.subtle) {
+              const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(challengeId));
+              invitationHash = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+            }
+            if (!challengeId || (d.invitationHash === invitationHash && d.tenantId === tenantId && d.terminalId === terminalId)) {
+              delivery = d;
+              tenantId = d.tenantId; terminalId = d.terminalId;
+              invitationHash = d.invitationHash; token = '';
+              if (!pairReceipt) { pairReceipt = DELIVERY_KEY; challengeId = d.id; }
+            }
+          } else if (d && d.until <= Date.now()) {
+            delivery = d; clearDelivery();
+          }
         }
         void start();
       })();

@@ -2,6 +2,78 @@ import { test, expect } from "@playwright/test";
 import { localLab, prepare } from "./rush-lab";
 import { decodeWebSiteQr } from "../../apps/desktop-shell/test/verify-website-qr.mjs";
 
+test("navegador: cinco cortes y reaperturas, una sola vinculación hasta cerrar caja", async ({ browser }) => {
+  const longOutage = process.env.GASTRONOMY_WAITER_LONG_OUTAGE === "1";
+  test.setTimeout(longOutage ? 250_000 : 150_000);
+  const lab = await localLab();
+  const { pos, origin } = lab;
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  let pairs = 0;
+  context.on("request", request => {
+    if (request.method() === "POST" && request.url() === origin + "/v1/waiter/pair") pairs++;
+  });
+  try {
+    const qr = await pos.evaluate(async () => {
+      const api = window.gastronomy;
+      await api.openCashSession({ openingAmountMinor: 0 });
+      const user = await api.createUser({
+        fullName: "Ana de salón", roleCode: "WAITER", pin: "5729", authorizerPin: "748259",
+      });
+      return api.issueWaiterQr({ waiterId: user.id });
+    });
+    const link = decodeWebSiteQr(Buffer.from(qr.image.split(",")[1]!, "base64"));
+    expect(link?.startsWith(origin + "/waiter#")).toBe(true);
+    let phone = await context.newPage();
+    await phone.goto(link!);
+    await phone.locator("#pin").fill("5729");
+    await phone.locator("#pairSubmit").click();
+    await expect(phone.locator("#welcome")).toHaveText("Ana de salón", { timeout: 15000 });
+    await expect(phone.locator("#offlineReady")).toContainText("Carta disponible");
+    await phone.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const sessionIds = () => pos.evaluate(async () => (await window.gastronomy.getWaiterDeskStatus()).sessions.map(s => s.id));
+    const initial = await sessionIds();
+    expect(initial).toHaveLength(1);
+    for (let i = 0; i < 5; i++) {
+      // Interrupt the actual local service; don't dispatch an online event
+      // or click anything to help the phone recover.
+      lab.setRelayOutage(true);
+      if (i % 2 === 0) {
+        await phone.close();
+        if (i === 2) await context.clearCookies();
+        phone = await context.newPage();
+        await phone.goto(origin + "/waiter");
+      } else await phone.reload();
+      await expect(phone.locator("#networkNotice")).toBeVisible({ timeout: 15000 });
+      await expect(phone.locator("#pairing")).toBeHidden();
+      if (longOutage && i === 2) {
+        // Cross the 50s contact indicator in real time on the phone AND
+        // desktop, with both the original tab and cookie already gone.
+        await new Promise(resolve => setTimeout(resolve, 65_000));
+        expect(await sessionIds()).toEqual(initial);
+        await expect(phone.locator("#pairing")).toBeHidden();
+        await expect(phone.locator("#networkNotice")).toBeVisible();
+      }
+      lab.setRelayOutage(false);
+      await expect(phone.locator("#connection")).toHaveText("En línea", { timeout: longOutage && i === 2 ? 45000 : 20000 });
+      await expect(phone.locator("#welcome")).toHaveText("Ana de salón");
+      expect(pairs).toBe(1);
+      expect(await sessionIds()).toEqual(initial);
+    }
+    await phone.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+    await phone.close();
+    await context.clearCookies();
+    await pos.evaluate(() => window.gastronomy.closeCashSession({ countedAmountMinor: 0, closingFloatAmountMinor: 0 }));
+    phone = await context.newPage();
+    await phone.goto(origin + "/waiter");
+    await expect(phone.locator("#pairMessage")).toContainText("QR nuevo", { timeout: 15000 });
+    await expect(phone.locator("#app")).toBeHidden();
+    expect(pairs).toBe(1);
+  } finally {
+    await context.close();
+    await lab.close();
+  }
+});
+
 test("PWA, relay y caja: reabrir sin red, recuperar dos mesas y emitir una sola comanda", async ({
   browser,
 }) => {
@@ -56,11 +128,9 @@ test("PWA, relay y caja: reabrir sin red, recuperar dos mesas y emitir una sola 
     await expect(phone.locator("#offlineReady")).toContainText(
       "Carta disponible",
     );
-    await phone.waitForFunction(
-      () => !!navigator.serviceWorker?.controller,
-      undefined,
-      { timeout: 10000 },
-    );
+    // Firefox can finish installation after the invitation's hash navigation
+    // without controlling that document. Verify the next, offline one below.
+    await expect(phone.locator("#offlineShell")).toContainText("lista para abrir sin Internet", { timeout: 15000 });
     const contact = () =>
       pos.evaluate(
         async () =>
@@ -90,6 +160,7 @@ test("PWA, relay y caja: reabrir sin red, recuperar dos mesas y emitir una sola 
     await expect(fetch(origin + "/waiter")).rejects.toThrow();
     const reopened = await context.newPage();
     await reopened.goto(origin + "/waiter");
+    expect(await reopened.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     await expect(reopened.locator("#pendingTitle")).toContainText("Guardado", {
       timeout: 15000,
     });

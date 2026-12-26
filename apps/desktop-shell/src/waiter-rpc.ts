@@ -88,7 +88,11 @@ export function handleWaiterRequest(
         !/^\d{4,8}$/.test(p.pin)
       )
         return fail("pair_failed", "El PIN o el código no son válidos.");
-      return repo.pairWaiterSession({ challengeId: p.challengeId, pin: p.pin });
+      const resume = typeof p.pairNonce === "string" && /^[a-fA-F0-9]{64}$/.test(p.pairNonce) &&
+        id(request.requestId, 8)
+        ? { pairNonce: p.pairNonce, requestId: request.requestId }
+        : undefined;
+      return repo.pairWaiterSession({ challengeId: p.challengeId, pin: p.pin }, resume);
     }
     if (request.kind !== "rpc" || !id(request.sessionId, 32))
       return fail("unauthorized", "Volvé a vincularte en caja.");

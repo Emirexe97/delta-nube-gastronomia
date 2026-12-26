@@ -1,4 +1,4 @@
-import { expect, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron, expect, type ElectronApplication, type Page } from "@playwright/test";
 import type { DesktopApi } from "../../packages/contracts/src";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { writeFile, mkdtemp, rm } from "node:fs/promises";
@@ -18,7 +18,7 @@ export type Slip = {
 export const kitchen = "Cocina simulada",
   bill = "Caja simulada";
 
-export async function localLab() {
+export async function localLab(options: { restartRecovery?: boolean } = {}) {
   const { createOrdersServer } =
     await import("../../apps/orders-service/dist/server.js");
   const probe = createServer();
@@ -30,7 +30,7 @@ export async function localLab() {
   const installationId = randomUUID(),
     receive = randomBytes(32).toString("base64url");
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
-  const service = createOrdersServer({
+  const config = {
     dbPath: join(dir, "remote.sqlite"),
     waiterPublicBaseUrl: origin + "/",
     stores: [
@@ -42,10 +42,9 @@ export async function localLab() {
         sites: [{ id: "shop", submitTokenHash: hash(randomUUID()) }],
       },
     ],
-  });
+  };
   const accepted: number[] = [];
   let relayOutage = false;
-  service.server.on("connection", socket => { if (relayOutage) socket.destroy(); });
   const rejected: {
     waiter: number;
     table?: number;
@@ -55,14 +54,43 @@ export async function localLab() {
     accepted: number;
     at: number;
   }[] = [];
-  service.server.on("request", (req, res) => {
-    if (
-      req.method === "POST" &&
-      ["/v1/waiter/rpc", "/v1/waiter/pair"].includes(req.url ?? "")
-    )
-      res.on("finish", () => {
-        if (res.statusCode === 202) accepted.push(Date.now());
+  let dropResponses = false;
+  let droppedResponses = 0;
+  const archivedSlips: Slip[] = [];
+  function createRelay() {
+    const instance = createOrdersServer(config);
+    if (options.restartRecovery) {
+      // POS has processed the request before posting its reply. Lose that reply
+      // before the relay receives it, just as if the connection failed in flight.
+      const handlers = instance.server.listeners("request");
+      instance.server.removeAllListeners("request");
+      instance.server.on("request", (req, res) => {
+        if (dropResponses && req.method === "POST" &&
+            /^\/v1\/waiter\/terminal\/requests\/[0-9a-f-]{36}\/response$/.test(req.url ?? "")) {
+          droppedResponses++;
+          res.writeHead(503);
+          res.end();
+          return;
+        }
+        for (const handler of handlers) handler.call(instance.server, req, res);
       });
+    }
+    instance.server.on("connection", socket => { if (relayOutage) socket.destroy(); });
+    instance.server.on("request", (req, res) => {
+      if (
+        req.method === "POST" &&
+        ["/v1/waiter/rpc", "/v1/waiter/pair"].includes(req.url ?? "")
+      )
+        res.on("finish", () => {
+          if (res.statusCode === 202) accepted.push(Date.now());
+        });
+    });
+    return instance;
+  }
+  let service = createRelay();
+  const listen = () => new Promise<void>((ok, reject) => {
+    service.server.once("error", reject);
+    service.server.listen(port, "127.0.0.1", ok);
   });
   let app: ElectronApplication | undefined;
   const close = async () => {
@@ -90,10 +118,7 @@ export async function localLab() {
     }
   };
   try {
-    await new Promise<void>((ok, reject) => {
-      service.server.once("error", reject);
-      service.server.listen(port, "127.0.0.1", ok);
-    });
+    await listen();
     await writeFile(
       join(dir, "license-state.json"),
       JSON.stringify({
@@ -112,83 +137,112 @@ export async function localLab() {
           !/^GASTRONOMY_/i.test(v[0]) && typeof v[1] === "string",
       ),
     );
-    app = await launchConfiguredPos({
-      args: [
-        "apps/desktop-shell",
-        "--disable-background-networking",
-        "--user-data-dir=" + dir,
-      ],
-      env: {
-        ...env,
-        GASTRONOMY_E2E_BACKGROUND: "1",
-        GASTRONOMY_WEB_PROVISION_URL: "http://127.0.0.1:1",
-        GASTRONOMY_WAITER_PROVISION_URL: "http://127.0.0.1:1",
-        GASTRONOMY_WEB_ORDERS_URL: origin,
-        GASTRONOMY_WEB_ORDERS_STORE_ID: "pilot",
-        GASTRONOMY_WEB_ORDERS_TOKEN: receive,
-      },
-    });
-    await app.evaluate(
-      ({ app, BrowserWindow }, { dir, kitchen, bill }) => {
-        if (app.isPackaged || app.getPath("userData") !== dir)
-          throw Error("Se requiere un perfil temporal sin instalar.");
-        const slips: Slip[] = [];
-        (app as any).__qaSlips = slips;
-        const install = (win: Electron.BrowserWindow) => {
-          const wc = win.webContents;
-          wc.getPrintersAsync = async () =>
-            [kitchen, bill].map((name) => ({
-              name,
-              isDefault: false,
-              status: 0,
-            })) as any;
-          wc.print = (opts, cb) => {
-            const device = opts?.deviceName;
-            if (
-              !device ||
-              ![kitchen, bill].includes(device) ||
-              opts?.copies !== 1
-            )
-              return cb?.(false, "Destino o copias no previstos");
-            void wc
-              .executeJavaScript(
-                `(() => ({
-            table: Number(document.querySelector(".meta").textContent.match(/MESA ([0-9]+)/)?.[1]),
-            order: Number(document.querySelector(".meta").textContent.match(/PEDIDO #([0-9]+)/)?.[1]),
-            lines: Array.from(document.querySelectorAll(".item .product"), el => ({
-              name: el.querySelector("strong:not(.quantity)").textContent,
-              quantity: Number(el.querySelector(".quantity").textContent.replace("×",""))
-            }))
-          }))()`,
+    const launch = async (restart = false) => {
+      app = await (restart ? _electron.launch.bind(_electron) : launchConfiguredPos)({
+        args: [
+          "apps/desktop-shell",
+          "--disable-background-networking",
+          "--user-data-dir=" + dir,
+        ],
+        env: {
+          ...env,
+          GASTRONOMY_E2E_BACKGROUND: "1",
+          GASTRONOMY_WEB_PROVISION_URL: "http://127.0.0.1:1",
+          GASTRONOMY_WAITER_PROVISION_URL: "http://127.0.0.1:1",
+          GASTRONOMY_WEB_ORDERS_URL: origin,
+          GASTRONOMY_WEB_ORDERS_STORE_ID: "pilot",
+          GASTRONOMY_WEB_ORDERS_TOKEN: receive,
+        },
+      });
+      await app.evaluate(
+        ({ app, BrowserWindow }, { dir, kitchen, bill }) => {
+          if (app.isPackaged || app.getPath("userData") !== dir)
+            throw Error("Se requiere un perfil temporal sin instalar.");
+          const slips: Slip[] = [];
+          (app as any).__qaSlips = slips;
+          const install = (win: Electron.BrowserWindow) => {
+            const wc = win.webContents;
+            wc.getPrintersAsync = async () =>
+              [kitchen, bill].map((name) => ({
+                name,
+                isDefault: false,
+                status: 0,
+              })) as any;
+            wc.print = (opts, cb) => {
+              const device = opts?.deviceName;
+              if (
+                !device ||
+                ![kitchen, bill].includes(device) ||
+                opts?.copies !== 1
               )
-              .then(
-                (parsed) => {
-                  slips.push({ ...parsed, device, at: Date.now() });
-                  cb?.(true, "");
-                },
-                () => cb?.(false, "No se pudo leer el ticket de prueba"),
-              );
+                return cb?.(false, "Destino o copias no previstos");
+              void wc
+                .executeJavaScript(
+                  `(() => ({
+              table: Number(document.querySelector(".meta").textContent.match(/MESA ([0-9]+)/)?.[1]),
+              order: Number(document.querySelector(".meta").textContent.match(/PEDIDO #([0-9]+)/)?.[1]),
+              lines: Array.from(document.querySelectorAll(".item .product"), el => ({
+                name: el.querySelector("strong:not(.quantity)").textContent,
+                quantity: Number(el.querySelector(".quantity").textContent.replace("×",""))
+              }))
+            }))()`,
+                )
+                .then(
+                  (parsed) => {
+                    slips.push({ ...parsed, device, at: Date.now() });
+                    cb?.(true, "");
+                  },
+                  () => cb?.(false, "No se pudo leer el ticket de prueba"),
+                );
+            };
           };
-        };
-        BrowserWindow.getAllWindows().forEach(install);
-        app.on("browser-window-created", (_, win) => install(win));
-      },
-      { dir, kitchen, bill },
-    );
-    const pos = await app.firstWindow();
+          BrowserWindow.getAllWindows().forEach(install);
+          app.on("browser-window-created", (_, win) => install(win));
+        },
+        { dir, kitchen, bill },
+      );
+      const windowPos = await app.firstWindow();
+      if (restart) await windowPos.waitForFunction(() => typeof window.gastronomy?.switchOperator === "function");
+      return windowPos;
+    };
+    let pos = await launch();
     return {
-      app,
-      pos,
+      get app() { return app!; },
+      get pos() { return pos; },
       origin,
       close,
       accepted,
       rejected,
       dbFile: join(dir, "gastronomy.sqlite"),
+      async restartRelay() {
+        // Reopen the same on-disk SQLite store and origin with no in-memory
+        // receipts or connections. The desktop and the phone stay running.
+        service.server.closeAllConnections();
+        await service.close();
+        service = createRelay();
+        await listen();
+      },
       setRelayOutage(value: boolean) {
         relayOutage = value;
         if (value) service.server.closeAllConnections();
       },
-      slips: () => app!.evaluate(({ app }) => (app as any).__qaSlips as Slip[]),
+      setResponseLoss(value: boolean) {
+        if (!options.restartRecovery) throw new Error("La p\u00e9rdida de respuestas requiere el laboratorio de reinicio.");
+        dropResponses = value;
+      },
+      droppedResponses: () => droppedResponses,
+      async restartPos() {
+        if (!options.restartRecovery) throw new Error("El reinicio requiere el laboratorio de reinicio.");
+        if (!app) throw new Error("La caja no est\u00e1 iniciada.");
+        archivedSlips.push(...await app.evaluate(({ app }) => (app as any).__qaSlips as Slip[]));
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(w => w.destroy())).catch(() => {});
+        await app.close();
+        app = undefined;
+        pos = await launch(true);
+      },
+      slips: async () => options.restartRecovery
+        ? [...archivedSlips, ...(app ? await app.evaluate(({ app }) => (app as any).__qaSlips as Slip[]) : [])]
+        : app!.evaluate(({ app }) => (app as any).__qaSlips as Slip[]),
     };
   } catch (error) {
     await close();

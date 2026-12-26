@@ -101,6 +101,10 @@ test("Modo Mozo móvil: tema, ayudas accesibles, etiqueta PIN y controles tácti
   const context = await browser.newContext({ hasTouch: true, viewport: { width: 320, height: 844 } });
   const page = await context.newPage();
   try {
+    // Only an unpaired phone should see the PIN. HTML from the static
+    // fixture at this API URL would simulate an interrupted session check.
+    await page.route("**/v1/waiter/session", route =>
+      route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } }));
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       // The PIN challenge is present only when the waiter opens an invitation QR.

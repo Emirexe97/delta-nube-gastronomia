@@ -99,6 +99,7 @@ export const waiterContinuityScript = String.raw`
           if (heartbeatRead || !verifiedTurn || !state?.waiterHeartbeat || document.hidden || !canResume()) return;
           const read = new AbortController(), version = accessVersion, current = state;
           heartbeatRead = read;
+          let owner = read;
           let next = 18000 + Math.random() * 4000;
           const timeout = setTimeout(() => read.abort(), 10000);
           try {
@@ -114,10 +115,35 @@ export const waiterContinuityScript = String.raw`
             if (!boxReachable || offlineMode) { reconnectNow(); return; }
             if (!checkingAccess) {
               if (el('connection').dataset.state !== 'online') markOnline();
+              void verifyTurnBackup();
               void syncParked();
             }
           } catch (error) {
             if (version !== accessVersion || current !== state || read !== heartbeatRead || document.hidden) return;
+            // A slow presence receipt is not proof that the POS is down. Check
+            // the current session with a separate, read-only request. Never
+            // replay the heartbeat or wait for this check in an order action.
+            if (navigator.onLine && (read.signal.aborted || error.message === 'request_interrupted' ||
+                error.message === 'request_timeout')) {
+              const probe = new AbortController();
+              owner = heartbeatRead = probe;
+              const probeTimeout = setTimeout(() => probe.abort(), 10000);
+              try {
+                const session = await rpc('waiter.getState', { menuProtocol: 2, tablesOnly: true }, undefined, probe.signal);
+                if (version !== accessVersion || current !== state || heartbeatRead !== probe || document.hidden) return;
+                if (session?.cashSessionId !== current.cashSessionId || session?.waiter?.id !== current.waiter?.id) {
+                  checkingAccess = true;
+                  incident('session'); reconnectNow(); return;
+                }
+                serverClockAnchor = createServerClockAnchor(session.serverNow, performance.now(), Date.now()) || serverClockAnchor;
+                if (!boxReachable || offlineMode) { reconnectNow(); return; }
+                if (!checkingAccess) { markOnline(); void verifyTurnBackup(); void syncParked(); }
+                return;
+              } catch (probeError) {
+                if (version !== accessVersion || current !== state || heartbeatRead !== probe || document.hidden) return;
+                error = probeError;
+              } finally { clearTimeout(probeTimeout); }
+            }
             // A mixed rollout can include a relay without the optional verb.
             // Another tab or a just-closed page can still own the previous
             // heartbeat. This is not evidence of a failed POS operation.
@@ -129,7 +155,7 @@ export const waiterContinuityScript = String.raw`
             markUnavailable(error); render();
           } finally {
             clearTimeout(timeout);
-            if (heartbeatRead === read) { heartbeatRead = null; startHeartbeat(next); }
+            if (heartbeatRead === owner) { heartbeatRead = null; startHeartbeat(next); }
           }
         }
         function rememberCatalog(snapshot) {
@@ -179,8 +205,14 @@ export const waiterContinuityScript = String.raw`
         function expireOfflineAfter(delay) {
           clearTimeout(offlineDeadline);
           offlineDeadline = setTimeout(() => {
-            if (!boxReachable || offlineMode)
-              endAccess('La copia sin conexión venció. Volvé a abrir Comandas con conexión para verificar tu turno.', false);
+            if (boxReachable && !offlineMode) return;
+            // This deadline governs the cached menu, never the POS session.
+            hideTurn(false);
+            el('connection').textContent = 'Sin conexión';
+            el('pairTitle').textContent = 'Recuperando tu sesión';
+            el('retrySession').hidden = false;
+            setMsg('pairMessage', 'La carta sin conexión venció. Vamos a verificar tu turno en cuanto vuelva la conexión.', 'warn');
+            scheduleResume();
           }, delay);
         }
         function offlineDetail() {
@@ -316,11 +348,22 @@ export const waiterContinuityScript = String.raw`
         // A queued record represents an explicit instruction, not a draft.
         // Move it to uncertain BEFORE the first network write. A crash after
         // this point is reconciled by getBatch, never an automatic resubmit.
+        function queuedGenerationMatches(record) {
+          const marker = readDevice();
+          return !!record.queuedGeneration && !!device?.generation &&
+            record.queuedGeneration === device.generation && marker?.generation === device.generation &&
+            marker.waiterId === state?.waiter?.id && marker.cashSessionId === state?.cashSessionId;
+        }
         async function dispatchQueued(key, record) {
+          const version = accessVersion, current = state, scope = pendingBase;
+          const sameAccess = () => version === accessVersion && current === state && scope === pendingBase &&
+            verifiedTurn && !offlineMode && !checkingAccess && boxReachable && !document.hidden &&
+            !deviceWasReplaced() && queuedGenerationMatches(record) &&
+            !!record.expectedCashSessionId && state?.cashSessionId === record.expectedCashSessionId &&
+            record.expectedCashSessionId === device?.cashSessionId;
+          const unchanged = () => JSON.stringify(storedRecord(key)) === JSON.stringify(record);
           const live = () => verifiedTurn && !offlineMode && !checkingAccess && boxReachable && !document.hidden &&
-            state?.cashSessionId === record.expectedCashSessionId && device?.generation === readDevice()?.generation &&
-            !deviceWasReplaced() && record.expectedCashSessionId && record.expectedCashSessionId === device?.cashSessionId &&
-            storedRecord(key)?.requestId === record.requestId && storedRecord(key)?.queuedOffline;
+            sameAccess() && unchanged() && storedRecord(key)?.queuedOffline;
           if (!live()) return;
           const table = await rpc('waiter.getTable', { tableId: record.tableId });
           if (!live()) return;
@@ -330,7 +373,9 @@ export const waiterContinuityScript = String.raw`
               !Array.isArray(table.items) || (record.printMode && record.printMode !== 'NONE' && !table.canPrint) ||
               !record.lines.every(line => allProducts().some(p => productId(p) === line.productId) &&
                 (!line.secondProductId || allProducts().some(p => productId(p) === line.secondProductId)))) {
-            cancelQueued(key, record, 'Cambió la mesa, la carta o la impresión. Revisá el borrador antes de enviar.');
+            await claimSlot(() => {
+              if (live()) cancelQueued(key, record, 'Cambió la mesa, la carta o la impresión. Revisá el borrador antes de enviar.');
+            });
             return;
           }
           const prepared = { ...record, queuedOffline: false };
@@ -341,8 +386,7 @@ export const waiterContinuityScript = String.raw`
             setMsg('deliveryNotice', 'Falta espacio para registrar el envío. No se envió el pedido.', 'error');
             return;
           }
-          if (!state || deviceWasReplaced() || !verifiedTurn || offlineMode || !boxReachable ||
-              state.cashSessionId !== record.expectedCashSessionId || storedRecord(key)?.requestId !== record.requestId) return;
+          if (!sameAccess() || JSON.stringify(storedRecord(key)) !== JSON.stringify(prepared)) return;
           if (pending()?.requestId === record.requestId) {
             showPending('Enviando pedido…', 'Esperá la confirmación de caja. No repitas el envío.');
             render();
@@ -355,7 +399,22 @@ export const waiterContinuityScript = String.raw`
         }
         function cancelQueued(key, record, reason) {
           const stored = storedRecord(key);
-          if (!stored?.queuedOffline || stored.requestId !== record.requestId) return;
+          if (!stored?.queuedOffline || JSON.stringify(stored) !== JSON.stringify(record)) return;
+          // The draft normally remains saved while queued. Recover missing lines
+          // before releasing the queue slot, without replacing a newer draft.
+          if (draftChangedElsewhere()) restoreDraft();
+          const saved = draft.tableId === record.tableId ? draft : parkedDrafts.get(record.tableId);
+          const target = saved || { tableId: record.tableId, expectedOrderId: record.expectedOrderId, lines: [] };
+          const ids = new Set(target.lines.map(line => line.lineId));
+          const missing = record.lines.filter(line => !ids.has(line.lineId));
+          if (missing.length) {
+            target.lines.push(...missing.map(line => ({ ...line })));
+            if (!saved) parkedDrafts.set(record.tableId, target);
+          }
+          if ((missing.length || draftUnsaved) && !saveDraft()) {
+            setMsg('deliveryNotice', 'No se pudo guardar el borrador. El pedido sigue en espera; no se enviará sin autorización.', 'error');
+            return;
+          }
           safeRemove(localStorage, key);
           setMsg('deliveryNotice', pendingName(record) + ': ' + reason, 'warn');
           if (key === PENDING_KEY && !pendingOverview) {
@@ -373,11 +432,18 @@ export const waiterContinuityScript = String.raw`
               if (!state || accessVersion !== version || scope !== pendingBase || !boxReachable ||
                   checkingAccess || document.hidden || !verifiedTurn) break;
               if (storedRecord(key)?.requestId !== record.requestId) continue;
-              if (record.queuedOffline && record.expectedCashSessionId === state.cashSessionId) {
+              if (record.queuedOffline && (!queuedGenerationMatches(record) ||
+                  record.expectedCashSessionId !== state.cashSessionId)) {
+                await claimSlot(() => {
+                  if (state && accessVersion === version && scope === pendingBase && verifiedTurn &&
+                      (!queuedGenerationMatches(record) || record.expectedCashSessionId !== state.cashSessionId))
+                    cancelQueued(key, record, 'Cambió el vínculo o el turno. El pedido quedó como borrador; revisalo y autorizá un nuevo envío.');
+                });
+              } else if (record.queuedOffline) {
                 try { await dispatchQueued(key, record); }
                 catch (error) {
                   if (!state || version !== accessVersion) return;
-                  if (error.definitive) cancelQueued(key, record, 'No se pudo validar la mesa. El pedido quedó como borrador.');
+                  if (error.definitive) await claimSlot(() => cancelQueued(key, record, 'No se pudo validar la mesa. El pedido quedó como borrador.'));
                   else { markUnavailable(error); render(); break; }
                 }
               } else if (key !== PENDING_KEY) {

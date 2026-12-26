@@ -204,6 +204,49 @@ test("bloquear IndexedDB no impide vincular ni volver por la cookie", async ({ p
   }
 });
 
+test("sin localStorage, una nueva vinculación sin respaldo no hereda el comprobante del mozo anterior", async ({ page }) => {
+  const state = sampleState(), mock = await fixture(state);
+  const qr = mock.origin + "/waiter#tenant=test-tenant&terminal=test-terminal&challenge=";
+  let challenges = 0;
+  try {
+    await page.addInitScript(() => Object.defineProperty(window, "localStorage", {
+      get: () => { throw new DOMException("Bloqueado", "SecurityError"); },
+    }));
+    await page.route("**/v1/waiter/pair/pair-1", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), recovery: {
+        id: "a".repeat(64), ticket: "b".repeat(144), secret: Buffer.alloc(32, 1).toString("base64"),
+      } } });
+    });
+    await page.route("**/v1/waiter/recovery/challenge", route => {
+      challenges++;
+      return route.abort();
+    });
+    const pair = async (id: string, name: string) => {
+      state.waiter = { id, name };
+      await page.goto(qr + id);
+      await page.locator("#pin").fill("1234");
+      await page.locator("#pairSubmit").click();
+      await expect(page.locator("#welcome")).toHaveText(name);
+    };
+    await pair("waiter-1", "Ana");
+    await expect(page.locator("#recoveryStatus")).toContainText("Recuperación del turno configurada");
+    await page.goto("about:blank");
+    await pair("waiter-2", "Bea");
+    await expect(page.locator("#recoveryStatus")).not.toContainText("configurada");
+    await page.evaluate(() => sessionStorage.clear());
+    await page.context().clearCookies();
+    await page.reload();
+    await expect(page.locator("#connection")).toHaveText("Verificando acceso");
+    await expect(page.locator("#app")).toBeHidden();
+    expect(challenges).toBe(0);
+    expect(mock.pairSubmits).toHaveLength(2);
+  } finally {
+    mock.server.closeAllConnections();
+    await new Promise<void>(resolve => mock.server.close(() => resolve()));
+  }
+});
+
 for (const storage of ["sessionStorage", "localStorage"] as const) {
   test(`si el navegador bloquea ${storage}, se puede recuperar con la cookie`, async ({ page, shift }) => {
     const errors: string[] = [];
@@ -263,6 +306,62 @@ test("un corte durante la recarga se recupera aunque el teléfono no avise que v
   await expect(page.locator("#pairing")).toBeHidden();
 });
 
+test("el enlace del historial reintenta una consulta caída sin volver a mostrar el PIN", async ({ page, shift }) => {
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.goto("about:blank");
+  let attempts = 0;
+  await page.route("**/v1/waiter/session", async route => {
+    if (!route.request().headers()["x-waiter-invitation"]) return route.continue();
+    if (++attempts === 1) return route.fulfill({ status: 503, json: { error: "pos_unavailable" } });
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    return route.fulfill({ response, json: { ...await response.json(), invitationMatches: true } });
+  });
+  await page.goto(shift.origin + "/waiter#tenant=test-tenant&terminal=test-terminal&challenge=demo");
+  await expect(page.locator("#retrySession")).toBeVisible();
+  await expect(page.locator("#pin")).toBeHidden();
+  await expect(page.locator("#welcome")).toHaveText("Ana", { timeout: 10000 });
+  expect(attempts).toBe(2);
+});
+
+test("vencer la carta sin red oculta las mesas pero no corta la recuperación del turno", async ({ page, shift }) => {
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator("#app")).toBeVisible();
+  shift.authModes.push("hang");
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(page.locator("#connection")).toHaveText("Sin conexión");
+  await page.clock.fastForward(18 * 60 * 60 * 1000 + 1000);
+  await expect(page.locator("#app")).toBeHidden();
+  await expect(page.locator("#connection")).not.toHaveText("Sin vincular");
+  expect(await page.evaluate(() => !!sessionStorage.getItem("waiter:session:v1"))).toBe(true);
+  shift.authModes.push("normal");
+  shift.state.waiter.name = "Ana tras el corte largo";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator("#welcome")).toHaveText("Ana tras el corte largo");
+  await expect(page.locator("#connection")).toHaveText("En línea");
+  await expect(page.locator("#app")).toBeVisible();
+});
+
+test("una credencial omitida al refrescar mesas en segundo plano no deja el turno bloqueado", async ({ page, shift }) => {
+  await page.clock.install();
+  Object.assign(shift.state, { collectionTracking: true });
+  await page.reload();
+  await expect(page.locator("#app")).toBeVisible();
+  let attempts = 0;
+  await page.route("**/v1/waiter/rpc", route => {
+    if (route.request().postDataJSON().params.tablesOnly && ++attempts === 1)
+      return route.fulfill({ status: 401, json: { error: "unauthorized", sessionStatus: "missing" } });
+    return route.continue();
+  });
+  shift.state.waiter.name = "Ana revalidada";
+  await page.clock.fastForward(15000);
+  await expect.poll(() => attempts).toBe(2);
+  await expect(page.locator("#welcome")).toHaveText("Ana revalidada", { timeout: 8000 });
+  await expect(page.locator("#pairing")).toBeHidden();
+  await expect(page.locator("#connection")).toHaveText("En línea");
+});
+
 for (const action of ["cambiar de red", "actualizar manualmente"] as const) {
   test(`al ${action} no espera a que venza la consulta de la conexión anterior`, async ({ page, shift }) => {
     shift.authModes.push("hang");
@@ -280,3 +379,28 @@ for (const action of ["cambiar de red", "actualizar manualmente"] as const) {
     await expect(page.locator("#app")).toBeVisible();
   });
 }
+
+test("el enlace del historial no pide PIN ante un 401 del proxy o una respuesta incompleta", async ({ page, shift }) => {
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.goto("about:blank");
+  let attempts = 0;
+  await page.route("**/v1/waiter/session", async route => {
+    if (!route.request().headers()["x-waiter-invitation"]) return route.continue();
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 401, contentType: "text/plain", body: "upstream unavailable" });
+    if (attempts === 2) return route.fulfill({ status: 200, contentType: "application/json", body: '{"tenantId":' });
+    if (attempts === 3) return route.fulfill({ status: 200, json: {} });
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    return route.fulfill({ response, json: { ...await response.json(), invitationMatches: true } });
+  });
+  await page.goto(shift.origin + "/waiter#tenant=test-tenant&terminal=test-terminal&challenge=demo");
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await expect.poll(() => attempts).toBe(attempt);
+    await expect(page.locator("#retrySession")).toBeVisible();
+    await expect(page.locator("#pin")).toBeHidden({ timeout: 1000 });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  }
+  await expect(page.locator("#welcome")).toHaveText("Ana");
+  expect(attempts).toBe(4);
+});

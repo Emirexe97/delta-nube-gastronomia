@@ -149,6 +149,7 @@ test("lost terminal ACK does not execute twice; obsolete requests and closed wor
   const worker = createWaiterRelay({
     config: () => cfg,
     now: () => n,
+    monotonicNow: () => n,
     process: async () => ({ sequence: ++runs }),
     fetch: async (input, init) => {
       if (String(input).endsWith("/response")) {
@@ -180,6 +181,40 @@ test("lost terminal ACK does not execute twice; obsolete requests and closed wor
   assert.equal(polls, 2);
 });
 
+test("resume-only deliveries send cached replies but never execute uncached requests", async () => {
+  let n = 1_000_000, runs = 0, polls = 0;
+  const req = { requestId: "pair-request-01", kind: "pair", method: "waiter.pair", params: {}, expiresAt: n + 60_000 };
+  const sent: string[] = [];
+  const worker = createWaiterRelay({
+    config: () => cfg, now: () => n, monotonicNow: () => n,
+    process: async () => ({ sequence: ++runs }),
+    fetch: async (input, init) => {
+      if (String(input).endsWith("/response")) {
+        sent.push(String(input));
+        assert.equal(JSON.parse(String(init?.body)).result.sequence, 1);
+        if (sent.length === 1) throw Error("lost ACK");
+        return Response.json({ ok: true });
+      }
+      assert.equal(new Headers(init?.headers).get("x-pos-pair-resume"), "v1");
+      return Response.json({ requests: ++polls === 1 ? [req] : [
+        { ...req, resumeOnly: true },
+        { ...req, requestId: "other-request-01", resumeOnly: true },
+      ] });
+    },
+  });
+  worker.wake();
+  await worker.tick();
+  n += 5000;
+  await worker.tick();
+  assert.equal(runs, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  // Once acknowledged, a repeated resume-only delivery is also skipped.
+  await worker.tick();
+  assert.equal(runs, 1);
+  assert.equal(sent.length, 2);
+});
+
 test("cash-aware worker serves long shifts and restarts, then reports closure without constant idle polling", async () => {
   let n = 1_000_000;
   let cash: string | null = "cash-shift-a";
@@ -188,6 +223,7 @@ test("cash-aware worker serves long shifts and restarts, then reports closure wi
     config: () => cfg,
     cashSessionId: () => cash,
     now: () => n,
+    monotonicNow: () => n,
     process: async () => null,
     fetch: async (_input, init) => {
       headers.push(new Headers(init?.headers).get("x-pos-cash-session"));
@@ -215,6 +251,7 @@ test("cash-aware worker omits cash scope while unavailable and resumes it when r
     config: () => cfg,
     cashSessionId: () => cash,
     now: () => n,
+    monotonicNow: () => n,
     process: async () => null,
     fetch: async (_input, init) => {
       headers.push(new Headers(init?.headers).get("x-pos-cash-session"));
@@ -230,4 +267,243 @@ test("cash-aware worker omits cash scope while unavailable and resumes it when r
   n += 1_000;
   await worker.tick();
   assert.equal(headers.at(-1), "cash-shift-a");
+});
+
+test("poll sequences increase and recover from a server floor after a POS restart", async () => {
+  const sent: number[] = [];
+  let floor = 0;
+  const worker = createWaiterRelay({
+    config: () => cfg,
+    cashSessionId: () => "cash2",
+    process: async () => null,
+    fetch: async (_input, init) => {
+      const seq = Number(new Headers(init?.headers).get("x-pos-poll-sequence"));
+      assert.ok(Number.isSafeInteger(seq) && seq > 0);
+      sent.push(seq);
+      if (!floor) floor = seq + 1_000_000;
+      else assert.ok(seq > floor);
+      return Response.json({ requests: [], pollSequenceFloor: floor });
+    },
+  });
+  await worker.tick();
+  await worker.tick();
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1]! > sent[0]!);
+});
+
+test("server TTLs tolerate POS clock skew and expire during a batch without repeating a lost ACK", async () => {
+  for (const skew of [20_000, 130_000, -130_000]) {
+    const serverEpoch = 1_800_000_000_000;
+    let elapsed = 0, runs = 0, acks = 0;
+    const req = {
+      requestId: "valid-request-01", kind: "rpc", method: "waiter.getState",
+      params: {}, expiresAt: new Date(serverEpoch + 30_000).toISOString(),
+    };
+    const worker = createWaiterRelay({
+      config: () => cfg,
+      cashSessionId: () => "cash",
+      now: () => serverEpoch + elapsed + skew,
+      monotonicNow: () => elapsed,
+      process: async (request) => {
+        assert.equal(request.requestId, req.requestId);
+        runs++;
+        elapsed += 5_000;
+        return { runs };
+      },
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/response")) {
+          acks++;
+          assert.equal(JSON.parse(String(init?.body)).result.runs, 1);
+          if (acks === 1) throw Error("lost ACK");
+          return Response.json({ ok: true });
+        }
+        const serverNow = serverEpoch + elapsed;
+        elapsed += 1_000; // Poll transit time also consumes the TTL.
+        return Response.json({ serverNow, requests: [
+          { ...req, requestId: "expired-request", expiresAt: serverNow - 1 },
+          req,
+          { ...req, requestId: "short-request", expiresAt: serverEpoch + 3_000 },
+        ] });
+      },
+    });
+    await worker.tick();
+    assert.equal(runs, 1, `skew ${skew}`);
+    elapsed += 3_000; // Local backoff before retry.
+    await worker.tick();
+    assert.equal(runs, 1, `skew ${skew}`);
+    assert.equal(acks, 2);
+    assert.equal(worker.connectionError(), null);
+  }
+});
+
+test("a slow poll cannot execute work whose server TTL elapsed in transit", async () => {
+  let local = 10_000, runs = 0;
+  const worker = createWaiterRelay({
+    config: () => cfg, cashSessionId: () => "cash", now: () => local,
+    monotonicNow: () => local,
+    process: async () => { runs++; },
+    fetch: async () => {
+      local += 5_000;
+      return Response.json({ serverNow: 1_800_000_000_000, requests: [{
+        requestId: "slow-request", kind: "rpc", method: "waiter.heartbeat", params: {},
+        expiresAt: 1_800_000_004_000,
+      }] });
+    },
+  });
+  await worker.tick();
+  assert.equal(runs, 0);
+});
+
+test("wall-clock jumps after failure cannot stretch or shorten the three-second backoff", async () => {
+  for (const jump of [-86_400_000, -3_600_000, -300_000, -60_000, -1_000, 0, 60_000]) {
+    let elapsed = 0, offset = 20_000, fail = true, polls = 0;
+    const wall = () => 1_800_000_000_000 + elapsed + offset;
+    const sequences: number[] = [];
+    const worker = createWaiterRelay({
+      config: () => cfg, cashSessionId: () => "cash",
+      now: wall, monotonicNow: () => elapsed,
+      process: async () => null,
+      fetch: async (_input, init) => {
+        polls++;
+        sequences.push(Number(new Headers(init?.headers).get("x-pos-poll-sequence")));
+        if (fail) throw Error("network");
+        return Response.json({ requests: [] });
+      },
+    });
+    await worker.tick();
+    assert.equal(polls, 1);
+    assert.equal(worker.diagnostics().failed, true);
+    offset += jump;
+    fail = false;
+    elapsed = 1_000;
+    await worker.tick();
+    assert.equal(polls, 1, `jump ${jump}`);
+    elapsed = 2_999;
+    await worker.tick();
+    assert.equal(polls, 1, `jump ${jump}`);
+    elapsed = 3_000;
+    await worker.tick();
+    assert.equal(polls, 2, `jump ${jump}`);
+    assert.equal(worker.diagnostics().failed, false);
+    assert.equal(worker.diagnostics().lastCheckedAt, new Date(wall()).toISOString());
+    assert.equal(worker.connectionError(), null);
+    assert.ok(sequences[1]! > sequences[0]!);
+  }
+});
+
+test("wall-clock jumps during healthy or failed polls cannot revive expired work", async () => {
+  for (const skew of [0, 20_000, 130_000, -130_000]) {
+    for (const jump of [0, -1_000, -60_000, -3_600_000, 60_000]) {
+      for (const fail of [false, true]) {
+        let elapsed = 0, offset = skew, runs = 0, polls = 0;
+        const sequences: number[] = [];
+        const serverEpoch = 1_800_000_000_000;
+        const worker = createWaiterRelay({
+          config: () => cfg, cashSessionId: () => "cash",
+          now: () => serverEpoch + elapsed + offset, monotonicNow: () => elapsed,
+          process: async () => { runs++; },
+          fetch: async (_input, init) => {
+            polls++;
+            sequences.push(Number(new Headers(init?.headers).get("x-pos-poll-sequence")));
+            if (polls === 1) {
+              elapsed += 5_000;
+              offset += jump;
+              if (fail) throw Error("network");
+            } else {
+              return Response.json({ requests: [] });
+            }
+            return Response.json({ serverNow: serverEpoch, requests: [{
+              requestId: "expired-request", kind: "rpc", method: "waiter.heartbeat",
+              params: {}, expiresAt: serverEpoch + 4_000,
+            }] });
+          },
+        });
+        await worker.tick();
+        assert.equal(runs, 0, `skew ${skew}, jump ${jump}, fail ${fail}`);
+        assert.equal(worker.diagnostics().failed, fail);
+        if (fail) elapsed += 3_000;
+        await worker.tick();
+        assert.equal(polls, 2);
+        assert.equal(worker.diagnostics().failed, false);
+        assert.ok(sequences[1]! > sequences[0]!);
+      }
+    }
+  }
+});
+
+test("legacy absolute expiry is anchored to wall time at poll start", async () => {
+  for (const jump of [-3_600_000, 3_600_000]) {
+    let elapsed = 0, offset = 0, runs = 0;
+    const base = 1_800_000_000_000;
+    const worker = createWaiterRelay({
+      config: () => cfg, cashSessionId: () => "cash",
+      now: () => base + elapsed + offset, monotonicNow: () => elapsed,
+      process: async () => { runs++; },
+      fetch: async () => {
+        elapsed += 5_000;
+        offset += jump;
+        return Response.json({ requests: [{
+          requestId: "legacy-request", kind: "rpc", method: "waiter.heartbeat",
+          params: {}, expiresAt: base + 4_000,
+        }] });
+      },
+    });
+    await worker.tick();
+    assert.equal(runs, 0);
+  }
+});
+
+test("activity tail and lost ACK cache use elapsed time across wall-clock jumps", async () => {
+  let elapsed = 0, offset = 0, polls = 0, runs = 0, acks = 0;
+  let cash: string | null = "cash";
+  const base = 1_800_000_000_000;
+  const worker = createWaiterRelay({
+    config: () => cfg, cashSessionId: () => cash,
+    now: () => base + elapsed + offset, monotonicNow: () => elapsed,
+    process: async () => ({ run: ++runs }),
+    fetch: async (input) => {
+      if (String(input).endsWith("/response")) {
+        if (++acks === 1) throw Error("lost ACK");
+        return Response.json({ ok: true });
+      }
+      polls++;
+      return Response.json({ serverNow: base + elapsed, requests: [{
+        requestId: "cached-request", kind: "rpc", method: "waiter.submitBatch",
+        params: {}, expiresAt: base + 300_000,
+      }] });
+    },
+  });
+  await worker.tick();
+  offset -= 3_600_000;
+  elapsed = 3_000;
+  cash = null;
+  await worker.tick();
+  assert.equal(runs, 1);
+  assert.equal(acks, 2);
+  elapsed = 120_001 + 3_000;
+  await worker.tick();
+  assert.equal(polls, 2);
+});
+
+test("healthy polls continue after wall-clock jumps between ticks", async () => {
+  for (const jump of [-86_400_000, -3_600_000, -60_000, 60_000]) {
+    let elapsed = 0, offset = 20_000;
+    const sequences: number[] = [];
+    const worker = createWaiterRelay({
+      config: () => cfg, cashSessionId: () => "cash",
+      now: () => 1_800_000_000_000 + elapsed + offset,
+      monotonicNow: () => elapsed, process: async () => null,
+      fetch: async (_input, init) => {
+        sequences.push(Number(new Headers(init?.headers).get("x-pos-poll-sequence")));
+        return Response.json({ requests: [] });
+      },
+    });
+    await worker.tick();
+    elapsed += 1_000;
+    offset += jump;
+    await worker.tick();
+    assert.equal(sequences.length, 2);
+    assert.ok(sequences[1]! > sequences[0]!);
+    assert.equal(worker.diagnostics().failed, false);
+  }
 });

@@ -60,8 +60,9 @@ for (const example of cases) {
         if (method === "GET" && path === "/waiter" && !target.search && req.isNavigationRequest()) {
           return production ? route.continue() : route.fulfill({ contentType: "text/html", body: snapshot! });
         }
-        // Chromium can request the icon independently of the page.
-        if (method === "GET" && path === "/favicon.ico") return route.fulfill({ status: 204 });
+        // Chromium and Firefox request different public icons on navigation.
+        if (method === "GET" && !target.search && ["/favicon.ico", "/waiter/icon-180.png"].includes(path))
+          return route.fulfill({ status: 204 });
         if (method === "GET" && path === "/waiter/manifest.webmanifest" && !target.search)
           return route.fulfill({ contentType: "application/manifest+json", body: JSON.stringify({ name: "Comandas", start_url: "/waiter" }) });
         // A fresh phone checks for a previous pairing before showing the PIN.
@@ -75,7 +76,10 @@ for (const example of cases) {
           return json({ requestId: "pair-fixture" });
         }
         if (method === "GET" && path === "/v1/waiter/pair/pair-fixture") {
-          return json({ status: "completed", result: { sessionToken: "paired-fixture" } });
+          // A normal pairing includes a backup. Omitting it would exercise
+          // the repair endpoint instead of the intended table workflow.
+          return json({ status: "completed", result: { sessionToken: "paired-fixture" },
+            recovery: { id: "a".repeat(64), ticket: "b".repeat(144), secret: Buffer.alloc(32, 1).toString("base64") } });
         }
         if (method === "POST" && path === "/v1/waiter/rpc") {
           const call = req.postDataJSON();
@@ -140,9 +144,9 @@ for (const example of cases) {
       await expect(dialog).toBeHidden();
       await page.locator("#reviewOrder").tap();
       await expect(page.locator("#draft strong")).toHaveText(`Mitad ${example.first} / mitad ${example.second}`);
-      // A second tap at the same point within 250 ms is a protected double tap,
+      // A second tap at the same point within 800 ms is a protected double tap,
       // not an intentional confirmation. waiter-redesign covers that gesture.
-      await page.waitForTimeout(320);
+      await page.waitForTimeout(900);
       await page.locator("#confirmOnly").tap();
       await expect.poll(() => submitted).toEqual([
         { lineId: expect.any(String), productId: "first", secondProductId: "other", quantity: 1, note: "" },

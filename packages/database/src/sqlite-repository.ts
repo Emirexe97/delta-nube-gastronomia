@@ -23,7 +23,7 @@ import type { KitchenMarkInput } from "@gastronomy/contracts";
 import { readOwnerExceptions } from "./owner-exceptions";
 import { applyFinanceScheduleChange, readFinanceBookEvents, readFinanceBookSources, saveFinanceBookEvent } from "./finance-book-storage";
 import { buildFinanceBooks, validateFinanceEntry, financeClosingSnapshot, financeMonthRange, withFinanceBookResults, calculateFinanceRecovery, projectFinanceRecurringExpenses } from "@gastronomy/domain";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { mkdirSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
@@ -691,11 +691,34 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   /** Pair an active waiter by their own PIN; only a hash of the bearer token is persisted. */
-  pairWaiterSession(input: { challengeId: string; pin: string }) {
+  pairWaiterSession(input: { challengeId: string; pin: string }, resume?: { pairNonce: string; requestId: string }) {
+    // The relay supplies this separately from public pairing input. Never store
+    // the nonce or bearer token: only the existing session token hash is stored.
+    if (resume && (typeof resume.pairNonce !== "string" || !/^[a-fA-F0-9]{64}$/.test(resume.pairNonce) ||
+        typeof resume.requestId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(resume.requestId)))
+      throw new Error("El QR venció o fue bloqueado. Generá uno nuevo en la caja.");
+    const candidate = resume
+      ? createHmac("sha256", Buffer.from(resume.pairNonce, "hex"))
+          .update(JSON.stringify(["waiter-pair-v1", resume.requestId, input.challengeId])).digest("hex")
+      : undefined;
     const run = this.db.transaction(() => {
       const challengeHash = createHash("sha256").update(input.challengeId).digest("hex");
       const challenge = this.db.prepare("SELECT * FROM waiter_challenges WHERE id=?")
         .get(challengeHash) as Row | undefined;
+      if (!challenge && candidate) {
+        // A consumed challenge can only recover the exact already-approved
+        // session. Revocation, role changes and cash closure remain effective.
+        let session: Row;
+        try { session = this.requireWaiterSession(candidate); }
+        catch { throw new Error("El QR venció o fue bloqueado. Generá uno nuevo en la caja."); }
+        const waiter = this.db.prepare("SELECT pin_hash FROM users WHERE id=? AND active=1 AND must_change_pin=0")
+          .get(session.user_id) as Row | undefined;
+        if (!waiter || !bcrypt.compareSync(input.pin, String(waiter.pin_hash)))
+          throw new Error("PIN de mozo incorrecto.");
+        return { sessionToken: candidate, expiresAt: null, validUntil: "CASH_CLOSE" as const,
+          cashSessionId: String(session.cash_session_id),
+          waiter: { id: String(session.user_id), name: String(session.full_name) } };
+      }
       if (!challenge || String(challenge.expires_at) <= nowIso() || Number(challenge.attempts) >= 5)
         throw new Error("El QR venció o fue bloqueado. Generá uno nuevo en la caja.");
       const openShift = this.requireOpenCashSessionRow();
@@ -707,7 +730,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         throw new Error("PIN de mozo incorrecto.");
       }
       const cashSession = this.requireOpenCashSessionRow();
-      const token = randomUUID() + randomUUID();
+      const token = mode === "WAITER" && candidate ? candidate : randomUUID() + randomUUID();
       const createdAt = nowIso();
       this.db.prepare("DELETE FROM waiter_challenges WHERE id=?").run(challengeHash);
       // Keep the legacy NOT NULL column for FK-compatible migrations. An old

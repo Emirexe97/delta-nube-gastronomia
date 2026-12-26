@@ -22,6 +22,24 @@ const pairRequest = {
   params: { challengeId: "c".repeat(32), pin: "1234" },
 };
 
+test("pair resume metadata is separate from public input and uses the relay request ID", () => {
+  const nonce = "a".repeat(64);
+  const repo = { pairWaiterSession(input: unknown, internal: unknown) {
+    assert.deepEqual(input, { challengeId: pairRequest.params.challengeId, pin: "1234" });
+    assert.deepEqual(internal, { pairNonce: nonce, requestId: pairRequest.requestId });
+    return "paired";
+  } } as any;
+  assert.equal(handleWaiterRequest(repo, { ...pairRequest, params: {
+    ...pairRequest.params, pairNonce: nonce, requestId: "untrusted-inner-id",
+  } }, () => {}), "paired");
+  repo.pairWaiterSession = (input: unknown, internal: unknown) => {
+    assert.deepEqual(input, pairRequest.params);
+    assert.equal(internal, undefined);
+  };
+  for (const pairNonce of ["bad", 123, null])
+    handleWaiterRequest(repo, { ...pairRequest, params: { ...pairRequest.params, pairNonce } }, () => {});
+});
+
 test("heartbeat accepts only bounded reports and delegates session validation", () => {
   const rpc = { ...request([]), method: "waiter.heartbeat", params: { pendingCount: 3, lastIssue: "timeout" } };
   const repo = { recordWaiterHeartbeat(token: string, report: unknown) {
