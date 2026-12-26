@@ -26,6 +26,29 @@ export function isAwaitingCollection(table: RestaurantTableDto) {
   return state === "DUE" || state === "PARTIAL";
 }
 
+export const availabilityLabels = {
+  ALL: "Todas",
+  OPEN: "Abiertas",
+  OCCUPIED: "Ocupadas",
+  FREE: "Libres",
+  DUE: "Por cobrar",
+};
+export type TableAvailability = keyof typeof availabilityLabels;
+export const availabilityFilters = Object.keys(availabilityLabels) as TableAvailability[];
+
+export function matchesTableAvailability(table: RestaurantTableDto, filter: TableAvailability) {
+  if (filter === "ALL") return true;
+  if (!table.currentOrderId) return filter === "FREE";
+  // A paid table stays open until the order is finalized.
+  if (filter === "OPEN") return true;
+  return filter === (isAwaitingCollection(table) ? "DUE" : "OCCUPIED");
+}
+
+export function emptyTablesMessage(filter: TableAvailability, inSector = false) {
+  const label = filter === "ALL" ? "configuradas" : availabilityLabels[filter].toLowerCase();
+  return `No hay mesas ${label}${inSector ? " en este sector" : ""}.`;
+}
+
 export function collectionMinutes(table: RestaurantTableDto, now: number) {
   const printedAt = table.collection?.printedAt;
   if (!printedAt) return null;

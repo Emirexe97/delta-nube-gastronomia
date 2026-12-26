@@ -67,6 +67,12 @@ async function seed() {
     const due = await order(82);
     const partial = await order(83);
     const paid = await order(84);
+    const partialOpen = await order(85);
+    await api.payOrder({
+      orderId: partialOpen.id,
+      split: { mode: "AMOUNT", amountMinor: 100, expectedVersion: partialOpen.version! },
+      payments: [{ methodCode: "CASH", amountMinor: 100 }],
+    });
     await print(due.id);
     await print(partial.id);
     await print(paid.id);
@@ -90,21 +96,35 @@ test("Salón distingue estados, filtra y resume en grilla, lista y plano", async
   await expect(summary).toContainText(new Intl.NumberFormat("es-AR", {
     style: "currency", currency: "ARS", minimumFractionDigits: 0, maximumFractionDigits: 2,
   }).format(pending / 100));
+  const filters = page.getByRole("group", { name: "Disponibilidad de mesas" });
+  const buttons = filters.getByRole("button");
+  await expect(buttons.nth(0)).toHaveAccessibleName("Todas");
+  await expect(buttons.nth(1)).toHaveAccessibleName("Abiertas");
+  const open = filters.getByRole("button", { name: "Abiertas", exact: true });
+  const freeTables = page.getByRole("button", { name: /^Abrir mesa \d+$/ });
+  const states = [
+    ["OCCUPIED", "Ocupada", 81], ["DUE", "Por cobrar", 82],
+    ["PARTIAL", "Pago parcial", 83], ["PAID", "Cobrada sin finalizar", 84],
+    ["PARTIAL_OPEN", "Pago parcial", 85],
+  ] as const;
   for (const view of ["Vista clásica", "Lista de servicio", "Plano por sectores"]) {
     await page.getByRole("tab", { name: view, exact: true }).click();
-    const states = [
-      ["OCCUPIED", "Ocupada", 81], ["DUE", "Por cobrar", 82],
-      ["PARTIAL", "Pago parcial", 83], ["PAID", "Cobrada sin finalizar", 84],
-    ] as const;
+    await expect(freeTables.first()).toBeVisible();
+    await expect(open).toHaveText("Abiertas · 5");
+    await open.click();
+    await expect(open).toHaveAttribute("aria-pressed", "true");
+    await expect(freeTables).toHaveCount(0);
     for (const [state, label, number] of states) {
+      const table = page.getByRole("button", { name: `Abrir pedido de mesa ${number}`, exact: true });
+      await expect(table).toBeVisible();
       if (view === "Plano por sectores") {
-        const table = page.getByRole("button", { name: `Abrir pedido de mesa ${number}`, exact: true });
         await expect(table).toHaveAttribute("data-state", state);
         await expect(table).toHaveAccessibleDescription(new RegExp(label));
       } else {
         await expect(page.locator(`.salon-state-badge[data-state="${state}"]`).first()).toHaveText(label);
       }
     }
+    if (view === "Vista clásica") await page.screenshot({ path: test.info().outputPath("abiertas.png") });
     await page.getByRole("button", { name: "Por cobrar", exact: true }).click();
     await expect(page.getByRole("button", { name: "Por cobrar", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".salon-collection-amount").first()).toBeVisible();
@@ -132,6 +152,15 @@ test("Salón distingue estados, filtra y resume en grilla, lista y plano", async
       await expect(page.locator('.salon-state-badge[data-state="PAID"]')).toHaveCount(0);
     await page.getByRole("button", { name: "Todas", exact: true }).click();
   }
+  await open.click();
+  await page.evaluate(orderId => window.gastronomy.updateOrderStatus({ orderId, status: "DELIVERED" }), fixture.paid.id);
+  await page.reload();
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
+  await expect(open).toHaveAttribute("aria-pressed", "true");
+  await expect(open).toHaveText("Abiertas · 4");
+  await expect(page.getByRole("button", { name: "Abrir pedido de mesa 84", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Abrir mesa 84", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Todas", exact: true }).click();
   await page.evaluate(async ({ orderId, productId }) => {
     await window.gastronomy.addOrderItem({ orderId, productId, notes: "Nueva ronda" });
   }, { orderId: fixture.due.id, productId: fixture.productId });
@@ -142,6 +171,20 @@ test("Salón distingue estados, filtra y resume en grilla, lista y plano", async
   expect(result.status).toBe("PRINTED");
   await page.reload();
   await expect(page.getByText("Actualizar cuenta", { exact: true })).toHaveCount(0);
+});
+
+test("Abiertas sin pedidos muestra el vacío y permite editar el plano completo", async () => {
+  await page.getByRole("link", { name: "Salón", exact: true }).click();
+  const open = page.getByRole("button", { name: "Abiertas", exact: true });
+  await expect(open).toHaveText("Abiertas · 0");
+  await open.click();
+  for (const view of ["Vista clásica", "Lista de servicio", "Plano por sectores"]) {
+    await page.getByRole("tab", { name: view, exact: true }).click();
+    const message = view === "Plano por sectores" ? "No hay mesas abiertas en este sector." : "No hay mesas abiertas.";
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Editar plano", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Editar mesa 1", exact: true })).toBeVisible();
 });
 
 test("el reloj desde la impresión se marca tarde al cumplir diez minutos", async () => {

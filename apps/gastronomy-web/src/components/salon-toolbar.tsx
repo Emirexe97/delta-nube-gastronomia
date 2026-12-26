@@ -5,9 +5,9 @@ import {
   SquaresFour,
 } from "@phosphor-icons/react";
 import type { KeyboardEvent } from "react";
+import { availabilityFilters, availabilityLabels, type TableAvailability } from "./salon-collection";
 
 export type SalonView = "CLASSIC" | "PLAN" | "LIST";
-export type TableAvailability = "ALL" | "OCCUPIED" | "FREE" | "DUE";
 const views = [
   { id: "CLASSIC", short: "Clásica", name: "Vista clásica", Icon: SquaresFour },
   { id: "PLAN", short: "Plano", name: "Plano por sectores", Icon: MapTrifold },
@@ -57,6 +57,13 @@ export function SalonToolbar({
   due: number;
   manage?: () => void;
 }) {
+  const counts: Record<TableAvailability, number> = {
+    ALL: count,
+    OPEN: occupied + due,
+    OCCUPIED: occupied,
+    FREE: count - occupied - due,
+    DUE: due,
+  };
   return (
     <div className="salon-toolbar">
       <div className="salon-toolbar-row">
@@ -94,23 +101,16 @@ export function SalonToolbar({
           role="group"
           aria-label="Disponibilidad de mesas"
         >
-          {(
-            [
-              ["ALL", "Todas", count],
-              ["OCCUPIED", "Ocupadas", occupied],
-              ["FREE", "Libres", count - occupied - due],
-              ["DUE", "Por cobrar", due],
-            ] as const
-          ).map(([value, label, n]) => (
+          {availabilityFilters.map((value) => (
             <button
               key={value}
               type="button"
-              aria-label={label}
+              aria-label={availabilityLabels[value]}
               aria-pressed={filter === value}
               onClick={() => setFilter(value)}
               data-filter={value}
             >
-              {label} <span>· {n}</span>
+              {availabilityLabels[value]} <span>· {counts[value]}</span>
             </button>
           ))}
         </div>

@@ -57,7 +57,11 @@ import {
   type ResizeHandle,
 } from "../floor-plan-geometry";
 import { formatElapsed, formatMoney, humanError } from "../lib";
-import { SalonCollectionInfo, SalonStateBadge, salonTableState, salonStateLabels, compactStateLabels, salonTableDescription, collectionMinutes } from "./salon-collection";
+import {
+  SalonCollectionInfo, SalonStateBadge, salonTableState, salonStateLabels,
+  compactStateLabels, salonTableDescription, collectionMinutes,
+  emptyTablesMessage, matchesTableAvailability, type TableAvailability,
+} from "./salon-collection";
 
 type TableDraft = Pick<
   RestaurantTableDto,
@@ -239,7 +243,7 @@ export function TableFloorPlan({
 }: {
   data: BootstrapDto;
   tables: RestaurantTableDto[];
-  availability?: import("./salon-toolbar").TableAvailability;
+  availability?: TableAvailability;
   now: number;
   canManageTables: boolean;
   onActivateTable(table: RestaurantTableDto): void;
@@ -691,15 +695,9 @@ export function TableFloorPlan({
   );
   // Filtering the rendered tables keeps geometry, fit and editing data intact.
   const filtering = availability !== "ALL" && !editing;
-  const visibleSectorTables =
-    filtering
-      ? sectorTables.filter((table) => {
-          const state = salonTableState(table);
-          return availability === "FREE" ? state === "FREE"
-            : availability === "DUE" ? state === "DUE" || state === "PARTIAL"
-            : state === "OCCUPIED" || state === "PARTIAL_OPEN" || state === "PAID";
-        })
-      : sectorTables;
+  const visibleSectorTables = filtering
+    ? sectorTables.filter((table) => matchesTableAvailability(table, availability))
+    : sectorTables;
   const sectorShapes = data.floorPlanShapes.filter(
     (shape) => shape.sectorId === activeSectorId,
   );
@@ -1729,7 +1727,7 @@ export function TableFloorPlan({
                   <div>
                     <p className="text-sm font-bold text-slate-700">
                       {filtering
-                        ? (availability === "OCCUPIED" ? "No hay mesas ocupadas en este sector." : availability === "DUE" ? "No hay mesas por cobrar en este sector." : "No hay mesas libres en este sector.")
+                        ? emptyTablesMessage(availability, true)
                         : "Este sector todavía no tiene elementos"}
                     </p>
                     {canManageTables && !filtering ? (

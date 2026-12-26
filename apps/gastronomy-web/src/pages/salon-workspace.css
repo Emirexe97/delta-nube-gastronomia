@@ -101,7 +101,7 @@
   padding: 3px 9px;
   min-height: 28px;
 }
-.salon-filters button:not([data-filter="ALL"])::before {
+.salon-filters button:is([data-filter="OCCUPIED"], [data-filter="FREE"], [data-filter="DUE"])::before {
   content: "";
   width: 6px;
   height: 6px;

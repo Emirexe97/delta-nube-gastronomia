@@ -39,9 +39,12 @@ import { DiningGuestsInput, parseDiningGuests } from "../components/dining-guest
 import { TableFloorPlan } from "../components/table-floor-plan";
 import { OperationDialog, OperationFooter, OperationNote, OperationSection } from "../components/operation-dialog";
 import { OperationReview } from "../components/operation-review";
-import { isAwaitingCollection, salonTableState, SalonCollectionInfo, SalonStateBadge } from "../components/salon-collection";
+import {
+  availabilityFilters, emptyTablesMessage, isAwaitingCollection, matchesTableAvailability,
+  SalonCollectionInfo, SalonStateBadge, type TableAvailability,
+} from "../components/salon-collection";
 import { SalonClassicTables } from "../components/salon-classic-tables";
-import { navigateSalonTabs, SalonToolbar, type SalonView, type TableAvailability } from "../components/salon-toolbar";
+import { navigateSalonTabs, SalonToolbar, type SalonView } from "../components/salon-toolbar";
 import "./salon-workspace.css";
 import "./salon-open-table.css";
 import { DelayedWaiterInbox, DelayedWaiterCount, canReviewDelayedWaiters } from "../components/delayed-waiter-inbox";
@@ -102,7 +105,8 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   const [filter, setFilter] = useState<TableAvailability>(() => {
     try {
       const stored = localStorage.getItem("gastronomy.salon.availability");
-      if (stored === "ALL" || stored === "FREE" || stored === "OCCUPIED" || stored === "DUE") return stored;
+      const savedFilter = availabilityFilters.find(value => value === stored);
+      if (savedFilter) return savedFilter;
       return localStorage.getItem("gastronomy.salon.onlyOccupied") === "true" ? "OCCUPIED" : "ALL";
     } catch {
       return "ALL";
@@ -254,17 +258,15 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     return () => window.clearInterval(timer);
   }, [workspaceActive]);
   const dueCount = tables.filter(isAwaitingCollection).length;
-  const occupiedCount = tables.filter(table => Boolean(table.currentOrderId) && !isAwaitingCollection(table)).length;
+  const freeCount = tables.filter(table => !table.currentOrderId).length;
+  const occupiedCount = tables.length - freeCount - dueCount;
   const pendingOrderIds = new Set<string>();
   const pendingBalance = tables.reduce((sum, table) => {
     if (!table.currentOrderId || !isAwaitingCollection(table) || pendingOrderIds.has(table.currentOrderId)) return sum;
     pendingOrderIds.add(table.currentOrderId);
     return sum + Math.max(0, table.collection?.balanceMinor ?? 0);
   }, 0);
-  const visibleTables = tables.filter(table => filter === "ALL" ||
-    (filter === "FREE" && salonTableState(table) === "FREE") ||
-    (filter === "OCCUPIED" && Boolean(table.currentOrderId) && !isAwaitingCollection(table)) ||
-    (filter === "DUE" && isAwaitingCollection(table)));
+  const visibleTables = tables.filter(table => matchesTableAvailability(table, filter));
 
   const requestOpen = (table: RestaurantTableDto) => {
     setError(null);
@@ -321,9 +323,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
     if (next !== view) { viewFocus.current = true; setView(next); }
   }} filter={filter} setFilter={setFilter} count={tables.length} occupied={occupiedCount} due={dueCount}
     manage={canManageTables ? () => { setManageSearch(""); setManaging(true); } : undefined} />;
-  const freeCount = tables.filter(table => !table.currentOrderId).length;
-  const emptyMessage = filter === "OCCUPIED" ? "No hay mesas ocupadas."
-    : filter === "FREE" ? "No hay mesas libres." : filter === "DUE" ? "No hay mesas por cobrar." : "No hay mesas configuradas.";
+  const emptyMessage = emptyTablesMessage(filter);
   const managedTables = managing ? tables.filter(table =>
     `Mesa ${table.number} ${table.name ?? ""}`.toLocaleLowerCase().includes(manageSearch.trim().toLocaleLowerCase())) : [];
 
@@ -390,6 +390,7 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
       ) : (
         <SalonServiceList
           tables={visibleTables}
+          emptyMessage={emptyMessage}
           now={now}
           orders={data.orders}
           canEditOrders={data.currentUser.permissions.includes("orders.edit") || data.currentUser.permissions.includes("*")}
@@ -590,6 +591,7 @@ type ServiceTrackedOrder = OrderDto & {
 
 function SalonServiceList({
   tables,
+  emptyMessage,
   now,
   orders,
   canEditOrders,
@@ -599,6 +601,7 @@ function SalonServiceList({
   onMarkServed,
 }: {
   tables: RestaurantTableDto[];
+  emptyMessage: string;
   now: number;
   orders: OrderDto[];
   canEditOrders: boolean;
@@ -638,7 +641,7 @@ function SalonServiceList({
   });
 
   if (!rows.length) {
-    return <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">No hay mesas para mostrar.</p>;
+    return <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">{emptyMessage}</p>;
   }
 
   return (
