@@ -2,38 +2,56 @@
 
 **Estado:** herramientas listas para preparar la distribución. No se generaron claves de producción, instaladores ni publicaciones con este cambio. No dar el canal por activo sin validar la actualización real **N → N+1** desde el servidor. Un push sólo mueve código.
 
-- **0.1.50 y builds anteriores sin el canal:** una última instalación manual sobre la instalación existente, con caja cerrada y copia previa. No borrar el perfil, la base ni la licencia.
+- **Instalaciones sin el canal, incluida la 0.1.54 manual:** una última instalación manual sobre la instalación existente, con caja cerrada y copia previa. No borrar el perfil, la base ni la licencia.
 - **N y siguientes:** compilar siempre con `dist:stable:win`, la **misma clave pública** y su huella autorizada. El POS consulta a los 30 segundos de abrir, cada seis horas o desde **Configuración → Actualizaciones**. Descarga en segundo plano; instalar requiere permiso, caja cerrada, operaciones terminadas, confirmación y copia previa validada.
 - **No hay Authenticode:** Ed25519 autentica el manifiesto y vincula el instalador por tamaño y SHA-512. No certifica al editor ante Windows. El primer instalador se debe entregar por un medio de confianza, verificando su SHA-256 por separado. No desactivar protecciones del sistema.
 - **Build común y Mac:** continúan manuales. No editar `updates-config.json`, usar el piloto ni saltarse controles de `dist:update:win` (ruta distinta, para Authenticode).
 
-Ejemplos en PowerShell desde la raíz del repo, Node.js 24 y pnpm del proyecto. Usar rutas locales absolutas. **0.1.51 y 0.1.52 sólo son ejemplos**; las versiones deben asignarse mediante el proceso de release. Revisar el código en una copia limpia y usar la misma revisión para empaquetar y firmar.
+Ejemplos en PowerShell desde la raíz del repo, Node.js 24 y pnpm del proyecto. Usar rutas locales absolutas. **0.1.55 es la candidata de transición; 0.1.56 ilustra el ensayo siguiente**, no implica que se haya creado o publicado. Revisar el código en una copia limpia y usar la misma revisión para empaquetar y firmar.
 
 **Equipo responsable:** la PC de Emir centraliza la preparación de versiones, la generación de instaladores, la firma y la gestión de la publicación. No se requiere otra PC para compilar ni firmar el instalador de Windows. El instalador de Mac se gestiona desde aquí mediante el flujo de macOS y se distribuye manualmente.
 
 ## 1. Una sola vez: clave del canal en la PC de Emir
 
-Desconectar la PC de Emir de la red antes de crear la clave. Usar un volumen cifrado que se pueda desmontar o bloquear, con permisos restringidos, y una carpeta **nueva** fuera del repo cuyo directorio padre ya exista. No reutilizar la clave del piloto. Sustituir la ruta del ejemplo por la del volumen elegido.
+**Antes de empezar:** si ya existe una clave estable, no crear otra. Cada caja confiará en la clave pública incorporada al instalador. Para distribuir una clave distinta sin la anterior podría ser necesaria otra instalación manual. La privada sólo se usa al firmar y comprobar el respaldo; nunca se entrega a las cajas. El número de versión, por sí solo, no activa nada.
+
+Preparar dos medios cifrados independientes: uno para el original y otro para la copia. La letra `D:` es un ejemplo, no un requisito. Si no hay almacenamiento cifrado que puedas bloquear, parar aquí. No usar la clave del piloto, carpetas sincronizadas ni una carpeta del repositorio. Desconectar la PC de la red **antes de desbloquear el medio de firma**. Abrir PowerShell en la raíz de una copia limpia del proyecto. No ejecutar estos pasos en una caja que esté trabajando.
+
+### Crear el original sin conexión
+
+Reemplazar `D:` por la unidad cifrada del original. El directorio padre debe existir, pero la carpeta de destino debe ser **nueva**.
 
 ```powershell
 $claves = 'D:\GastronomiaEstable'
 node .\apps\desktop-shell\scripts\windows-stable-key.mjs init --out-dir $claves
+if ($LASTEXITCODE) { throw 'No continuar: la creación de la clave no se completó' }
 ```
 
-Ingresar dos veces una contraseña larga y única (mínimo 16 bytes, entrada oculta). Se crean `stable-private.pem` (PKCS#8 cifrada) y `stable-public.pem` (SPKI). Registrar la **huella SHA-256 de la SPKI DER** impresa en un registro independiente y autorizado. No es el hash del archivo PEM. Respaldar la privada cifrada fuera de línea y guardar la contraseña por separado. No compartirlas ni subirlas al repo, hosting ni chat. Copiar sólo `stable-public.pem` a la carpeta de compilación indicada en el paso 2 (ejemplo: `C:\Distribucion`). Bloquear o desmontar el volumen de la privada antes de reconectar la red o instalar dependencias.
+Ingresar dos veces una contraseña larga y única (mínimo 16 bytes, entrada oculta). Se crean `stable-private.pem` (PKCS#8 cifrada) y `stable-public.pem` (SPKI). Registrar la **huella SHA-256 de la SPKI DER** impresa en un registro independiente y autorizado. No es el hash del archivo PEM. Respaldar la privada cifrada fuera de línea y guardar la contraseña por separado. No compartirlas ni subirlas al repo, hosting ni chat.
 
-Probar la recuperación usando la copia restaurada y la huella ya registrada:
+### Probar la copia sin conexión
+
+Copiar los dos archivos al segundo medio cifrado y comprobar la copia, no el original. En este ejemplo el respaldo está en `E:\RespaldoGastronomia`. Usar la huella anotada al crear la clave, no una obtenida del respaldo.
 
 ```powershell
 $cli = '.\apps\desktop-shell\scripts\windows-stable-release.mjs'
 $publica = Join-Path $claves 'stable-public.pem'
-$privada = Join-Path $claves 'stable-private.pem' # para la prueba, usar la copia restaurada
+$privada = 'E:\RespaldoGastronomia\stable-private.pem'
 $huella = Read-Host 'Huella autorizada de 64 caracteres hexadecimales en minúscula'
 node $cli recovery-check --public-key $publica --fingerprint $huella --private-key $privada
 if ($LASTEXITCODE) { throw 'No continuar: falló la recuperación' }
 ```
 
-No regenerar el par para cada versión. Ante pérdida o compromiso, parar las publicaciones y planificar un nuevo instalador de confianza distribuido manualmente. No tomar otra clave del servidor.
+Si la comprobación fue correcta, dejar **sólo la pública** para la compilación:
+
+```powershell
+$destino = 'C:\Distribucion'
+New-Item -ItemType Directory -Path $destino -Force | Out-Null
+$copiaPublica = Join-Path $destino 'stable-public.pem'
+[IO.File]::Copy($publica, $copiaPublica, $false) # nunca sobrescribir otra clave
+```
+
+Bloquear o desmontar ambos medios antes de volver a conectar la PC. Para continuar, sólo hace falta indicar la ruta de la copia pública y su huella autorizada. No enviar la contraseña, la privada ni capturas del proceso. No regenerar el par para cada versión. Ante pérdida o compromiso, parar las publicaciones y planificar un nuevo instalador de confianza distribuido manualmente. No tomar otra clave del servidor.
 
 ## 2. Compilar el instalador Windows x64 en la PC de Emir
 
@@ -60,11 +78,15 @@ Conservar ambos archivos juntos en la carpeta de salida local. Registrar el SHA-
 
 ## 3. Firmar una publicación y verificarla sin red
 
-En la misma PC, cerrar los procesos de compilación y desconectar la red antes de desbloquear el volumen de la privada. Definir de nuevo `$cli`, `$publica`, `$privada` y `$huella` como en el paso 1. Comparar el EXE con el registro independiente. Ejemplo de la primera publicación:
+En la misma PC, cerrar los procesos de compilación y desconectar la red antes de desbloquear el medio original; el respaldo queda guardado aparte. Ajustar la letra de la unidad. Comparar el EXE con el registro independiente. Ejemplo de la primera publicación:
 
 ```powershell
-$version = '0.1.51'
-$anterior = '0.1.50' # base de comparación; 0.1.50 aún no descarga actualizaciones
+$cli = '.\apps\desktop-shell\scripts\windows-stable-release.mjs'
+$publica = 'C:\Distribucion\stable-public.pem'
+$privada = 'D:\GastronomiaEstable\stable-private.pem'
+$huella = Read-Host 'Huella autorizada de la clave estable'
+$version = '0.1.55'
+$anterior = '0.1.54' # base de comparación; la 0.1.54 manual no descarga actualizaciones
 $secuencia = '1'
 $carpeta = (Resolve-Path ".\apps\desktop-shell\release\$version\windows-stable").Path
 $exe = Join-Path $carpeta "DeltaNubeGastronomia-$version.exe"
@@ -83,7 +105,7 @@ if ($LASTEXITCODE) { throw 'No publicar' }
 
 - Al terminar de firmar, bloquear o desmontar el volumen de la clave privada antes de reconectar la red.
 - El firmador comprueba el recibo de compilación y verifica el manifiesto y los bytes del EXE antes de escribir. No sobrescribe. La clave privada y contraseña nunca se pasan como contenido por línea de comandos.
-- `--installed-version` simula una instalación **anterior** para poder verificar una oferta. En la próxima versión del ejemplo: 0.1.52, anterior 0.1.51 y secuencia 2. No reutilizar una secuencia para otro contenido. Mantener un registro creciente y añadir `--last-accepted <checkpoint.json>` a las opciones cuando se disponga del checkpoint validado del cliente de prueba. No borrar ni alterar el estado de los clientes para aceptar una versión anterior.
+- `--installed-version` simula una instalación **anterior** para poder verificar una oferta. En la próxima versión del ejemplo: 0.1.56, anterior 0.1.55 y secuencia 2. No reutilizar una secuencia para otro contenido. Mantener un registro creciente y añadir `--last-accepted <checkpoint.json>` a las opciones cuando se disponga del checkpoint validado del cliente de prueba. No borrar ni alterar el estado de los clientes para aceptar una versión anterior.
 - **Vencimiento:** máximo 30 días. Agendar la renovación antes de cada vencimiento incluso sin una versión nueva. Para renovar la misma versión conservar su EXE intacto y la base de comparación anterior, usar fechas nuevas y secuencia mayor. El cliente ya actualizado reconocerá la misma versión sin reinstalar. No volver a publicar un EXE distinto bajo una versión existente.
 
 ## 4. Entrega HTTPS y aceptación antes de distribuir
