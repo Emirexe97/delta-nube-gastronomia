@@ -212,9 +212,16 @@ export interface PrinterProfileDto {
   feedLinesBeforeCut: number;
 }
 
+export const KITCHEN_PRODUCT_FONT_PERCENTS = [100, 125, 150, 175, 200] as const;
+export const KITCHEN_TOP_SPACINGS_MM = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50] as const;
+
 export interface ReceiptTemplateDto {
   kitchenHeader: string;
   kitchenFooter: string;
+  /** Legacy templates default to 100%. */
+  kitchenProductFontPercent?: number;
+  /** Millimeters before the first kitchen text; legacy templates default to 0. */
+  kitchenTopSpacingMm?: number;
   title: string;
   subtitle: string;
   footer: string;

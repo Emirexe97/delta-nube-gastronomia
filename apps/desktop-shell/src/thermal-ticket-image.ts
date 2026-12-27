@@ -44,6 +44,9 @@ export async function renderThermalTicket(
       root.style.overflow = "hidden";
       body.style.zoom = "${zoom}";
       body.style.marginInline = "auto";
+      // At 8 dots/mm the 384-dot head prints 48 mm, not the full 58 mm roll.
+      // Keep the blank feed physical even when fitting the ticket to that head.
+      body.style.setProperty("--paper-feed-scale", "${(8 * pageMm) / width}");
       // Feed/cut is sent once per copy to the actual cutter, not drawn too.
       body.querySelector(":scope > [data-cut-feed]")?.remove();
       // @page margins apply on paper but not on a continuous screen surface.

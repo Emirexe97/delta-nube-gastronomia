@@ -322,6 +322,10 @@ test("caja propone la modificación y cocina recibe solo bajas, cambios y agrega
   await finishPreview(initial, true);
   await page.evaluate(async ({ orderId, original, added }) => {
     const api = window.gastronomy;
+    const { settings } = await api.bootstrap();
+    settings.printing.receiptTemplate.kitchenProductFontPercent = 150;
+    settings.printing.receiptTemplate.kitchenTopSpacingMm = 25;
+    await api.saveSettings(settings);
     const order = await api.getOrder({ orderId });
     const itemId = order.items.find((item) => item.productId === original.id)!.id;
     await api.updateOrderItemQuantity({ orderId, itemId, quantity: 1 });
@@ -357,6 +361,15 @@ test("caja propone la modificación y cocina recibe solo bajas, cambios y agrega
     }
     const rows = preview.locator(".kitchen-change");
     await expect(rows).toHaveCount(3);
+    const layout = await preview.evaluate(() => {
+      const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+      return {
+        spacingMm: parseFloat(style("header").paddingTop) * 25.4 / 96,
+        productScale: parseFloat(style(".kitchen-change .current").fontSize) / parseFloat(style("body").fontSize),
+      };
+    });
+    expect(layout.spacingMm).toBeCloseTo(25, 1);
+    expect(layout.productScale).toBeCloseTo(1.15 * 1.5, 2);
     await expect(rows.filter({ hasText: "CANCELAR" })).toContainText("1× " + setup.original.name);
     await expect(rows.filter({ hasText: "CAMBIAR" })).toContainText("Sin ajo & sin sal");
     await expect(rows.filter({ hasText: "AGREGAR" })).toContainText("2× " + setup.added.name);

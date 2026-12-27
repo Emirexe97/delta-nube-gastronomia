@@ -1,4 +1,23 @@
-import { isPrinterPaperWidth, PRINTER_PAPER_PRESETS, type AppSettingsDto } from "@gastronomy/contracts";
+import {
+  isPrinterPaperWidth,
+  KITCHEN_PRODUCT_FONT_PERCENTS,
+  KITCHEN_TOP_SPACINGS_MM,
+  PRINTER_PAPER_PRESETS,
+  type AppSettingsDto,
+  type ReceiptTemplateDto,
+} from "@gastronomy/contracts";
+
+/** The printer can also receive an unsaved settings draft for a test ticket. */
+export function kitchenTicketFormat({
+  kitchenProductFontPercent = 100,
+  kitchenTopSpacingMm = 0,
+}: ReceiptTemplateDto) {
+  if (!KITCHEN_PRODUCT_FONT_PERCENTS.some(value => value === kitchenProductFontPercent))
+    throw new Error("Elegí un tamaño válido para los productos de la comanda de cocina.");
+  if (!KITCHEN_TOP_SPACINGS_MM.some(value => value === kitchenTopSpacingMm))
+    throw new Error("Elegí un espacio superior válido para la comanda de cocina.");
+  return { productScale: kitchenProductFontPercent / 100, topSpacingMm: kitchenTopSpacingMm };
+}
 
 export function assertAppSettings(settings: AppSettingsDto) {
   if (!settings.businessName.trim())
@@ -12,6 +31,7 @@ export function assertAppSettings(settings: AppSettingsDto) {
     throw new Error(
       "La configuración de mitad y mitad debe ser verdadera o falsa.",
     );
+  kitchenTicketFormat(settings.printing.receiptTemplate);
   for (const profile of [settings.printing.kitchen, settings.printing.bill]) {
     if (profile.autoPaper !== undefined && typeof profile.autoPaper !== "boolean")
       throw new Error("La selección automática de papel debe estar activada o desactivada.");

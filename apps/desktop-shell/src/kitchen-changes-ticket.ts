@@ -14,7 +14,7 @@ export function kitchenChangesTicketHtml(changes?: KitchenChangesDto | null) {
     throw new Error("La comanda no tiene modificaciones para imprimir.");
   const rows = kitchenChangeLabels(changes).map(
     ({ action, before, text }) =>
-      `<section class="kitchen-change"><b class="action">${action}</b>
+      `<section class="kitchen-change"${action === "NOTA GENERAL" ? "" : " data-product"}><b class="action">${action}</b>
        ${before ? `<div class="previous"><b>ANTES:</b> ${escaped(before)}</div>` : ""}
        <div class="current">${before ? "<b>AHORA:</b> " : ""}${escaped(text)}</div>
      </section>`,

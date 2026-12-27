@@ -232,6 +232,80 @@ test("Imprimir prueba usa una copia corta del perfil en edición", async () => {
   expect(await page.evaluate(async () => (await window.gastronomy.bootstrap()).settings)).toEqual(baseline);
 });
 
+test("cocina permite probar y guardar letra y espacio superior sin alterar la cuenta", async () => {
+  await launch([]);
+  const savedTemplate = () => page.evaluate(async () =>
+    (await window.gastronomy.bootstrap()).settings.printing.receiptTemplate);
+  const original = await savedTemplate();
+  await page.getByRole("link", { name: "Configuración" }).click();
+  await page.getByRole("tab", { name: "Impresión", exact: true }).click();
+  const kitchen = page.getByRole("region", { name: "Comanda de cocina" });
+  const bill = page.getByRole("region", { name: "Cuenta del cliente" });
+  for (const profile of [kitchen, bill]) {
+    await profile.getByLabel("Detectar automáticamente según impresora").uncheck();
+    await profile.getByRole("combobox", { name: /^Formato de papel/ }).selectOption("58mm");
+  }
+  const font = kitchen.getByRole("combobox", { name: /^Letra de los productos/ });
+  const spacing = kitchen.getByRole("combobox", { name: /^Espacio superior/ });
+  await expect(font).toHaveValue("100");
+  await expect(spacing).toHaveValue("0");
+  await expect(bill.getByLabel(/Letra de los productos|Espacio superior/)).toHaveCount(0);
+  await font.selectOption("150");
+  await spacing.selectOption({ label: "3 cm" });
+  await kitchen.getByRole("group", { name: "Formato de comanda" })
+    .screenshot({ path: test.info().outputPath("formato-cocina.png") });
+
+  const measure = (preview: Page) => preview.locator("#print-preview-ticket").evaluate(ticket => {
+    const product = ticket.querySelector(".product")!;
+    return {
+      topMm: (ticket.querySelector("h1")!.getBoundingClientRect().top - ticket.getBoundingClientRect().top) * 25.4 / 96,
+      fontPx: parseFloat(getComputedStyle(product).fontSize),
+      quantityPx: parseFloat(getComputedStyle(product.querySelector(".quantity")!).fontSize),
+      overflow: ticket.scrollWidth > ticket.clientWidth,
+    };
+  });
+  await kitchen.getByRole("button", { name: "Imprimir prueba" }).click();
+  const draft = await previewWindow();
+  await expect(draft.locator(".product")).toContainText("Muzzarella");
+  const sample = await measure(draft);
+  expect(sample.topMm).toBeCloseTo(30, 1);
+  expect(sample.quantityPx).toBe(sample.fontPx);
+  expect(sample.overflow).toBe(false);
+  await cancelPreview(draft);
+  expect(await savedTemplate()).toEqual(original);
+
+  await page.getByRole("button", { name: "Guardar configuración" }).click();
+  await expect.poll(savedTemplate).toMatchObject({ kitchenProductFontPercent: 150, kitchenTopSpacingMm: 30 });
+  const orderId = await page.evaluate(async () => {
+    const api = window.gastronomy;
+    const { products } = await api.bootstrap();
+    await api.openCashSession({ openingAmountMinor: 0 });
+    const table = await api.ensureTable({ number: 21 });
+    const order = await api.createOrder({ type: "DINE_IN", tableId: table.id });
+    await api.addOrderItem({ orderId: order.id, productId: products.find(p => p.code === "MUZG")!.id, quantity: 2 });
+    await api.confirmOrder({ orderId: order.id });
+    return order.id;
+  });
+  for (const kind of ["KITCHEN_ORDER", "CUSTOMER_BILL"] as const) {
+    await page.evaluate(({ orderId, kind }) => {
+      (window as any).__printResult = null;
+      void window.gastronomy.printOrder({ orderId, kind }).then(r => ((window as any).__printResult = r));
+    }, { orderId, kind });
+    const preview = await previewWindow();
+    const printed = await measure(preview);
+    if (kind === "KITCHEN_ORDER") {
+      expect(printed).toEqual(sample);
+      await preview.screenshot({ path: test.info().outputPath("comanda-58mm-3cm.png") });
+    } else {
+      expect(printed.topMm).toBe(0);
+      expect(printed.fontPx * 1.5).toBeCloseTo(sample.fontPx, 2);
+      expect(printed.quantityPx).toBe(printed.fontPx);
+    }
+    await cancelPreview(preview);
+    await result();
+  }
+});
+
 test("los perfiles A5 y A4 despachan hojas nativas y paginan los pedidos largos", async () => {
   const laser = "Laser hojas";
   await launch([{ name: laser, isDefault: true }]);
@@ -437,6 +511,7 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       feedLinesBeforeCut: 8,
     });
     settings.printing.kitchen = profile("58mm");
+    settings.printing.receiptTemplate.kitchenTopSpacingMm = 30;
     // Same POS80 with a fixed narrow kitchen profile and an automatically
     // sized bill/report: the 58 mm fallback must not constrain the latter.
     settings.printing.bill = { ...settings.printing.bill, ...profile("58mm"), autoPaper: true };
@@ -560,6 +635,15 @@ test("ESC/POS rasteriza los tickets reales con Electron y envía GS v 0 a CUPS",
       const expectedWidth = index === 1 ? 384 : 576;
       const width = frames[0].width;
       expect(width).toBe(expectedWidth);
+      // The first 3 cm must be white even on the narrower 384-dot head.
+      const firstInk = frames.flatMap(frame => frame.data).findIndex(byte => byte !== 0);
+      const firstInkRow = Math.floor(firstInk / (width / 8));
+      if (index === 1) {
+        expect(firstInkRow).toBeGreaterThanOrEqual(30 * 8);
+        expect(firstInkRow).toBeLessThan(35 * 8);
+      } else {
+        expect(firstInkRow).toBeLessThan(30 * 8);
+      }
       // Independently bound the complete GS v 0 packet (8-byte header + raster
       // payload) to 4096 bytes; no production-derived constant is imported.
       const maxRows = width === 576 ? 56 : 85;
@@ -673,6 +757,9 @@ test("la pizza mitad y mitad muestra variedades una sola vez y OBS sólo contien
   const manualNote = `Primera mitad (${setup.firstName}): sin ajo. Segunda mitad: bien cocida.`;
   await page.evaluate(
     async ({ orderId, itemId, notes }) => {
+      const { settings } = await window.gastronomy.bootstrap();
+      settings.printing.receiptTemplate.kitchenProductFontPercent = 200;
+      await window.gastronomy.saveSettings(settings);
       await window.gastronomy.updateOrderItemNotes({ orderId, itemId, notes });
     },
     { orderId: setup.orderId, itemId: setup.item.id, notes: manualNote },
@@ -682,6 +769,13 @@ test("la pizza mitad y mitad muestra variedades una sola vez y OBS sólo contien
     `½ ${setup.firstName} · ½ ${setup.secondName}`,
   );
   await expect(preview.locator(".item-obs")).toHaveText(`OBS: ${manualNote}`);
+  const large = await preview.locator(".item").evaluate(item => {
+    const font = (selector: string) => parseFloat(getComputedStyle(item.querySelector(selector)!).fontSize);
+    return { product: font(".product"), halves: font(".halves"), note: font(".item-obs"), overflow: item.scrollWidth > item.clientWidth };
+  });
+  expect(large.halves).toBe(large.product);
+  expect(large.product).toBeCloseTo(large.note * 2, 2);
+  expect(large.overflow).toBe(false);
   await cancelPreview(preview);
   await result();
 

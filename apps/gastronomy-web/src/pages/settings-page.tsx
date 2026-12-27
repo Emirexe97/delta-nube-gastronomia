@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type {
   AppSettingsDto,
@@ -7,7 +7,12 @@ import type {
   PrinterPaperWidth,
   PrinterProfileDto,
 } from "@gastronomy/contracts";
-import { PRINTER_PAPER_PRESETS, getPrinterPaperPreset } from "@gastronomy/contracts";
+import {
+  KITCHEN_PRODUCT_FONT_PERCENTS,
+  KITCHEN_TOP_SPACINGS_MM,
+  PRINTER_PAPER_PRESETS,
+  getPrinterPaperPreset,
+} from "@gastronomy/contracts";
 import {
   ArrowClockwise,
   BookOpen, CheckCircle, Circle, FloppyDisk, Globe, QrCode, ShieldCheck, Storefront,
@@ -583,6 +588,9 @@ function PrintingSettingsCard({
     onChange({ ...settings, printing: { ...settings.printing, ...patch } });
   const updateProfile = (key: "kitchen" | "bill", profile: PrinterProfileDto) =>
     updatePrinting({ [key]: profile });
+  const template = settings.printing.receiptTemplate;
+  const updateTemplate = (patch: Partial<typeof template>) =>
+    updatePrinting({ receiptTemplate: { ...template, ...patch } });
   // A test print uses the previewed form, but must never save/reset its unsaved choices.
   const test = useMutation({
     mutationFn: (kind: "KITCHEN_ORDER" | "CUSTOMER_BILL") => window.gastronomy.testPrinter({ kind, settings }),
@@ -646,7 +654,37 @@ function PrintingSettingsCard({
             onChange={(profile) => updateProfile("kitchen", profile)}
             onTest={() => test.mutate("KITCHEN_ORDER")}
             testing={test.isPending}
-          />
+          >
+            <div role="group" aria-label="Formato de comanda" className="mt-3 grid gap-3 border-t border-brand-100 pt-3 sm:grid-cols-2">
+              <Field label="Letra de los productos" hint="Aumenta el tamaño de los nombres y las cantidades sólo en cocina.">
+                <Select
+                  value={template.kitchenProductFontPercent ?? 100}
+                  onChange={(event) => updateTemplate({ kitchenProductFontPercent: Number(event.target.value) })}
+                >
+                  {KITCHEN_PRODUCT_FONT_PERCENTS.map((percent) => (
+                    <option key={percent} value={percent}>
+                      {percent === 100 ? "Normal (100 %)" : `${percent} %`}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Espacio superior">
+                <Select
+                  value={template.kitchenTopSpacingMm ?? 0}
+                  onChange={(event) => updateTemplate({ kitchenTopSpacingMm: Number(event.target.value) })}
+                >
+                  {KITCHEN_TOP_SPACINGS_MM.map((mm) => (
+                    <option key={mm} value={mm}>
+                      {mm === 0 ? "Sin espacio extra" : `${(mm / 10).toLocaleString("es-AR")} cm`}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <p className="text-xs leading-5 text-slate-600 sm:col-span-2">
+                Si el comandero tapa el encabezado, probá con 3 cm de espacio en blanco antes del primer texto.
+              </p>
+            </div>
+          </PrinterProfileEditor>
           <PrinterProfileEditor
             title="Cuenta del cliente"
             profile={settings.printing.bill}
@@ -811,6 +849,7 @@ function PrinterProfileEditor({
   onChange,
   onTest,
   testing,
+  children,
   requireExplicitDevice = false,
 }: {
   title: string;
@@ -820,6 +859,7 @@ function PrinterProfileEditor({
   onChange(value: PrinterProfileDto): void;
   onTest(): void;
   testing: boolean;
+  children?: ReactNode;
   requireExplicitDevice?: boolean;
 }) {
   const isMacOS = typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform);
@@ -1052,6 +1092,7 @@ function PrinterProfileEditor({
           />
         </Field>
       </div> : null}
+      {children}
     </section>
   );
 }

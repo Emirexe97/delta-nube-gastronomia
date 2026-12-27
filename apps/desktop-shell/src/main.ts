@@ -13,6 +13,8 @@ import type {
   CashSessionReportPrintSections,
   DesktopApi,
   OrderDto,
+  PrinterPaperWidth,
+  ReceiptTemplateDto,
   WebCommerceApi,
 } from "@gastronomy/contracts";
 import type { WaiterDeskApi, WebSiteBrandingEdit, WebSitePreviewDraft } from "@gastronomy/contracts";
@@ -21,7 +23,7 @@ import { handleWaiterRequest } from "./waiter-rpc";
 import { createWebCommerceSync } from "./web-commerce-sync";
 import { kitchenChangesTicketHtml } from "./kitchen-changes-ticket";
 import { parseWebStorePolicy } from "@gastronomy/web-orders";
-import { formatMoney, isDirectKitchenPrinterConfigured } from "@gastronomy/domain";
+import { formatMoney, isDirectKitchenPrinterConfigured, kitchenTicketFormat } from "@gastronomy/domain";
 import { SqliteGastronomyRepository } from "@gastronomy/database";
 import { printHtml } from "./printer";
 import { individualReceipt, tableBalanceRows } from "./table-payment-ticket";
@@ -268,6 +270,28 @@ function escapeHtml(value: unknown) {
     .replaceAll("'", "&#039;");
 }
 
+function orderFontSizePx(width: PrinterPaperWidth) {
+  return width === "58mm" ? 11.5 : width === "80mm" ? 12.8 : 14;
+}
+
+// Keep the test product at the exact size used for this paper on a real ticket.
+function ticketProductStyles(width: PrinterPaperWidth, kitchenTemplate?: ReceiptTemplateDto) {
+  const kitchen = kitchenTemplate && kitchenTicketFormat(kitchenTemplate);
+  const scale = kitchen?.productScale ?? 1;
+  const productSize = `calc((${orderFontSizePx(width)}px + 2pt) * ${scale})`;
+  const halvesSize = getPrinterPaperPreset(width).kind === "sheet" ? `${12 * scale}px` : productSize;
+  return `
+    .product,.halves{font-weight:700;text-transform:uppercase;line-height:1.18}
+    .product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:${productSize}}
+    .halves{font-size:${halvesSize}}
+    .quantity{flex:0 0 auto;min-width:26px}
+    ${kitchen ? `
+      header{padding-top:calc(${kitchen.topSpacingMm}mm * var(--paper-feed-scale,1))}
+      .detail>strong,.kitchen-change[data-product] .previous{font-size:${scale}em}
+      .kitchen-change[data-product] .current{font-size:calc(1.15em * ${scale})}
+    ` : ""}`;
+}
+
 function orderTicketHtml(
   order: OrderDto,
   kind: "KITCHEN_ORDER" | "CUSTOMER_BILL",
@@ -283,7 +307,7 @@ function orderTicketHtml(
   const paperMm = paper.pageWidthMm;
   const marginMm = paper.marginMm;
   const contentMm = paperMm - marginMm * 2;
-  const fontSizePx = sheet ? 14 : profile.paperWidth === "58mm" ? 11.5 : 12.8;
+  const fontSizePx = orderFontSizePx(profile.paperWidth);
   const feedHeightMm = sheet ? 0 : Math.max(0, profile.feedLinesBeforeCut) * 2.5;
   const printedAt = new Date();
   const dateLabel = printedAt.toLocaleDateString("es-AR");
@@ -346,7 +370,8 @@ function orderTicketHtml(
       .kitchen-heading .title{font-size:15px}
       .meta .meta-line+.meta-line{grid-template-columns:1fr;gap:1px}
     ` : ""}
-    @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.product{display:flex;min-width:0;gap:3px;align-items:baseline;font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.quantity{flex:0 0 auto;min-width:26px}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.halves{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;line-height:1.18}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}${sheet ? `.item,.scheduled-badge,.totals,.meta{break-inside:avoid;page-break-inside:avoid}.item{padding:5px 0}.detail{font-size:12px}.order-note{font-size:15px}.title{font-size:24px}.subtitle{font-size:16px}` : ""}
+    @page{size:${sheet ? `${paper.pageWidthMm}mm ${paper.pageHeightMm}mm` : `${paperMm}mm auto`};margin:${marginMm}mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;width:${sheet ? "100%" : `${contentMm}mm`};margin:0;color:#000;font-size:${fontSizePx}px;line-height:1.16;overflow-wrap:anywhere}h1,h2,p{margin:0}.center{text-align:center}.title{font-size:18px;line-height:1.05;font-weight:900}.subtitle{font-size:11px;margin-top:1px}.meta{border-top:1px solid #000;border-bottom:1px solid #000;margin:3px 0;padding:2px 0}.meta-line,.row,.item-main,.columns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;align-items:baseline}.meta-line+.meta-line{margin-top:1px}.columns{font-size:10px;text-transform:uppercase;border-bottom:1px dashed #000;padding:1px 0}.item{padding:2px 0;border-bottom:1px dotted #999}.amount{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:calc(${fontSizePx}px + 2pt);font-weight:700}.unit-price{font-size:9px;font-weight:400;white-space:nowrap;text-transform:none}.detail{padding-left:26px;font-size:10px;line-height:1.15}.modifier{display:block;font-weight:700;text-transform:uppercase}.info{font-size:11px;padding:2px 0;border-bottom:1px dashed #000}.promised{font-size:15px;font-weight:900;text-align:center;padding:2px 0;border-bottom:1px dashed #000}.scheduled-badge{display:flex;flex-direction:column;align-items:center;text-align:center;border:3px solid #000;background:#fff;color:#000;margin:4px 0;padding:4px 2px;line-height:1.08}.scheduled-heading{font-size:15px;font-weight:900;letter-spacing:.3px}.scheduled-delivery{font-size:11px;font-weight:900;margin-top:2px}.scheduled-datetime{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:4px 8px;margin-top:3px;font-variant-numeric:tabular-nums}.scheduled-date{font-size:19px;font-weight:900}.scheduled-time{font-size:25px;font-weight:900}.totals{margin-top:3px}.row{margin:1px 0}.total{border-top:3px double #000;margin-top:2px;padding-top:2px;font-size:19px;font-weight:900}.payments{border-top:1px dashed #000;margin-top:3px;padding-top:2px;font-size:11px}.order-note{font-size:calc(${fontSizePx}px + 2pt);font-weight:700;text-transform:uppercase;padding-top:2px;line-height:1.18}.item-obs{padding-left:14px;margin-top:1px}.footer{border-top:1px dashed #000;margin-top:4px;padding-top:3px;text-align:center;font-size:11px}.reprint{font-weight:900;border:1px solid #000;padding:1px 4px}${sheet ? `.item,.scheduled-badge,.totals,.meta{break-inside:avoid;page-break-inside:avoid}.item{padding:5px 0}.detail{font-size:12px}.order-note{font-size:15px}.title{font-size:24px}.subtitle{font-size:16px}` : ""}
+    ${ticketProductStyles(profile.paperWidth, isKitchen ? template : undefined)}
   </style></head><body><header class="center"><h1 class="title">${escapeHtml(isKitchen ? template.kitchenHeader || "COMANDA" : template.title || settings.businessName)}</h1>${!isKitchen && template.subtitle ? `<p class="subtitle">${escapeHtml(template.subtitle)}</p>` : ""}</header><section class="meta"><div class="meta-line">${isKitchen || template.showDate ? `<strong>${dateLabel} · ${timeLabel}</strong>` : "<span></span>"}${template.showOrderNumber || isKitchen ? `<strong>PEDIDO #${order.number}</strong>` : ""}</div><div class="meta-line">${template.showTable || isKitchen ? `<strong>${escapeHtml(typeLabel)}</strong>` : "<span></span>"}${template.showWaiter && order.waiterName ? `<span>Mozo: <strong>${escapeHtml(order.waiterName)}</strong></span>` : `<span>${escapeHtml(settings.printing.terminalLabel)}</span>`}</div>${isKitchen && order.kitchenPrintScope === "ADDED" && !(order as OrderDto & { isReprint?: boolean }).isReprint ? `<div class="center"><span class="reprint">AGREGADO</span></div>` : ((order as OrderDto & { isReprint?: boolean }).isReprint || ((order as OrderDto & { isReprint?: boolean }).isReprint === undefined && order.printCount > 0)) ? `<div class="center"><span class="reprint">REIMPRESIÓN</span></div>` : ""}</section>
   ${individual ? "" : scheduledOrderBadge(order)}
   ${!individual && template.showCustomer && (order.customerNameSnapshot || order.customerPhoneSnapshot || order.deliveryAddressSnapshot) ? `<section class="info">${order.customerNameSnapshot ? `<strong>${escapeHtml(order.customerNameSnapshot)}</strong>` : ""}${order.customerPhoneSnapshot ? ` · ${escapeHtml(order.customerPhoneSnapshot)}` : ""}${order.deliveryAddressSnapshot ? `<br>${escapeHtml(order.deliveryAddressSnapshot)}` : ""}</section>` : ""}
@@ -400,12 +425,16 @@ function printerTestHtml(
   const narrow = profile.paperWidth === "58mm";
   const terminal = settings.printing.terminalLabel.replace(/\s+/g, " ").trim().slice(0, narrow ? 32 : 42);
   const sheet = paper.kind === "sheet";
+  const marginMm = kitchen || sheet ? paper.marginMm : 2;
   const dimensions = sheet ? `${profile.paperWidth} · ${paper.pageWidthMm} × ${paper.pageHeightMm} mm` : (narrow ? "58 mm" : "80 mm");
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Prueba de impresión</title>
-    <style>@page{${sheet ? `size:${paper.pageWidthMm}mm ${paper.pageHeightMm}mm;` : ""}margin:${sheet ? paper.marginMm : 2}mm}body{width:${sheet ? "100%" : `${narrow ? 54 : 68}mm`};margin:0;font:13px/1.3 Arial,sans-serif;text-align:center}
-    h1{font-size:15px;margin:0}p{margin:2px 0}.terminal{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>
-    </head><body><h1>PRUEBA DE IMPRESIÓN</h1><p>${kitchen ? "Comanda de cocina" : "Cuenta del cliente"} · ${dimensions}</p>
-    <p class="terminal">${escapeHtml(terminal)}</p></body></html>`;
+    <style>@page{${sheet ? `size:${paper.pageWidthMm}mm ${paper.pageHeightMm}mm;` : ""}margin:${marginMm}mm}body{width:${sheet ? "100%" : `${paper.pageWidthMm - 2 * marginMm}mm`};margin:0;font:13px/1.3 Arial,sans-serif;text-align:center}
+    h1{font-size:15px;margin:0}p{margin:2px 0}.terminal{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    ${kitchen ? ticketProductStyles(profile.paperWidth, settings.printing.receiptTemplate) : ""}
+    .product{text-align:left;overflow-wrap:anywhere}</style>
+    </head><body><header><h1>PRUEBA DE IMPRESIÓN</h1></header><p>${kitchen ? "Comanda de cocina" : "Cuenta del cliente"} · ${dimensions}</p>
+    <p class="terminal">${escapeHtml(terminal)}</p>
+    ${kitchen ? '<div class="product"><strong class="quantity">2×</strong><strong>Muzzarella</strong></div>' : ""}</body></html>`;
 }
 
 const activePrints = new Set<string>();

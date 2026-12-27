@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AppSettingsDto } from "@gastronomy/contracts";
-import { getPrinterPaperPreset, isPrinterPaperWidth } from "@gastronomy/contracts";
-import { assertAppSettings } from "./settings";
+import {
+  getPrinterPaperPreset,
+  isPrinterPaperWidth,
+  KITCHEN_PRODUCT_FONT_PERCENTS,
+  KITCHEN_TOP_SPACINGS_MM,
+} from "@gastronomy/contracts";
+import { assertAppSettings, kitchenTicketFormat } from "./settings";
 
 const valid: AppSettingsDto = {
   businessName: "Local",
@@ -88,6 +93,33 @@ test("settings accepts absent and boolean half-and-half flag but rejects non-boo
         } as unknown as AppSettingsDto),
       /mitad y mitad/,
     );
+});
+
+test("kitchen receipt typography and top spacing accept only supported values", () => {
+  const withTemplate = (changes: Record<string, unknown>) => ({
+    ...valid,
+    printing: {
+      ...valid.printing,
+      receiptTemplate: { ...valid.printing.receiptTemplate, ...changes },
+    },
+  } as unknown as AppSettingsDto);
+
+  assert.deepEqual(kitchenTicketFormat(valid.printing.receiptTemplate), { productScale: 1, topSpacingMm: 0 });
+  for (const kitchenProductFontPercent of KITCHEN_PRODUCT_FONT_PERCENTS) {
+    for (const kitchenTopSpacingMm of KITCHEN_TOP_SPACINGS_MM) {
+      const settings = withTemplate({ kitchenProductFontPercent, kitchenTopSpacingMm });
+      assert.equal(assertAppSettings(settings), settings);
+      assert.deepEqual(kitchenTicketFormat(settings.printing.receiptTemplate), {
+        productScale: kitchenProductFontPercent / 100,
+        topSpacingMm: kitchenTopSpacingMm,
+      });
+    }
+  }
+  for (const value of [null, "125", 0, 110, 225, NaN, Infinity])
+    assert.throws(() => assertAppSettings(withTemplate({ kitchenProductFontPercent: value })), /tamaño válido/);
+  for (const value of [null, "20", -5, 2, 55, NaN, Infinity])
+    assert.throws(() => assertAppSettings(withTemplate({ kitchenTopSpacingMm: value })), /espacio superior válido/);
+  assert.doesNotThrow(() => assertAppSettings(withTemplate({ kitchenProductFontPercent: undefined, kitchenTopSpacingMm: undefined })));
 });
 
 test("ESC/POS settings require a named device", () => {

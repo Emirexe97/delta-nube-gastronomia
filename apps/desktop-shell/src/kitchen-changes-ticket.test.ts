@@ -29,6 +29,7 @@ test("ticket de modificación distingue bajas, cambios y agregados sin precios n
   assert.match(html, /NO REPETIR EL PEDIDO/);
   assert.match(html, /CANCELAR.*CAMBIAR.*ANTES:.*Sin ajo.*AHORA:.*Sin observación.*AGREGAR/s);
   assert.match(html, /2× &lt;Pizza&gt;/);
+  assert.equal(html.match(/data-product/g)?.length, 3);
   assert.match(html, /Sin sal<br>&lt;img src=x&gt;/);
   assert.doesNotMatch(html, /999|<img/);
 });
@@ -40,5 +41,6 @@ test("se imprime un cambio de nota general sin ítems y se rechaza un ticket vac
     notes: { before: "Sin gluten", after: null },
   });
   assert.match(html, /NOTA GENERAL.*Sin gluten.*sin nota/s);
+  assert.doesNotMatch(html, /data-product/);
   assert.throws(() => kitchenChangesTicketHtml({ revision: 1, lines: [] }), /modificaciones/);
 });
