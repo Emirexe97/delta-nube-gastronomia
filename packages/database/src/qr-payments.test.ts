@@ -63,6 +63,55 @@ const paid = {
   transactionId: "PAY123456",
   paymentRef: "98765",
 };
+
+test("QR entre dos puestos: verifica el acceso al reservar y acreditar, respeta turno y conserva el cajero original", t => {
+  const { repo, input, session } = fixture(t);
+  repo.qrPayments.configure(cfg);
+  const user = repo.createUser({ fullName: "Segunda caja", roleCode: "CASHIER", pin: "1357", authorizerPin: "2468" });
+  const link = (allow: boolean) => repo.pairWaiterSession({
+    challengeId: repo.createWaiterChallenge(user.id, "CASHIER", false, allow).challengeId, pin: "1357",
+  }).sessionToken;
+  const reader = link(false), token = link(true);
+  assert.throws(() => repo.cashierQrLedger(reader, input.orderId), /autorizado/);
+  const checkout = repo.getCashierCheckout(token, input.orderId);
+  assert.equal(checkout.qrMode, "LIVE");
+  assert.equal(JSON.stringify(checkout).includes(cfg.cipher), false);
+  const revoked = link(true);
+  const stale = repo.cashierQrLedger(revoked, input.orderId);
+  repo.revokeWaiterSession(revoked);
+  assert.throws(() => stale.reserve(input, cfg));
+
+  const mobile = repo.cashierQrLedger(token, input.orderId);
+  const row = mobile.reserve(input, cfg);
+  const target = { orderId: input.orderId, intentId: row.id };
+  assert.equal(row.actorId, user.id);
+  assert.equal(repo.getCashierCheckout(token, input.orderId).activeQrId, row.id);
+  assert.throws(() => repo.qrPayments.reserve(input, cfg), /pendiente/);
+  assert.throws(() => repo.cashierQrLedger(token, "other", row.id));
+  assert.throws(() => repo.cashierQrLedger(reader, input.orderId, row.id));
+  assert.throws(() => repo.submitCashierCommand(token, {
+    action: "COLLECT", requestId: randomUUID(), orderId: input.orderId, expectedVersion: input.version,
+    expectedBalanceMinor: input.amountMinor, parts: [
+      { methodCode: "CASH", amountMinor: 100 }, { methodCode: "TRANSFER", amountMinor: input.amountMinor - 100 },
+    ],
+  }), /QR pendiente/);
+  repo.revokeWaiterSession(token);
+  assert.throws(() => mobile.apply(target, paid));
+  assert.equal(repo.getOrder(input.orderId).paidMinor, 0);
+  assert.equal(repo.qrPayments.apply(target, paid).state, "PAID");
+  const next = link(true);
+  assert.equal(repo.cashierQrLedger(next, input.orderId, row.id).apply(target, paid).state, "PAID");
+  assert.deepEqual(repo.db.prepare("SELECT created_by_user_id,cash_session_id FROM payments WHERE order_id=?").all(input.orderId),
+    [{ created_by_user_id: user.id, cash_session_id: session.id }]);
+  assert.deepEqual(repo.getCashierRefunds(next).payments, []);
+  const order = repo.getOrder(input.orderId);
+  assert.throws(() => repo.submitCashierCommand(next, {
+    action: "REFUND", requestId: randomUUID(), orderId: order.id, paymentId: order.payments[0]!.id,
+    expectedVersion: order.version, expectedRefundableMinor: input.amountMinor, amountMinor: 1,
+    reason: "No se admite reintegro local", authorizerPin: "2468",
+  }));
+  assert.equal(repo.getOrder(input.orderId).paidMinor, input.amountMinor);
+});
 const head =
   "SOURCE_ID;EXTERNAL_REFERENCE;RECORD_TYPE;DESCRIPTION;GROSS_AMOUNT;NET_CREDIT_AMOUNT;DATE;CURRENCY";
 const release = (

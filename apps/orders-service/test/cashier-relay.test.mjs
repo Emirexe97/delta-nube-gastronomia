@@ -135,7 +135,7 @@ async function fixture(t) {
     assert.equal(completed.body.status, "completed");
     return { ...completed, requestId: current.requestId };
   };
-  return { call, pair, poll, rpc, terminal, finishRpc };
+  return { call, pair, poll, rpc, terminal, finishRpc, relay };
 }
 
 test("both edge configurations route cashier QR links to the staff service", async () => {
@@ -179,6 +179,8 @@ test("cashier page is served with a restrictive CSP and only cashier RPC names",
   assert.match(csp, /script-src 'self' 'sha256-/);
   assert.doesNotMatch(csp, /unsafe-eval|https?:\/\//);
   assert.match(page.body, /cashier\.getState/);
+  assert.match(page.body, /cashier\.getTables/);
+  assert.match(page.body, /cashier\.getCheckout/);
   assert.match(page.body, /cashier\.getMenu/);
   assert.match(page.body, /cashier\.getCustomers/);
   assert.match(page.body, /cashier\.command/);
@@ -210,6 +212,18 @@ test("cashier pairing issues HttpOnly cookie and supports approved cashier metho
     },
   );
   assert.match(state.setCookie || "", /HttpOnly/);
+  await f.finishRpc(
+    paired.sessionToken,
+    "cashier.getCheckout",
+    { orderId: "order-1" },
+    { orderId: "order-1", balanceMinor: 1500, methods: [{ code: "CASH", name: "Efectivo" }] },
+  );
+  await f.finishRpc(
+    paired.sessionToken,
+    "cashier.getTables",
+    {},
+    { tables: [], waiters: [], canPrint: false },
+  );
   await f.finishRpc(
     paired.sessionToken,
     "cashier.getMenu",
@@ -283,4 +297,52 @@ test("cashier RPC rejects unapproved methods and revokes the session when the sh
     (await f.rpc(paired.sessionToken, id(), "cashier.getState", {})).status,
     401,
   );
+});
+
+
+test("cashier QR only accepts START CHECK CANCEL and releases delivered polling receipts under pressure", async (t) => {
+  const f = await fixture(t);
+  const { sessionToken } = await f.pair();
+  await f.finishRpc(sessionToken, "cashier.getRefunds", {}, { refunds: [] });
+  for (const action of ["START", "CHECK", "CANCEL"]) {
+    const result = await f.finishRpc(sessionToken, "cashier.qr", { action }, { ok: true });
+    const receipt = f.relay.requests.get(result.requestId);
+    assert.equal(Boolean(receipt.readDelivered), action === "CHECK");
+    assert.equal(receipt.params, null);
+  }
+  for (const action of ["OTHER", "check", null, 1]) {
+    assert.equal((await f.rpc(sessionToken, id(), "cashier.qr", { action })).status, 400);
+  }
+  assert.equal((await f.rpc(sessionToken, id(), "cashier.qr", {})).status, 400);
+});
+
+test("refund PIN attempts are bounded per session and never retained in receipts or errors", async (t) => {
+  const f = await fixture(t);
+  const { sessionToken } = await f.pair();
+  const requestId = id();
+  const business = { action: "REFUND", paymentId: "payment-1", requestId: "business-1", reason: "Error" };
+  const first = await f.rpc(sessionToken, requestId, "cashier.command", { ...business, authorizerPin: "1234" });
+  assert.equal(first.status, 202);
+  const pending = (await f.poll()).json.requests.find(x => x.requestId === first.body.requestId);
+  assert.equal(pending.params.authorizerPin, "1234");
+  const duplicate = await f.rpc(sessionToken, requestId, "cashier.command", business);
+  assert.equal(duplicate.body.requestId, first.body.requestId);
+  assert.equal((await f.rpc(sessionToken, requestId, "cashier.command", { ...business, reason: "Otro" })).status, 409);
+  await f.terminal(`/requests/${first.body.requestId}/response`, {
+    body: { error: { code: "rejected", message: "PIN 1234 incorrecto" } },
+  });
+  const receipt = await f.call(`/requests/${first.body.requestId}`, { auth: sessionToken });
+  assert.equal(receipt.body.error.code, "rejected");
+  assert.doesNotMatch(JSON.stringify(receipt.body), /1234/);
+  assert.equal(f.relay.requests.get(first.body.requestId).params, null);
+  assert.equal((await f.rpc(sessionToken, requestId, "cashier.command", business)).status, 202);
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await f.rpc(sessionToken, id(), "cashier.command", { ...business, authorizerPin: "0000" })).status, 202);
+  }
+  const limited = await f.rpc(sessionToken, id(), "cashier.command", { ...business, authorizerPin: "9999" });
+  assert.equal(limited.status, 429);
+  assert.doesNotMatch(JSON.stringify(limited.body), /9999/);
+  assert.equal((await f.rpc(sessionToken, requestId, "cashier.command", business)).status, 202);
+  const other = await f.pair();
+  assert.equal((await f.rpc(other.sessionToken, id(), "cashier.command", { ...business, authorizerPin: "0000" })).status, 202);
 });

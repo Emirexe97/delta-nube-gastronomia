@@ -1723,4 +1723,22 @@ BEGIN UPDATE web_catalog_revision SET revision = revision + 1 WHERE id=1; END;
       ALTER TABLE order_items ADD COLUMN kitchen_options_json TEXT;
     `,
   },
+  {
+    version: 74,
+    name: "cashier_device_collection_grant",
+    sql: `
+      ALTER TABLE waiter_challenges ADD COLUMN allow_cashier_payments INTEGER NOT NULL DEFAULT 0
+        CHECK(allow_cashier_payments=0 OR (allow_cashier_payments=1 AND mode='CASHIER'));
+      ALTER TABLE waiter_sessions ADD COLUMN allow_cashier_payments INTEGER NOT NULL DEFAULT 0
+        CHECK(allow_cashier_payments=0 OR (allow_cashier_payments=1 AND mode='CASHIER'));
+    `,
+  },
+  {
+    version: 75,
+    name: "payment_change_for_refunds",
+    sql: `
+      ALTER TABLE payments ADD COLUMN change_given_minor INTEGER NOT NULL DEFAULT 0
+        CHECK(change_given_minor BETWEEN 0 AND amount_minor);
+    `,
+  },
 ];

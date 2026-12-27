@@ -314,6 +314,136 @@ export const cashierHtml = String.raw`<!doctype html>
       }
       .tabs button {
         flex: 1;
+        padding-inline: 9px;
+      }
+      #tablePanel select {
+        min-width: 0;
+        text-overflow: ellipsis;
+      }
+      #tableHint {
+        margin: 12px 0 0;
+        line-height: 1.45;
+      }
+      #tablePanel .eyebrow {
+        margin-bottom: 0;
+      }
+      #tablePanel .row {
+        flex-wrap: wrap;
+      }
+      #roundTarget {
+        overflow-wrap: anywhere;
+        margin: 0 0 12px;
+      }
+      #chargeTable {
+        margin-top: 12px;
+        width: 100%;
+      }
+      #checkoutDialog, #refundDialog {
+        max-width: 470px;
+        max-height: 94dvh;
+      }
+      #checkoutDialog .line {
+        padding-block: 7px;
+      }
+      #checkoutPaid, #qrNotice, #qrStatus {
+        margin-block: 8px;
+      }
+      #checkoutDialog:has(#qrImage:not([hidden])) :is(#checkoutItems, #checkoutPaid, label[for="paymentMode"], #paymentMode) {
+        display: none;
+      }
+      #mixedParts .line {
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+        align-items: end;
+        gap: 8px;
+      }
+      #mixedParts label {
+        min-width: 0;
+        margin: 0;
+      }
+      #mixedParts [data-remove-part] {
+        grid-column: 1 / -1;
+        justify-self: end;
+        font-size: 14px;
+      }
+      #mixedParts:not(:has(.line:nth-child(3))) [data-remove-part] {
+        display: none;
+      }
+      #qrPanel {
+        text-align: center;
+      }
+      #qrImage {
+        display: block;
+        width: min(300px, 100%, 42dvh);
+        margin: auto;
+      }
+      #qrStatus {
+        font-weight: 700;
+      }
+      #refundOpen {
+        margin-bottom: 12px;
+      }
+      #checkoutItems {
+        max-height: 22dvh;
+        overflow: auto;
+      }
+      #checkoutItems span:first-child, #checkoutTitle {
+        overflow-wrap: anywhere;
+      }
+      #checkoutItems span:last-child {
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #checkoutBalance {
+        font-size: 22px;
+        font-variant-numeric: tabular-nums;
+      }
+      #composer.dining {
+        display: flex;
+        flex-direction: column;
+      }
+      #composer.dining .jump {
+        position: sticky;
+        order: 1;
+        margin: 12px -14px 0;
+      }
+      main:has(#composer.dining) {
+        padding-bottom: 0;
+      }
+      @media (min-width: 900px) {
+        main:has(#composer.dining),
+        body:has(#composer.dining) header .bar {
+          max-width: 1080px;
+        }
+        #composer.dining {
+          display: grid;
+          grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+          grid-template-rows: auto auto 1fr;
+          column-gap: 16px;
+          align-items: start;
+          padding-bottom: 24px;
+        }
+        #composer.dining .jump {
+          display: none;
+        }
+        #tablePanel {
+          grid-column: 1 / -1;
+        }
+        .dining #menuPanel {
+          grid-row: 2 / 4;
+        }
+        .dining #products {
+          max-height: max(240px, 100dvh - 525px);
+        }
+        .dining #ticketActions {
+          margin-top: 0;
+        }
+      }
+      @media (max-width: 420px) {
+        .tabs button {
+          font-size: 14px;
+          padding-inline: 6px;
+        }
       }
       input[type='datetime-local'] {
         min-width: 0;
@@ -389,7 +519,7 @@ export const cashierHtml = String.raw`<!doctype html>
     <main>
       <section id="pairing" class="card">
         <p class="eyebrow">Modo cajero · Acceso</p>
-        <h2>Ingresar desde el teléfono</h2>
+        <h2>Vincular este dispositivo</h2>
         <p class="muted" id="pairGuide" hidden>Ingresá el PIN que te dieron en caja.</p>
         <form id="pairForm" hidden>
           <label for="pin">PIN de acceso</label>
@@ -415,6 +545,7 @@ export const cashierHtml = String.raw`<!doctype html>
         <div class="tabs">
           <button id="tabInbox" class="secondary active">Bandeja</button>
           <button id="tabNew" class="secondary">Nuevo pedido</button>
+          <button id="tabTables" class="secondary" hidden>Mesas</button>
         </div>
         <div id="message" class="status" role="status" aria-live="polite" hidden></div>
         <button id="recover" hidden>Verificar último cambio</button>
@@ -426,6 +557,7 @@ export const cashierHtml = String.raw`<!doctype html>
             </div>
             <button id="refresh" class="secondary">Actualizar</button>
           </div>
+          <button id="refundOpen" class="secondary" hidden>Devoluciones</button>
           <div id="orders" class="orders"></div>
           <p id="empty" class="muted" hidden>No hay pedidos para atender.</p>
         </section>
@@ -436,7 +568,25 @@ export const cashierHtml = String.raw`<!doctype html>
             <button id="goMenu" class="secondary">Carta</button>
             <button id="goTicket">Pedido</button>
           </nav>
-          <div class="card">
+          <div class="card" id="tablePanel" hidden>
+            <div class="row spread">
+              <p class="eyebrow">Salón · Nueva tanda</p>
+              <button id="refreshTables" class="secondary">Actualizar mesas</button>
+            </div>
+            <div class="grid">
+              <div>
+                <label for="table">Mesa</label>
+                <select id="table"></select>
+              </div>
+              <div>
+                <label for="waiter">Mozo responsable</label>
+                <select id="waiter"></select>
+              </div>
+            </div>
+            <p id="tableHint" class="muted" role="status"></p>
+            <button id="chargeTable" hidden>Cobrar mesa</button>
+          </div>
+          <div class="card" id="customerPanel">
             <p class="eyebrow">Toma de pedido</p>
             <h2 id="composeTitle">Nuevo pedido</h2>
             <div class="grid">
@@ -504,7 +654,7 @@ export const cashierHtml = String.raw`<!doctype html>
             <button type="button" class="secondary" id="saveDraft">Guardar y volver a la bandeja</button>
           </div>
 
-          <div class="card">
+          <div class="card" id="menuPanel">
             <p class="eyebrow">Carta</p>
             <h2>Elegí los productos</h2>
             <label for="search">Buscar producto</label>
@@ -512,14 +662,15 @@ export const cashierHtml = String.raw`<!doctype html>
             <div id="products"></div>
             <button id="more" class="secondary" hidden>Ver más productos</button>
           </div>
-          <div class="card">
+          <div class="card" id="ticketPanel">
             <div class="row spread">
-              <h2>Pedido</h2>
+              <h2 id="ticketTitle">Pedido</h2>
               <strong id="total">$0</strong>
             </div>
+            <p id="roundTarget" class="muted" hidden></p>
             <div id="draft" class="muted">Todavía no agregaste productos.</div>
           </div>
-          <div class="actions">
+          <div class="actions" id="ticketActions">
             <button id="confirmOnly" type="button">Confirmar pedido</button>
             <button id="confirmPrint" type="button" class="secondary">Confirmar e imprimir comanda</button>
             <button id="discard" type="button" class="secondary" hidden>Descartar pedido</button>
@@ -536,6 +687,65 @@ export const cashierHtml = String.raw`<!doctype html>
         <button id="reconnect" class="secondary">Actualizar conexión</button>
         <button id="logout" class="secondary">Desvincular dispositivo</button>
         <button id="closeDialog">Cerrar</button>
+      </div>
+    </dialog>
+    <dialog id="checkoutDialog" aria-labelledby="checkoutTitle">
+      <p class="eyebrow">Cobro · Caja compartida</p>
+      <h2 id="checkoutTitle"></h2>
+      <div id="checkoutItems" class="muted"></div>
+      <p class="muted" id="checkoutPaid"></p>
+      <div class="row spread"><strong>Saldo a cobrar</strong><strong id="checkoutBalance"></strong></div>
+      <label for="paymentMode">Tipo de cobro</label>
+      <select id="paymentMode">
+        <option value="SINGLE">Un medio</option>
+        <option value="MIXED">Mixto</option>
+        <option value="QR" hidden>QR de Mercado Pago</option>
+      </select>
+      <div id="manualPayment">
+        <div id="singlePayment">
+          <label for="paymentMethod">Medio de pago</label>
+          <select id="paymentMethod"></select>
+        </div>
+        <div id="mixedParts" hidden></div>
+        <button id="addPart" class="secondary" hidden>Agregar medio</button>
+        <div id="cashTender" hidden>
+          <label for="cashReceived">Efectivo recibido (pesos)</label>
+          <input id="cashReceived" inputmode="decimal" autocomplete="off" maxlength="15" placeholder="En blanco: importe exacto" />
+        </div>
+        <p id="paymentHint" class="status" role="status"></p>
+      </div>
+      <section id="qrPanel" hidden>
+        <p id="qrNotice" class="muted"></p>
+        <img id="qrImage" alt="QR de Mercado Pago" hidden />
+        <p id="qrStatus" role="status"></p>
+        <div class="actions">
+          <button id="qrStart" hidden>Generar QR</button>
+          <button id="qrCheck" class="secondary" hidden>Consultar QR</button>
+          <button id="qrCancel" class="secondary" hidden>Cancelar QR</button>
+        </div>
+      </section>
+      <div class="actions">
+        <button id="cancelPayment" class="secondary">Cerrar</button>
+        <button id="submitPayment" disabled>Confirmar cobro</button>
+      </div>
+    </dialog>
+    <dialog id="refundDialog" aria-labelledby="refundTitle">
+      <p class="eyebrow">Caja compartida</p>
+      <h2 id="refundTitle">Devoluciones</h2>
+      <p class="muted">Sólo pagos manuales de este turno. La devolución se registra en caja; no reintegra dinero electrónicamente. No incluye QR de Mercado Pago.</p>
+      <label for="refundPayments">Pago a devolver</label>
+      <select id="refundPayments"></select>
+      <button id="refundMore" class="secondary" hidden>Ver más pagos</button>
+      <label for="refundAmount">Importe a devolver (pesos)</label>
+      <input id="refundAmount" inputmode="decimal" maxlength="15" />
+      <label for="refundReason">Motivo</label>
+      <textarea id="refundReason" minlength="3" maxlength="250"></textarea>
+      <label for="refundPin">PIN del autorizante</label>
+      <input id="refundPin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" />
+      <p id="refundHint" class="status" role="status"></p>
+      <div class="actions">
+        <button id="refundClose" class="secondary">Cerrar</button>
+        <button id="refundSubmit" disabled>Confirmar devolución</button>
       </div>
     </dialog>
     <dialog id="itemDialog">

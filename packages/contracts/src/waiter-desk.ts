@@ -7,6 +7,7 @@ export interface WaiterContact {
 }
 
 export interface WaiterDevice {
+  allowCashierPayments?: boolean;
   allowTablePayments?: boolean;
   contact?: WaiterContact;
   id: string;
@@ -52,9 +53,15 @@ export interface WaiterDeskApi {
   getWaiterDeskStatus(input?: { mode?: "WAITER" | "CASHIER" }): Promise<WaiterDeskStatus>;
   issueWaiterQr(input: {
     waiterId: string;
+    allowCashierPayments?: boolean;
     allowTablePayments?: boolean;
     mode?: "WAITER" | "CASHIER";
-  }): Promise<{ image: string; expiresAt: string }>;
+  }): Promise<{
+    image: string;
+    expiresAt: string;
+    /** The same single-use invitation as the QR, only for cashier devices. */
+    link?: string;
+  }>;
   revokeWaiterDevice(input: { sessionId: string }): Promise<void>;
   onWaiterOrderChanged(callback: (notice?: string) => void): () => void;
 }

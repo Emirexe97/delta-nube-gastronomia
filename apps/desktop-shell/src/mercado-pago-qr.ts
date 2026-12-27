@@ -403,8 +403,8 @@ export class MercadoPagoQr {
       throw Error("La configuración cambió. Volvé a abrirla.");
     return ledger.configure({ ...binding, enabled: true, cipher });
   }
-  private async dto(row: QrRow): Promise<QrIntent> {
-    const dto = this.ledger().toIntent(row);
+  private async dto(row: QrRow, ledger = this.ledger()): Promise<QrIntent> {
+    const dto = ledger.toIntent(row);
     if (row.state === "PENDING" && row.qrData)
       dto.qrImage = await this.render(row.qrData);
     return dto;
@@ -428,18 +428,17 @@ export class MercadoPagoQr {
     version: number;
     amountMinor: number;
     test: boolean;
-  }) {
-    const ledger = this.ledger(),
-      cfg = ledger.config();
+  }, ledger = this.ledger()) {
+    const cfg = ledger.config();
     if (!cfg.enabled) throw Error("El cobro QR está desactivado.");
     const token = this.token(cfg);
     // A failed, read-only preflight must not leave the order reserved offline.
     if ((await this.client.verifySeller(token, cfg.test)) !== cfg.sellerId)
       throw Error(credential);
     const row = ledger.reserve(input, cfg);
-    return this.locked(row.id, () => this.create(row, token, true));
+    return this.locked(row.id, () => this.create(row, token, true, ledger));
   }
-  private async create(row: QrRow, token: string, first: boolean) {
+  private async create(row: QrRow, token: string, first: boolean, ledger: QrLedger) {
     const target = { intentId: row.id, orderId: row.orderId };
     const total =
       Math.floor(row.amountMinor / 100) +
@@ -462,31 +461,31 @@ export class MercadoPagoQr {
       });
     } catch (e) {
       // Never release a prior ambiguous attempt on a later credentials error.
-      if (first && e instanceof Refused) this.ledger().rejectCreation(row);
+      if (first && e instanceof Refused) ledger.rejectCreation(row);
       throw e;
     }
     const result = parseQrOrder(order, row);
     if (result.state === "PENDING")
-      return this.dto(this.ledger().apply(target, result));
+      return this.dto(ledger.apply(target, result), ledger);
     // Even an idempotent replay cannot post money from a POST response.
-    return this.lookup(row, token, result.remoteId);
+    return this.lookup(row, token, result.remoteId, ledger);
   }
-  private async lookup(row: QrRow, token: string, remoteId: string) {
+  private async lookup(row: QrRow, token: string, remoteId: string, ledger: QrLedger) {
     const result = parseQrOrder(
       await this.client.request(token, "/v1/orders/" + remoteId),
       row,
       remoteId,
     );
     return this.dto(
-      this.ledger().apply({ orderId: row.orderId, intentId: row.id }, result),
+      ledger.apply({ orderId: row.orderId, intentId: row.id }, result), ledger,
     );
   }
-  async check(target: QrTarget & { recoverId?: string }, cancel = false) {
-    const row = this.ledger().get(target);
+  async check(target: QrTarget & { recoverId?: string }, cancel = false, ledger = this.ledger()) {
+    const row = ledger.get(target);
     if (row.state !== "CREATING" && row.state !== "PENDING")
-      return this.dto(row);
+      return this.dto(row, ledger);
     return this.locked(row.id, async () => {
-      const cfg = this.ledger().config();
+      const cfg = ledger.config();
       if (
         cfg.sellerId !== row.sellerId ||
         cfg.posId !== row.posId ||
@@ -512,7 +511,7 @@ export class MercadoPagoQr {
           throw Error(
             "Para recuperar este intento ingresá el ID de orden original de Mercado Pago. No generes otro QR.",
           );
-        const recovered = await this.create(row, token, false);
+        const recovered = await this.create(row, token, false, ledger);
         if (recovered.state !== "PENDING") return recovered;
         remoteId = recovered.remoteId;
         if (!remoteId) throw Error(uncertain);
@@ -535,7 +534,7 @@ export class MercadoPagoQr {
           /* Cancellation can race a successful scan. Only a GET may release the order. */
         }
       }
-      return this.lookup(row, token, remoteId);
+      return this.lookup(row, token, remoteId, ledger);
     });
   }
 }

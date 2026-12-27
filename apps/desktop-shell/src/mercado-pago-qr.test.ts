@@ -14,6 +14,7 @@ const row: QrRow = {
   sandbox: 0,
   number: 10,
   sessionId: "session",
+  actorId: "cashier",
   posId: "LOCAL",
   sellerId: "123",
   state: "PENDING",

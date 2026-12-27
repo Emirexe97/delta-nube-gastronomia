@@ -22,6 +22,51 @@ const pairRequest = {
   params: { challengeId: "c".repeat(32), pin: "1234" },
 };
 
+test("cajero QR: sólo admite monto y versión o una referencia local; no expone datos del proveedor", async () => {
+  const ledger = { scoped: true };
+  const repo = { cashierQrLedger(token: string, order: string, intent?: string) {
+    assert.equal(token, "s".repeat(32));
+    assert.equal(order, "order-1");
+    if (intent) assert.equal(intent, "intent-1");
+    return ledger;
+  } } as any;
+  const intent = {
+    id: "intent-1", orderId: "order-1", number: 21, amountMinor: 5100, test: false, state: "PENDING",
+    remoteId: "secret", paymentRef: "secret", sellerId: "secret", netMinor: 5000, qrImage: "data:image/png;base64,AA==",
+  };
+  let calls = 0;
+  const qr = {
+    async start(input: unknown, source: unknown) {
+      calls++;
+      assert.equal(source, ledger);
+      assert.deepEqual(input, { orderId: "order-1", amountMinor: 5100, version: 7, test: false });
+      return intent;
+    },
+    async check(input: unknown, cancel: boolean, source: unknown) {
+      calls++;
+      assert.equal(source, ledger);
+      assert.deepEqual(input, { orderId: "order-1", intentId: "intent-1" });
+      if (cancel) throw Error("secret");
+      return intent;
+    },
+  } as any;
+  const run = async (params: Record<string, unknown>) =>
+    handleWaiterRequest(repo, { ...request([]), method: "cashier.qr", params }, () => {}, qr);
+  const start = { action: "START", orderId: "order-1", expectedBalanceMinor: 5100, expectedVersion: 7, test: false };
+  const check = { action: "CHECK", orderId: "order-1", intentId: "intent-1" };
+  for (const params of [start, check]) {
+    assert.deepEqual(await run(params), {
+      id: "intent-1", orderId: "order-1", number: 21, amountMinor: 5100, test: false, state: "PENDING", qrImage: intent.qrImage,
+    });
+  }
+  for (const params of [{ ...start, token: "evil" }, { ...start, test: 0 }, { ...check, recoverId: "ORD000000" },
+    { ...check, action: "PAID" }, { ...check, state: "PAID" }, { ...check, intentId: "" }])
+    await assert.rejects(run(params), (e: unknown) => e instanceof WaiterRequestError && e.code === "invalid_request");
+  await assert.rejects(run({ ...check, action: "CANCEL" }),
+    (e: unknown) => e instanceof WaiterRequestError && e.code === "rejected" && !e.message.includes("secret"));
+  assert.equal(calls, 3);
+});
+
 test("pair resume metadata is separate from public input and uses the relay request ID", () => {
   const nonce = "a".repeat(64);
   const repo = { pairWaiterSession(input: unknown, internal: unknown) {

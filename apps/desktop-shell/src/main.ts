@@ -137,6 +137,8 @@ const webCommerce = createWebCommerceSync({
   isEnabled: () => !hostedPilotMode && licensing?.hasBusinessSession() === true,
   stateFilePath: join(app.getPath("userData"), "web-commerce-sync-state.json"),
 });
+// One provider client and one in-flight intent lock for both terminals.
+let qr: MercadoPagoQr;
 const waiterRelay = createWaiterRelay({
   config: currentWaiterConfig,
   cashSessionId: () => repository?.getWaiterCashSessionId(),
@@ -145,9 +147,12 @@ const waiterRelay = createWaiterRelay({
     try {
       if (repository?.isInitialAdminPinSetupRequired()) throw new WaiterRequestError("pos_unavailable", "Configurá el PIN inicial del administrador antes de operar.");
       if (!licensing?.hasBusinessSession() || !(await licensing.getStatus()).canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
-      const result = handleWaiterRequest(services().localRepository, request,
+      const result = await handleWaiterRequest(services().localRepository, request,
         jobId => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo",
-          request.method === "waiter.tablePayment" ? "CUSTOMER_BILL" : "KITCHEN_ORDER"));
+          request.method === "waiter.tablePayment" ? "CUSTOMER_BILL" : "KITCHEN_ORDER"), qr);
+      if (request.method === "cashier.qr" && result && "state" in result &&
+          (request.params.action !== "CHECK" || result.state === "PAID"))
+        notifyWaiterChange();
       if (request.method === "waiter.tablePayment" && result && "created" in result && result.created)
         notifyWaiterChange(request.params.action === "REQUEST_VOID"
           ? "Un mozo pidió anular un cobro. Revisá el historial de cobros de la mesa en Salón." : undefined);
@@ -1063,17 +1068,21 @@ function registerIpcHandlers() {
     const relay = waiterRelay.diagnostics();
     return {configured:waiterRelay.configured(), automaticEnrollment:!!waiterProvisioning && !!licensing?.waiterIdentity(), printerReady, sessions:repo.listWaiterDevices(mode),connectionError:waiterRelay.connectionError(), relayLastCheckedAt:relay.lastCheckedAt, relayFailed:relay.failed};
   });
-  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER";allowTablePayments?:boolean})=>{
+  handleData("gastronomy:issueWaiterQr",async(_event,input:{waiterId:string;mode?:"WAITER"|"CASHIER";allowTablePayments?:boolean;allowCashierPayments?:boolean})=>{
     const repo=services().localRepository;
     const settings=repo.getSettings();
     if (!input || typeof input.waiterId!=="string" || input.waiterId.length>128) throw new Error("Elegí un mozo activo.");
     const mode=input.mode ?? "WAITER";
     if (mode !== "WAITER" && mode !== "CASHIER") throw new Error("Modo de acceso inválido.");
     if (mode === "WAITER" && !settings.modules.diningRoom) throw new Error("Activá el módulo Salón.");
-    const challenge=repo.createWaiterChallenge(input.waiterId, mode, input.allowTablePayments === true);
+    const challenge=repo.createWaiterChallenge(input.waiterId, mode, input.allowTablePayments === true, input.allowCashierPayments === true);
     const invite=await waiterRelay.invite(challenge.challengeId, mode);
     const expiresAt=new Date(Math.min(Date.parse(invite.expiresAt),Date.parse(challenge.expiresAt))).toISOString();
-    return {image:await QRCode.toDataURL(invite.url,{errorCorrectionLevel:"M",margin:4,width:320}), expiresAt};
+    return {
+      image: await QRCode.toDataURL(invite.url, { errorCorrectionLevel: "M", margin: 4, width: 320 }),
+      expiresAt,
+      ...(mode === "CASHIER" ? { link: invite.url } : {}),
+    };
   });
   handleData("gastronomy:revokeWaiterDevice",(_event,input:{sessionId:string})=>{
     if (!input || typeof input.sessionId!=="string" || input.sessionId.length>128) throw new Error("Elegí una sesión.");
@@ -1279,7 +1288,7 @@ function registerIpcHandlers() {
   };
   const qrLedger = () => services().localRepository.qrPayments;
   const lab = isQrLab(process.env.GASTRONOMY_QR_LAB, app.isPackaged, app.getPath("userData"), tmpdir());
-  const qr = new MercadoPagoQr(qrLedger, electronSafeStorage,
+  qr = new MercadoPagoQr(qrLedger, electronSafeStorage,
     data => QRCode.toDataURL(data, { margin: 4, width: 360, errorCorrectionLevel: "M" }), undefined,
     lab ? testLab(async detail => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;

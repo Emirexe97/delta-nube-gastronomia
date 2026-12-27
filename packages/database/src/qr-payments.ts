@@ -19,6 +19,7 @@ export type QrRow = Omit<QrIntent, "test" | "qrImage"> & {
   posId: string;
   version: number;
   sessionId: string;
+  actorId: string;
   qrData: string | null;
 };
 export type QrResult =
@@ -36,7 +37,7 @@ export type QrResult =
 const select = `SELECT q.id, q.order_id orderId, COALESCE(o.shift_number,o.number) number,
   q.amount_minor amountMinor,q.test sandbox,q.state,q.created_at createdAt,q.remote_id remoteId,
   q.payment_ref paymentRef,q.released_at releasedAt,q.net_minor netMinor,q.qr_data qrData,
-  q.seller_id sellerId,q.pos_id posId,q.order_version version,q.cash_session_id sessionId
+  q.seller_id sellerId,q.pos_id posId,q.order_version version,q.cash_session_id sessionId,q.actor_id actorId
   FROM mp_qr_intents q JOIN orders o ON o.id=q.order_id`;
 const active = "q.state IN ('CREATING','PENDING')";
 function qrDto(r: QrRow): QrIntent {
@@ -70,12 +71,12 @@ function qrDto(r: QrRow): QrIntent {
 export class QrLedger {
   readonly toIntent = qrDto;
   private db: InstanceType<typeof Database>;
-  private actor: () => UserDto;
-  private collect: (input: PayOrderInput) => void;
+  private actor: () => Pick<UserDto, "id" | "permissions">;
+  private collect: (input: PayOrderInput, actorId: string) => void;
   constructor(
     db: InstanceType<typeof Database>,
-    actor: () => UserDto,
-    collect: (input: PayOrderInput) => void,
+    actor: () => Pick<UserDto, "id" | "permissions">,
+    collect: (input: PayOrderInput, actorId: string) => void,
   ) {
     this.db = db;
     this.actor = actor;
@@ -285,7 +286,7 @@ export class QrLedger {
             payments: [
               { methodCode: "MP_QR", amountMinor: row.amountMinor, reference },
             ],
-          });
+          }, row.actorId);
           const local = this.db
             .prepare(
               `SELECT p.id FROM payments p JOIN payment_methods m ON m.id=p.payment_method_id

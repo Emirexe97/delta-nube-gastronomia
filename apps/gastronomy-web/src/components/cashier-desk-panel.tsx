@@ -31,9 +31,11 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
   const userId = users.some((user) => user.id === selected)
     ? selected
     : users[0]?.id;
-  const [qr, setQr] = useState<{ image: string; expiresAt: string } | null>(
-    null,
-  );
+  const selectedUser = users.find((user) => user.id === userId);
+  const canCollect = (p: string[]) => p.includes("payments.collect") || p.includes("*");
+  const mayEnablePayments = !!selectedUser && canCollect(permissions) && canCollect(selectedUser.permissions);
+  const [allowCashierPayments, setAllowCashierPayments] = useState(false);
+  const [qr, setQr] = useState<Awaited<ReturnType<typeof window.gastronomy.issueWaiterQr>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const generation = useRef(0);
@@ -44,12 +46,14 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
     generation.current += 1;
     setQr(null);
     setMessage("");
-  }, [userId, cashSessionId]);
+    setAllowCashierPayments(false);
+  }, [userId, data.currentUser.id, cashSessionId, cashOpen, mayEnablePayments]);
   useEffect(() => {
     if (!open) {
       generation.current += 1;
       setQr(null);
       setMessage("");
+      setAllowCashierPayments(false);
     }
   }, [open]);
   useEffect(() => {
@@ -90,6 +94,7 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
       const issued = await window.gastronomy.issueWaiterQr({
         waiterId: issuedForUser,
         mode: "CASHIER",
+        ...(mayEnablePayments && allowCashierPayments ? { allowCashierPayments: true } : {}),
       });
       if (
         generation.current !== requestGeneration ||
@@ -100,6 +105,16 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
         return;
       setQr(issued);
     });
+  }
+
+  async function copyLink() {
+    if (!qr?.link || Date.parse(qr.expiresAt) <= Date.now()) return;
+    try {
+      await navigator.clipboard.writeText(qr.link);
+      setMessage("Enlace copiado. Abrilo en la otra PC e ingresá el PIN personal.");
+    } catch {
+      setMessage("No se pudo copiar el enlace. Revisá el acceso al portapapeles.");
+    }
   }
 
   const ready =
@@ -116,13 +131,15 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
         open={open}
         onClose={close}
         closeDisabled={false}
-        title="Vincular teléfono de caja"
+        title="Vincular teléfono u otra PC"
       >
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            Elegí quién va a tomar pedidos. Al escanear el QR deberá ingresar su
-            PIN personal. El acceso termina al cerrar el turno y no habilita
-            cobros.
+            Elegí quién va a tomar pedidos. Escaneá el QR desde el teléfono o
+            copiá el enlace para abrirlo en otra PC. El enlace es de un solo uso
+            y requiere el PIN personal. El acceso termina al cerrar el turno.
+            Si habilitás cobros, podrá cobrar con uno o varios medios, usar el QR de
+            Mercado Pago si está configurado y registrar devoluciones con PIN de autorización.
           </p>
           {isDemoMode && (
             <p role="status" className="rounded-lg bg-slate-100 p-3 text-sm">
@@ -170,6 +187,22 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
               Generar QR
             </Button>
           </div>
+          {mayEnablePayments && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={allowCashierPayments}
+                disabled={busy}
+                onChange={(event) => {
+                  generation.current += 1;
+                  setQr(null);
+                  setMessage("");
+                  setAllowCashierPayments(event.target.checked);
+                }}
+              />
+              Permitir cobros en esta caja
+            </label>
+          )}
           {qr && (
             <div className="w-fit rounded-xl border p-3 text-center">
               <img
@@ -179,17 +212,24 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
                 height="224"
                 alt="QR para vincular el Modo Cajero móvil"
               />
-              <p className="text-xs">
-                Escaneá el QR e ingresá tu PIN. Vence a las{" "}
+              <p className="my-2 text-xs">
+                La invitación vence a las{" "}
                 {new Date(qr.expiresAt).toLocaleTimeString("es-AR", {
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
                 .
               </p>
-              <Button variant="secondary" onClick={() => setQr(null)}>
-                Ocultar QR
-              </Button>
+              <div className="flex flex-wrap justify-center gap-2">
+                {qr.link && (
+                  <Button variant="secondary" onClick={() => void copyLink()}>
+                    Copiar enlace para otra PC
+                  </Button>
+                )}
+                <Button variant="secondary" onClick={() => setQr(null)}>
+                  Ocultar QR
+                </Button>
+              </div>
             </div>
           )}
           <div className="space-y-2">
@@ -202,7 +242,7 @@ export function CashierDeskPanel({ data }: { data: BootstrapDto }) {
                 key={session.id}
                 className="flex items-center justify-between gap-3 text-sm"
               >
-                <span>{session.name} · hasta el cierre del turno</span>
+                <span>{session.name} · {session.allowCashierPayments ? "Pedidos y cobros" : "Sólo pedidos"} · hasta el cierre del turno</span>
                 <Button
                   variant="secondary"
                   disabled={busy}

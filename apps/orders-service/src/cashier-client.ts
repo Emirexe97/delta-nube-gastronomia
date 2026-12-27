@@ -55,6 +55,8 @@ export const cashierClient = String.raw`
     modifiers = [],
     menuRequest;
   let current = null,
+    dining = null,
+    checkout = null,
     customer = null,
     dirty = false,
     saving = false,
@@ -74,6 +76,8 @@ export const cashierClient = String.raw`
     clearTimeout(auto);
     token = null;
     state = null;
+    dining = null;
+    checkout = null;
     pending = null;
     save(sessionKey, null);
     save(operationKey, null);
@@ -135,13 +139,17 @@ export const cashierClient = String.raw`
       unauthenticated('El acceso ya no está disponible. Escaneá un QR nuevo en caja.');
       return;
     }
-    el('connection').textContent = error.code === 'rejected' ? 'Conectado' : 'Revisá la conexión';
+    if (!error.local) el('connection').textContent = error.code === 'rejected' ? 'Conectado' : 'Revisá la conexión';
     if (!state) {
       el('retry').hidden = false;
       say('No pudimos conectar con caja. Volvé a intentar.', 'warn', 'pairMessage');
       return;
     }
-    const text = pending
+    const text = pending?.params.action === 'REFUND'
+      ? 'Devolución sin verificar. No la repitas. Verificá el último cambio con la caja.'
+      : pending?.params.action === 'COLLECT'
+      ? 'Cobro sin verificar. No vuelvas a cobrar este pedido. Verificá el último cambio con la caja.'
+      : pending
       ? 'Falta verificar el último cambio. Consultalo antes de seguir.'
       : error.code === 'rejected' || error.local
         ? error.message
@@ -212,6 +220,16 @@ export const cashierClient = String.raw`
   el('retry').onclick = connect;
   async function refresh() {
     const generation = ++serial;
+    if (dining) {
+      const latest = await rpc('cashier.getTables');
+      if (generation !== serial || !dining) return;
+      el('connection').textContent = 'Conectado';
+      if (JSON.stringify(latest) !== JSON.stringify(dining.room)) {
+        dining.room = latest;
+        renderTables();
+      }
+      return;
+    }
     const first = await rpc('cashier.getState', { offset: 0 });
     let next = first.nextOffset;
     while (next != null) {
@@ -227,7 +245,9 @@ export const cashierClient = String.raw`
     el('pairing').hidden = true;
     el('connection').textContent = 'Conectado';
     el('cashierName').textContent = 'Bandeja · ' + state.cashier.name;
-    el('expiry').textContent = state.cashier.name + ' · Hasta el cierre de caja';
+    el('tabTables').hidden = !state.diningRoom;
+    el('refundOpen').hidden = !state.canCollect;
+    el('expiry').textContent = state.cashier.name + (state.canCollect ? ' · Pedidos y cobros' : ' · Sólo pedidos') + ' · Hasta el cierre de caja';
     renderBoard();
     if (!saving && !autoTask && !pending && current) {
       const row = byId(current.id);
@@ -292,7 +312,9 @@ export const cashierClient = String.raw`
                   ? button('CLAIM', 'Tomar pedido')
                   : '') +
               '</div>'
-            : '') +
+            : state.canCollect && order.balanceMinor > 0
+              ? '<div class="actions">' + button('COLLECT', 'Cobrar · ' + money(order.balanceMinor)) + '</div>'
+              : state.canCollect && order.balanceMinor === 0 ? '<span class="pill">Sin saldo pendiente</span>' : '') +
           '</article>'
         );
       })
@@ -301,12 +323,17 @@ export const cashierClient = String.raw`
   }
   // Only the same command may be retried after a timeout. The POS owns the
   // receipt and print job. Refreshing a page never resends mutations.
-  async function deliver(returnReceipt = false) {
+  async function deliver(returnReceipt = false, authorizerPin) {
     const job = pending;
     let result;
     try {
-      result = await rpc('cashier.command', job.params);
+      result = await rpc('cashier.command', authorizerPin ? { ...job.params, authorizerPin } : job.params);
     } catch (e) {
+      if (job.params.action === 'REFUND' && e.code === 'rate_limited' && authorizerPin) {
+        pending = null;
+        save(operationKey, null);
+        throw problem('Demasiados intentos de autorización. Esperá un minuto antes de volver a ingresar el PIN.');
+      }
       if (['rejected', 'invalid_request', 'invalid_batch'].includes(e.code)) {
         pending = null;
         save(operationKey, null);
@@ -314,16 +341,19 @@ export const cashierClient = String.raw`
       }
       throw e;
     }
+    // A confirmed receipt must not depend on a second successful network read.
+    const standalone = ['TABLE_BATCH', 'COLLECT', 'REFUND'].includes(job.params.action);
+    el('connection').textContent = 'Conectado';
     if (result.order && result.order.id === result.orderId) {
       const index = state.orders.findIndex((o) => o.id === result.orderId);
       if (index >= 0) state.orders[index] = result.order;
       else state.orders.unshift(result.order);
       renderBoard();
-    } else await refresh();
+    } else if (!standalone) await refresh();
     pending = null;
     save(operationKey, null);
     el('recover').hidden = true;
-    return returnReceipt ? result : byId(result.orderId);
+    return returnReceipt || standalone ? result : byId(result.orderId);
   }
   async function command(action, fields = {}, order = current) {
     if (pending) throw problem('Primero verificá la operación anterior.');
@@ -333,6 +363,8 @@ export const cashierClient = String.raw`
       ...fields,
       ...(order ? { orderId: order.id, revision: order.intake.revision } : {}),
     };
+    if (action === 'TABLE_BATCH' && new Blob([JSON.stringify(params)]).size > 60 * 1024)
+      throw problem('La tanda es muy grande. Mandala en dos partes.');
     pending = { params, shift: state.cashSessionId, operator: state.cashier.id };
     // CREATE initially sends only type/channel. Keep the unsent fields in
     // this tab until the POS acknowledges the draft, even across a reload.
@@ -373,6 +405,12 @@ export const cashierClient = String.raw`
       if (!pending) return;
       const job = pending;
       const order = await deliver();
+      if (job.params.action === 'COLLECT') return finishCollection(order);
+      if (job.params.action === 'REFUND') return finishRefund(order);
+      if (job.params.action === 'TABLE_BATCH') {
+        finishTable(order, job.params.print);
+        return;
+      }
       if (job.form) {
         // A replay can return the current summary, not the original revision.
         // Never restore local input over a handoff or a later edit.
@@ -393,6 +431,7 @@ export const cashierClient = String.raw`
     if (!button) return;
     const order = state.orders[Number(button.dataset.order)];
     const action = button.dataset.action;
+    if (action === 'COLLECT') return openCheckout(order.id);
     if (action === 'OPEN' && order.intake.state !== 'WAITING') return run(() => open(order));
     if (action === 'RELEASE' && !confirm('¿Dejar este pedido disponible para otra persona?')) return;
     run(async () => {
@@ -405,13 +444,16 @@ export const cashierClient = String.raw`
   };
   function board() {
     current = null;
+    dining = null;
     customer = null;
     dirty = false;
     clearTimeout(auto);
     el('composer').hidden = true;
+    el('composer').classList.remove('dining');
     el('inbox').hidden = el('newBar').hidden = false;
     el('tabNew').textContent = 'Nuevo pedido';
     el('tabNew').classList.remove('active');
+    el('tabTables').classList.remove('active');
     el('tabInbox').classList.add('active');
     if (el('itemDialog').open) el('itemDialog').close();
     window.scrollTo(0, 0);
@@ -428,6 +470,12 @@ export const cashierClient = String.raw`
   }
   function open(order, unsaved) {
     if (order && !order.intake.mine) return board();
+    dining = null;
+    el('composer').classList.remove('dining');
+    el('tabTables').classList.remove('active');
+    el('tablePanel').hidden = true;
+    el('customerPanel').hidden = false;
+    showTicket(true);
     say('');
     current = order || null;
     dirty = !!unsaved;
@@ -551,17 +599,432 @@ export const cashierClient = String.raw`
       board();
       say('Borrador guardado. Podés retomarlo desde la bandeja.');
     });
+  async function leaveComposer() {
+    if (dining) return !dining.items.length || confirm('¿Salir sin enviar los productos de esta mesa?');
+    if (!el('composer').hidden) await persist();
+    return true;
+  }
   el('tabInbox').onclick = () =>
     run(async () => {
-      if (!el('composer').hidden) await persist();
+      if (!(await leaveComposer())) return;
+      const wasDining = !!dining;
       board();
+      if (wasDining) await refresh();
     });
   el('tabNew').onclick = el('startOrder').onclick = () =>
     run(async () => {
-      if (!el('composer').hidden) await persist();
+      if (!(await leaveComposer())) return;
       open();
     });
   el('refresh').onclick = () => run(refresh);
+
+  // A round stays local until confirmation. Never open an empty table or
+  // turn a customer's delivery draft into a dining order.
+  el('tabTables').onclick = () =>
+    run(async () => {
+      if (dining) return el('tablePanel').scrollIntoView({ block: 'center' });
+      if (!el('composer').hidden) await persist();
+      const room = await rpc('cashier.getTables');
+      board();
+      el('connection').textContent = 'Conectado';
+      dining = { room, table: null, waiterId: '', items: [] };
+      el('composer').classList.add('dining');
+      el('inbox').hidden = el('newBar').hidden = el('customerPanel').hidden = true;
+      el('composer').hidden = el('tablePanel').hidden = false;
+      el('tabInbox').classList.remove('active');
+      el('tabTables').classList.add('active');
+      el('search').value = '';
+      shown = 10;
+      renderTables();
+      renderProducts();
+      void loadMenu().catch(failure);
+    });
+  function showTicket(visible) {
+    el('menuPanel').hidden = el('ticketPanel').hidden = el('ticketActions').hidden = !visible;
+    el('goCustomer').parentElement.hidden = !visible;
+    el('goCustomer').textContent = dining ? 'Mesa' : 'Cliente';
+  }
+  const tableName = (t) => 'Mesa ' + t.number + (t.name && t.name !== 'Mesa ' + t.number ? ' · ' + t.name : '');
+  function renderTables() {
+    const { room, table, waiterId, items } = dining;
+    const waiter = room.waiters.find(w => w.id === waiterId);
+    const live = room.tables.find(t => t.id === table?.id);
+    const stale = table && ((!live?.available && !live?.chargeOrderId) || live.orderId !== table.orderId ||
+      live.chargeOrderId !== table.chargeOrderId ||
+      live.version !== table.version || live.waiterUserId !== table.waiterUserId || (waiterId && !waiter));
+    const target = el('table'), owner = el('waiter');
+    target.innerHTML = '<option value="">Elegí una mesa</option>';
+    for (const t of room.tables) {
+      const status = t.paid ? 'Pagada' : !t.available ? (t.chargeOrderId ? 'Sólo cobro' : 'Ver en caja') : t.orderId
+        ? room.waiters.find(w => w.id === t.waiterUserId)?.name : 'Libre';
+      const option = new Option(tableName(t) + ' · ' + status, t.id);
+      option.disabled = !t.available && !t.chargeOrderId;
+      target.add(option);
+    }
+    target.value = stale ? '' : table?.id || '';
+    owner.innerHTML = '<option value="">Elegí un mozo</option>';
+    for (const w of room.waiters)
+      owner.add(new Option(w.name + (w.staffNumber ? ' · N.º ' + w.staffNumber : ''), w.id));
+    owner.value = stale ? '' : waiterId;
+    owner.disabled = !table?.available || !!stale || !!table.orderId;
+    dining.ready = !!table?.available && !stale && !!waiter;
+    el('chargeTable').hidden = !table?.chargeOrderId || !!stale || !!items.length;
+    el('chargeTable').textContent = table ? 'Cobrar mesa ' + table.number : 'Cobrar mesa';
+    dining.target = dining.ready ? tableName(table) + ' · ' + waiter.name : '';
+    el('tableHint').className = stale ? 'status warn' : 'muted';
+    el('tableHint').textContent = !room.tables.length ? 'No hay mesas activas en Salón.'
+      : stale ? tableName(table) + ' cambió. Volvé a elegir la mesa y revisá la tanda antes de enviarla.'
+      : table?.chargeOrderId && !table.available ? 'Podés cobrar esta mesa. Para modificarla, revisala en la caja principal.'
+      : !room.waiters.length ? 'No hay mozos activos. Pedí que los habiliten en caja.'
+      : !table ? 'Elegí una mesa libre o agregá productos a una abierta.'
+      : table.orderId ? 'Atiende ' + waiter.name + ' · Consumo actual: ' + money(table.totalMinor) + '. Se suma sólo lo nuevo.'
+      : !waiter ? 'Elegí a nombre de quién abrir la mesa.'
+      : 'La mesa se abrirá a nombre de ' + waiter.name + ' al confirmar.';
+    showTicket(dining.ready || !!items.length);
+    renderDraft();
+  }
+  el('refreshTables').onclick = () => run(refresh);
+  el('table').onchange = () => {
+    const next = dining.room.tables.find(t => t.id === value('table') && (t.available || t.chargeOrderId));
+    if (dining.items.length && !next?.available) {
+      renderTables();
+      return;
+    }
+    if (!dining.items.length || (next && confirm('¿Usar los productos cargados para ' + tableName(next) + '?'))) {
+      dining.table = next || null;
+      dining.waiterId = next?.waiterUserId || '';
+    }
+    renderTables();
+  };
+  el('waiter').onchange = () => {
+    dining.waiterId = value('waiter');
+    renderTables();
+  };
+  function addTableItem(input) {
+    if (dining.items.length >= 80) throw problem('Confirmá esta tanda antes de sumar más productos.');
+    const p = catalogItem;
+    let name = p.name, unit = price(p);
+    if (input.secondProductId) {
+      const second = menu.find(x => x.id === input.secondProductId);
+      name += ' / ' + second.name;
+      unit = p.halfPricing === 'MOST_EXPENSIVE' ? Math.max(unit, price(second)) : Math.round((unit + price(second)) / 2);
+    }
+    function extras(ids = [], count = 1) {
+      for (const key of ids) {
+        const m = modifiers.find(x => x.id === key);
+        name += ' + ' + m.name;
+        unit += m.priceMinor * count;
+      }
+    }
+    extras(input.modifierIds);
+    for (const selection of input.selections || []) {
+      const slot = p.comboDefinition.slots.find(s => s.id === selection.slotId);
+      const chosen = menu.find(x => x.id === selection.productId);
+      if (!chosen) throw problem('Revisá las opciones disponibles del combo.');
+      name += ' · ' + slot.quantity + ' × ' + chosen.name;
+      extras(selection.modifierIds, slot.quantity);
+    }
+    dining.items.push({ input, productNameSnapshot: name, notes: input.notes,
+      quantity: input.quantity, lineTotalMinor: unit * input.quantity });
+  }
+  function finishTable(receipt, print) {
+    const target = dining?.target;
+    board();
+    const message = receipt.printJobId ? 'Tanda confirmada. Revisá la impresión en caja.'
+      : print ? 'Tanda confirmada sin productos para imprimir en cocina.' : 'Tanda confirmada sin imprimir.';
+    say(target ? target + '. ' + message : message);
+  }
+  async function confirmTable(print) {
+    if (!dining.ready || !dining.items.length) throw problem('Revisá la mesa, el mozo y los productos.');
+    const { table, waiterId, items } = dining;
+    const receipt = await command('TABLE_BATCH', {
+      tableId: table.id, waiterUserId: waiterId, expectedOrderId: table.orderId,
+      expectedVersion: table.version, lines: items.map(i => i.input), print,
+    }, null);
+    finishTable(receipt, print);
+  }
+
+  el('chargeTable').onclick = () => {
+    if (dining?.table?.chargeOrderId && !dining.items.length) openCheckout(dining.table.chargeOrderId);
+  };
+  const parseMinor = (raw) => {
+    if (!/^\d+(?:[.,]\d{1,2})?$/.test(raw)) return null;
+    const [whole, cents = ''] = raw.split(/[.,]/);
+    const n = Number(whole) * 100 + Number(cents.padEnd(2, '0'));
+    return Number.isSafeInteger(n) ? n : null;
+  };
+  let qrIntent = null, qrTimer, qrBusy = false;
+  const manualMethods = () => checkout.methods.filter(m => m.code !== 'MP_QR');
+  function addPart() {
+    const row = document.createElement('div');
+    row.className = 'line';
+    row.innerHTML = '<label>Medio<select data-part-method><option value="">Elegí un medio</option></select></label>' +
+      '<label>Importe (pesos)<input data-part-amount inputmode="decimal" maxlength="15"></label>' +
+      '<button type="button" class="secondary" data-remove-part>Quitar</button>';
+    for (const m of manualMethods()) row.querySelector('select').add(new Option(m.name, m.code));
+    el('mixedParts').append(row);
+  }
+  function parts() {
+    return Array.from(el('mixedParts').querySelectorAll('.line')).map(row => ({
+      methodCode: row.querySelector('select').value,
+      amountMinor: parseMinor(row.querySelector('input').value.trim()),
+    }));
+  }
+  function updateTender() {
+    if (!checkout) return;
+    const qr = value('paymentMode') === 'QR';
+    el('manualPayment').hidden = el('submitPayment').hidden = qr;
+    el('qrPanel').hidden = !qr;
+    if (qr) return;
+    const mixed = value('paymentMode') === 'MIXED';
+    const code = value('paymentMethod'), list = parts();
+    const cash = mixed ? list.find(p => p.methodCode === 'CASH') : code === 'CASH';
+    el('singlePayment').hidden = mixed;
+    el('mixedParts').hidden = !mixed;
+    el('addPart').hidden = !mixed || list.length >= Math.min(8, manualMethods().length);
+    el('cashTender').hidden = !cash;
+    const cashAmount = mixed ? cash?.amountMinor : checkout.balanceMinor;
+    const raw = value('cashReceived');
+    const received = raw ? parseMinor(raw) : cashAmount;
+    const sum = list.reduce((n,p) => n + (p.amountMinor || 0), 0);
+    const invalidParts = mixed && (list.length < 2 || list.length > 8 ||
+      list.some(p => !p.methodCode || !p.amountMinor || p.amountMinor < 0) ||
+      new Set(list.map(p => p.methodCode)).size !== list.length || sum !== checkout.balanceMinor);
+    const invalidCash = !!cash && (received === null || !cashAmount || received < cashAmount);
+    el('submitPayment').disabled = (!mixed && !code) || invalidParts || invalidCash || !manualMethods().length;
+    const hint = mixed && invalidParts ? 'Elegí medios distintos e importes positivos. ' +
+      (sum <= checkout.balanceMinor ? 'Faltan ' + money(checkout.balanceMinor - sum) : 'Sobran ' + money(sum - checkout.balanceMinor))
+      : invalidCash ? 'El efectivo recibido no alcanza o no es válido.'
+      : cash ? 'Vuelto: ' + money(received - cashAmount) + (mixed ? ' · Verificá los demás pagos antes de confirmar.' : '')
+      : 'Confirmá sólo si ya recibiste el pago. Este botón no procesa la operación en el banco.';
+    say(hint, invalidParts || invalidCash ? 'warn' : '', 'paymentHint');
+  }
+  function renderQr(intent) {
+    qrIntent = intent;
+    const active = !!intent && ['CREATING','PENDING'].includes(intent.state);
+    const image = intent?.qrImage;
+    el('qrImage').hidden = !image || !/^data:image\/png;base64,/.test(image);
+    if (!el('qrImage').hidden) el('qrImage').src = image;
+    else el('qrImage').removeAttribute('src');
+    el('qrStatus').textContent = intent ? ({
+      CREATING: 'Verificando la creación del QR…', PENDING: 'Esperando pago…',
+      PAID: 'Pago confirmado en caja · ' + money(intent.amountMinor),
+      TEST_APPROVED: 'Prueba aprobada. No se movió dinero.', CANCELED: 'QR cancelado.',
+      EXPIRED: 'QR vencido.', REJECTED: 'Pago rechazado.',
+    }[intent.state] || 'Verificá el cobro en caja.') : '';
+    el('qrStart').hidden = !!intent;
+    el('qrCheck').hidden = !active;
+    el('qrCancel').hidden = !active || intent.state === 'CREATING';
+    el('paymentMode').disabled = active || intent?.state === 'PAID';
+    if (intent?.state === 'PAID') {
+      el('checkoutBalance').textContent = money(0);
+      el('checkoutPaid').textContent = 'Pagado ' + money(checkout.totalMinor);
+      const row = byId(checkout.orderId);
+      if (row) row.balanceMinor = 0;
+      renderBoard();
+    }
+    updateTender();
+  }
+  function queueQrCheck() {
+    clearTimeout(qrTimer);
+    if (el('checkoutDialog').open && qrIntent && ['CREATING','PENDING'].includes(qrIntent.state))
+      qrTimer = setTimeout(() => qrAction('CHECK'), 3000);
+  }
+  async function qrAction(action) {
+    if (!checkout || qrBusy || pending || !el('checkoutDialog').open || value('paymentMode') !== 'QR') return;
+    if (action === 'START' ? (qrIntent || !checkout.qrMode) : !qrIntent) return;
+    const currentCheckout = checkout;
+    const { orderId, version, balanceMinor, qrMode } = checkout;
+    const controls = ['qrStart','qrCheck','qrCancel','cancelPayment'];
+    qrBusy = true;
+    clearTimeout(qrTimer);
+    for (const b of controls) el(b).disabled = true;
+    el('paymentMode').disabled = true;
+    if (action === 'START') el('qrStatus').textContent = 'Generando QR…';
+    if (action === 'CANCEL') el('qrImage').hidden = true;
+    try {
+      const params = action === 'START'
+        ? { action, orderId, expectedVersion: version, expectedBalanceMinor: balanceMinor, test: qrMode === 'TEST' }
+        : { action, orderId, intentId: qrIntent.id };
+      const result = await rpc('cashier.qr', params);
+      if (checkout === currentCheckout) renderQr(result);
+    } catch (error) {
+      if (checkout !== currentCheckout) return;
+      if (error.status === 401 || ['unauthorized','session_revoked'].includes(error.code)) return failure(error);
+      el('qrStatus').textContent = 'Sin confirmación. No vuelvas a cobrar. Consultá el mismo QR o revisalo en la PC principal.';
+      if (action === 'START') {
+        // A lost response may hide a reservation. Never resubmit START or
+        // replace the reviewed order with a new balance behind the dialog.
+        el('qrStart').hidden = true;
+        try {
+          const data = await rpc('cashier.getCheckout', { orderId });
+          if (checkout !== currentCheckout) return;
+          if (data.activeQrId && data.version === version && data.balanceMinor === balanceMinor) {
+            renderQr({ id: data.activeQrId, state: 'CREATING' });
+            return;
+          }
+        } catch { /* Reopen the order to reconcile with the POS. */ }
+        el('qrStatus').textContent = 'No se confirmó el inicio. Cerrá y revisá el pedido en caja antes de volver a cobrar.';
+      }
+    } finally {
+      qrBusy = false;
+      for (const b of controls) el(b).disabled = false;
+      queueQrCheck();
+    }
+  }
+  function openCheckout(orderId) {
+    run(async () => {
+      const data = await rpc('cashier.getCheckout', { orderId });
+      if (!data.methods.length && !data.qrMode && !data.activeQrId) throw problem('No hay medios de pago habilitados para este puesto.');
+      checkout = data;
+      qrIntent = null;
+      const subject = data.type === 'DINE_IN' ? 'Mesa ' + data.tableNumber : data.type === 'DELIVERY' ? 'Envío' : 'Retiro';
+      el('checkoutTitle').textContent = [subject, '#' + data.number, data.waiterName || data.customerName].filter(Boolean).join(' · ');
+      el('checkoutItems').innerHTML = data.items.map(i =>
+        '<div class="line row spread"><span>' + i.quantity + ' × ' + esc(i.name) + '</span><span>' +
+        money(i.amountMinor) + '</span></div>').join('');
+      el('checkoutPaid').textContent = 'Total ' + money(data.totalMinor) + ' · Pagado ' + money(data.paidMinor);
+      el('checkoutBalance').textContent = money(data.balanceMinor);
+      el('paymentMethod').innerHTML = '<option value="">Elegí el medio de pago</option>';
+      for (const method of manualMethods()) el('paymentMethod').add(new Option(method.name, method.code));
+      const qrOption = el('paymentMode').querySelector('[value="QR"]');
+      qrOption.disabled = qrOption.hidden = !data.qrMode && !data.activeQrId;
+      el('paymentMode').querySelector('[value="SINGLE"]').disabled = !manualMethods().length;
+      el('paymentMode').value = data.activeQrId || !manualMethods().length ? 'QR' : 'SINGLE';
+      el('paymentMode').querySelector('[value="MIXED"]').disabled = manualMethods().length < 2;
+      el('mixedParts').innerHTML = '';
+      addPart(); addPart();
+      el('cashReceived').value = '';
+      el('qrNotice').textContent = data.qrMode === 'TEST' ? 'Mercado Pago · Modo de prueba: no mueve dinero.' : 'Mercado Pago · Modo real. Esperá la confirmación. Cerrar esta ventana no cancela el QR.';
+      renderQr(data.activeQrId ? { id: data.activeQrId, state: 'CREATING' } : null);
+      el('checkoutDialog').showModal();
+      if (data.activeQrId) await qrAction('CHECK');
+    });
+  }
+  el('paymentMode').onchange = () => { el('cashReceived').value = ''; updateTender(); };
+  el('paymentMethod').onchange = updateTender;
+  el('cashReceived').oninput = updateTender;
+  el('mixedParts').oninput = el('mixedParts').onchange = updateTender;
+  el('mixedParts').onclick = e => {
+    const b = e.target.closest('[data-remove-part]');
+    if (b && parts().length > 2) { b.parentElement.remove(); updateTender(); }
+  };
+  el('addPart').onclick = () => { if (checkout && parts().length < Math.min(8, manualMethods().length)) { addPart(); updateTender(); } };
+  el('qrStart').onclick = () => qrAction('START');
+  el('qrCheck').onclick = () => qrAction('CHECK');
+  el('qrCancel').onclick = () => { if (confirm('¿Cancelar este QR?')) qrAction('CANCEL'); };
+  el('checkoutDialog').onclose = () => { clearTimeout(qrTimer); checkout = null; qrIntent = null; };
+  el('checkoutDialog').addEventListener('cancel', e => { if (qrBusy) e.preventDefault(); });
+  el('cancelPayment').onclick = () => { if (!qrBusy) el('checkoutDialog').close(); };
+  el('submitPayment').onclick = () => {
+    if (!checkout || saving || pending || qrBusy || !el('checkoutDialog').open) return;
+    updateTender();
+    if (el('submitPayment').disabled || el('submitPayment').hidden) return;
+    const mixed = value('paymentMode') === 'MIXED';
+    const list = parts(), code = value('paymentMethod');
+    const cash = mixed ? list.some(p => p.methodCode === 'CASH') : code === 'CASH';
+    const received = value('cashReceived') ? parseMinor(value('cashReceived')) : null;
+    const fields = {
+      orderId: checkout.orderId, expectedVersion: checkout.version, expectedBalanceMinor: checkout.balanceMinor,
+      ...(mixed ? { parts: list } : { methodCode: code }),
+      ...(cash ? { receivedMinor: received ?? (mixed ? list.find(p => p.methodCode === 'CASH').amountMinor : checkout.balanceMinor) } : {}),
+    };
+    el('checkoutDialog').close();
+    run(async () => {
+      say('Registrando el cobro en caja…');
+      finishCollection(await command('COLLECT', fields, null));
+    });
+  };
+  function finishCollection(receipt) {
+    const payment = receipt.payment;
+    const row = byId(receipt.orderId);
+    if (row) row.balanceMinor = 0;
+    board();
+    renderBoard();
+    say('Cobro confirmado · Pedido #' + payment.number + ' · ' + money(payment.amountMinor) + ' · ' +
+      payment.method + (payment.changeMinor ? ' · Vuelto: ' + money(payment.changeMinor) : ''));
+  }
+
+  let refundRows = [], refundNext = null, refundBusy = false;
+  function selectedRefund() {
+    const selected = value('refundPayments');
+    return selected ? refundRows[Number(selected)] : null;
+  }
+  function updateRefund(fill = false) {
+    const row = selectedRefund();
+    if (fill) el('refundAmount').value = row ? (row.refundableMinor / 100).toFixed(2) : '';
+    const amount = parseMinor(value('refundAmount'));
+    const valid = row && amount > 0 && amount <= row.refundableMinor &&
+      value('refundReason').length >= 3 && value('refundReason').length <= 250 &&
+      /^\d{4,8}$/.test(value('refundPin'));
+    el('refundSubmit').disabled = !valid || refundBusy || saving || !!pending;
+    say(row ? 'Disponible: ' + money(row.refundableMinor) : refundRows.length ? 'Elegí el pago que querés devolver.' :
+      'No hay pagos disponibles para devolver.', '', 'refundHint');
+  }
+  async function loadRefunds(offset) {
+    const page = await rpc('cashier.getRefunds', { offset });
+    if (offset === 0) {
+      refundRows = [];
+      el('refundPayments').innerHTML = '<option value="">Elegí un pago del turno</option>';
+    }
+    const previous = refundRows.length;
+    refundRows.push(...page.payments);
+    page.payments.forEach((p, i) => {
+      el('refundPayments').add(new Option('#' + p.number + ' · ' + (p.customerName || (p.tableNumber ? 'Mesa ' + p.tableNumber : 'Pedido')) +
+        ' · ' + p.method + ' · ' + money(p.refundableMinor), String(previous + i)));
+    });
+    refundNext = page.nextOffset;
+    el('refundMore').hidden = refundNext == null;
+    updateRefund(offset === 0);
+  }
+  el('refundOpen').onclick = () => run(async () => {
+    el('refundPin').value = el('refundReason').value = '';
+    await loadRefunds(0);
+    el('refundDialog').showModal();
+  });
+  el('refundMore').onclick = () => run(async () => {
+    if (refundNext != null) await loadRefunds(refundNext);
+  });
+  el('refundPayments').onchange = () => {
+    el('refundPin').value = el('refundReason').value = '';
+    updateRefund(true);
+  };
+  for (const name of ['refundAmount','refundReason','refundPin']) el(name).oninput = () => {
+    if (name !== 'refundPin') el('refundPin').value = '';
+    updateRefund();
+  };
+  el('refundClose').onclick = () => { if (!refundBusy) el('refundDialog').close(); };
+  el('refundDialog').addEventListener('cancel', e => { if (refundBusy) e.preventDefault(); });
+  el('refundDialog').onclose = () => { el('refundPin').value = ''; };
+  el('refundSubmit').onclick = () => {
+    if (saving || pending || refundBusy) return;
+    updateRefund();
+    if (el('refundSubmit').disabled) return;
+    const row = selectedRefund();
+    const pin = value('refundPin');
+    el('refundPin').value = '';
+    const params = {
+      requestId: id(), action: 'REFUND', orderId: row.orderId, expectedVersion: row.version,
+      paymentId: row.paymentId, expectedRefundableMinor: row.refundableMinor,
+      amountMinor: parseMinor(value('refundAmount')), reason: value('refundReason'),
+    };
+    refundBusy = true;
+    el('refundDialog').close();
+    run(async () => {
+      // Persist only the replayable command; the PIN exists solely for this first attempt.
+      pending = { params, shift: state.cashSessionId, operator: state.cashier.id };
+      save(operationKey, pending);
+      try { finishRefund(await deliver(true, pin)); }
+      finally { refundBusy = false; }
+    });
+  };
+  function finishRefund(receipt) {
+    const refund = receipt.refund;
+    board();
+    say('Devolución registrada · Pedido #' + refund.number + ' · ' + money(refund.amountMinor) +
+      ' · ' + refund.method + '. No se realizó un reintegro electrónico.');
+    void refresh().catch(() => {});
+  }
 
   function repeatOptions(c, i) {
     if (current || !c.orders.length) return '';
@@ -718,7 +1181,7 @@ export const cashierClient = String.raw`
       menuRequest = null;
     }
   }
-  const price = (p) => (value('type') === 'DELIVERY' ? p.deliveryPriceMinor : p.priceMinor);
+  const price = (p) => dining ? p.salonPriceMinor : value('type') === 'DELIVERY' ? p.deliveryPriceMinor : p.priceMinor;
   const normalize = (s) =>
     s
       .normalize('NFD')
@@ -835,6 +1298,12 @@ export const cashierClient = String.raw`
         }));
       const extras = checked(el('itemModifiers'));
       if (extras.length) input.modifierIds = extras;
+      if (dining) {
+        addTableItem(input);
+        el('itemDialog').close();
+        renderTables();
+        return;
+      }
       await persist(true);
       current = await command('ADD', input);
       el('itemDialog').close();
@@ -844,10 +1313,18 @@ export const cashierClient = String.raw`
   function renderDraft() {
     el('composeTitle').textContent = current ? 'Pedido #' + current.number : 'Nuevo pedido';
     el('tabNew').textContent = current ? '＋ Otro pedido' : 'Nuevo pedido';
-    el('discard').hidden = !current;
-    el('total').textContent = money(current?.totalMinor || 0);
-    el('goTicket').textContent = 'Pedido · ' + money(current?.totalMinor || 0);
-    const items = current?.items || [];
+    const items = dining?.items || current?.items || [];
+    const total = dining ? items.reduce((sum, i) => sum + i.lineTotalMinor, 0) : current?.totalMinor || 0;
+    el('discard').hidden = dining ? !items.length : !current;
+    el('discard').textContent = dining ? 'Descartar tanda' : 'Descartar pedido';
+    el('ticketTitle').textContent = dining ? 'Tanda · Estimado' : 'Pedido';
+    el('roundTarget').hidden = !dining;
+    el('roundTarget').textContent = dining?.target || 'Revisá la mesa y el mozo antes de enviar.';
+    el('total').textContent = money(total);
+    el('goTicket').textContent = (dining ? 'Tanda' : 'Pedido') + ' · ' + money(total);
+    el('confirmOnly').textContent = dining ? (dining.table?.orderId ? 'Agregar a la mesa' : 'Abrir mesa') : 'Confirmar pedido';
+    el('confirmPrint').hidden = !!dining && !dining.room.canPrint;
+    el('confirmPrint').textContent = dining ? 'Confirmar e imprimir tanda' : 'Confirmar e imprimir comanda';
     el('draft').innerHTML =
       items
         .map(
@@ -868,11 +1345,17 @@ export const cashierClient = String.raw`
             '</div>',
         )
         .join('') || 'Todavía no agregaste productos.';
-    el('confirmOnly').disabled = el('confirmPrint').disabled = !items.length;
+    el('confirmOnly').disabled = el('confirmPrint').disabled = !items.length || (!!dining && !dining.ready);
     el('draft').onclick = (event) => {
       const button = event.target.closest('[data-remove]');
       if (!button) return;
-      const itemId = items[Number(button.dataset.remove)].id;
+      const index = Number(button.dataset.remove);
+      if (dining) {
+        items.splice(index, 1);
+        renderTables();
+        return;
+      }
+      const itemId = items[index].id;
       run(async () => {
         await persist();
         current = await command('REMOVE', { itemId });
@@ -882,6 +1365,7 @@ export const cashierClient = String.raw`
   }
   function confirmOrder(print) {
     run(async () => {
+      if (dining) return confirmTable(print);
       const data = details();
       if (!data.customerName || !data.customerPhone || (data.type === 'DELIVERY' && !data.deliveryAddress))
         throw problem('Completá nombre, teléfono y, para envíos, dirección.');
@@ -912,10 +1396,17 @@ export const cashierClient = String.raw`
     el('search').scrollIntoView({ block: 'center' });
     el('search').focus({ preventScroll: true });
   };
-  el('goCustomer').onclick = () => el('composeTitle').scrollIntoView({ block: 'center' });
+  el('goCustomer').onclick = () => el(dining ? 'tablePanel' : 'composeTitle').scrollIntoView({ block: 'center' });
   el('goTicket').onclick = () => el('draft').scrollIntoView({ block: 'center' });
   el('confirmPrint').onclick = () => confirmOrder(true);
   el('discard').onclick = () => {
+    if (dining) {
+      if (confirm('¿Descartar los productos de esta tanda sin modificar la mesa?')) {
+        dining.items = [];
+        renderTables();
+      }
+      return;
+    }
     if (current && confirm('¿Descartar el pedido #' + current.number + ' con todos sus productos?'))
       run(async () => {
         await command('DISCARD');
@@ -929,7 +1420,7 @@ export const cashierClient = String.raw`
     run(refresh);
   };
   el('logout').onclick = async () => {
-    if (!confirm('¿Desvincular este celular y dejar los borradores disponibles en caja?')) return;
+    if (!confirm('¿Desvincular este dispositivo y dejar los borradores disponibles en caja?')) return;
     try {
       await rpc('waiter.revoke');
       unauthenticated('Dispositivo desvinculado.');

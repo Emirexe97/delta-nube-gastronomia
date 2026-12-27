@@ -63,6 +63,30 @@ function quantity(value: unknown): number | undefined {
 function request() {
   return { idempotencyKey: randomUUID(), terminalId };
 }
+
+// Dining assignments belong only to an atomic table round. In particular,
+// CREATE, DETAILS and individual lines cannot change a table or its waiter.
+export function readCashierTableBatch(input: Payload) {
+  const { tableId, waiterUserId, ...batch } = input;
+  strict(batch, [
+    "action", "requestId", "expectedOrderId", "expectedVersion", "lines", "print",
+  ]);
+  const orderId = batch.expectedOrderId === null ? null : id(batch.expectedOrderId, "pedido");
+  if (orderId === null ? batch.expectedVersion !== null : !Number.isSafeInteger(batch.expectedVersion))
+    throw new Error("Actualizá la mesa antes de enviar.");
+  if (typeof batch.print !== "boolean" || !Array.isArray(batch.lines) ||
+      !batch.lines.length || batch.lines.length > 80)
+    throw new Error("Revisá la tanda de la mesa. Debe tener entre 1 y 80 productos.");
+  const lines = batch.lines.map(raw => {
+    const line = object(raw, "producto");
+    strict(line, ["productId", "quantity", "secondProductId", "selections", "modifierIds", "notes"]);
+    return { ...line, productId: id(line.productId, "producto") };
+  });
+  return {
+    tableId: id(tableId, "mesa"), waiterUserId: id(waiterUserId, "mozo"),
+    orderId, version: batch.expectedVersion, lines, print: batch.print,
+  };
+}
 function deliveryType(value: unknown): "TAKEAWAY" | "DELIVERY" {
   if (value !== "TAKEAWAY" && value !== "DELIVERY")
     throw new Error("El tipo de pedido no está permitido.");

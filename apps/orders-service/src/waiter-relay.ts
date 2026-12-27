@@ -37,6 +37,7 @@ type RelayRequest = {
   receiptConsumed?: boolean;
   receiptBytes?: number;
   readDelivered?: boolean;
+  qrCheck?: boolean;
   wake?: () => void;
 };
 type Challenge = { storeId: string; terminalId: string; expiresAt: number; invitationHash: string };
@@ -64,14 +65,19 @@ const QUEUE_TTL_MS = 120_000;
 const HEARTBEAT_TTL_MS = 15_000;
 const TERMINAL_STALE_MS = 15_000;
 const HEARTBEAT_STORE_LIMIT = 8;
+const REFUND_PIN_ATTEMPTS_PER_MINUTE = 5;
 const SESSION_TTL_MS = 8 * 60 * 60_000;
 const SESSION_LIMIT = 10_000;
 const SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const RPC_METHODS = new Set([
   "cashier.getState",
+  "cashier.getTables",
+  "cashier.getCheckout",
   "cashier.getMenu",
   "cashier.getCustomers",
+  "cashier.getRefunds",
+  "cashier.qr",
   "cashier.command",
   "waiter.getState",
   "waiter.heartbeat",
@@ -894,8 +900,19 @@ export class WaiterRelay {
         fail(400, "bad_request");
       if (b.error === undefined && b.result === undefined)
         fail(400, "bad_request");
-      if (b.error !== undefined) current.error = b.error as RelayError;
-      else {
+      if (b.error !== undefined) {
+        const params = current.params as Record<string, unknown> | null;
+        // A POS error may contain arbitrary text. Never relay it for a
+        // PIN-bearing refund, even if the terminal accidentally echoes a PIN.
+        const sensitive = current.method === "cashier.command" && params?.action === "REFUND" &&
+          Object.hasOwn(params, "authorizerPin");
+        const error = b.error as RelayError;
+        // Preserve session revocation and ambiguous outcomes: only a real
+        // rejection permits the browser to discard its pending command.
+        current.error = !sensitive ? error
+          : error.code === "rejected" ? { code: "rejected", message: "No se pudo autorizar la devolución. Revisá el PIN, el saldo y el pedido en caja." }
+          : { code: ["unauthorized", "session_revoked"].includes(error.code) ? error.code : "pos_unavailable" };
+      } else {
         current.result = b.result;
         if (current.kind === "rpc" && (current.method === "waiter.getState" || current.method === "cashier.getState") && current.sessionHash) {
           const state = b.result as { expiresAt?: unknown; validUntil?: unknown; cashSessionId?: unknown };
@@ -1025,9 +1042,24 @@ export class WaiterRelay {
       this.rate(`session:${s.hash}`, 60);
       if (b.method === "waiter.heartbeat" && !validHeartbeat(b.params))
         fail(400, "bad_request");
+      const params = b.params && typeof b.params === "object" && !Array.isArray(b.params)
+        ? b.params as Record<string, unknown> : undefined;
+      if (b.method === "cashier.qr" &&
+          (!params || typeof params.action !== "string" ||
+            !["START", "CHECK", "CANCEL"].includes(params.action)))
+        fail(400, "bad_request");
+      const refund = b.method === "cashier.command" && params?.action === "REFUND";
+      // The PIN authorizes delivery, not the business operation. Never keep
+      // even a PIN-derived digest in the idempotency index; a PIN-less retry
+      // must be able to retrieve the same receipt.
+      let hashParams = b.params;
+      if (refund && params) {
+        const { authorizerPin: _pin, ...business } = params;
+        hashParams = business;
+      }
       const dedupeKey = `${s.hash}:${b.requestId}`;
       const payloadHash = digest(
-        JSON.stringify({ method: b.method, params: b.params }),
+        JSON.stringify({ method: b.method, params: hashParams }),
       );
       const existing = this.byKey.get(dedupeKey);
       if (existing) {
@@ -1035,6 +1067,9 @@ export class WaiterRelay {
           fail(409, "idempotency_conflict");
         return (send(res, 202, { requestId: existing.id }), true);
       }
+      // Count only new PIN-bearing attempts, after idempotency lookup.
+      if (refund && params && Object.hasOwn(params, "authorizerPin"))
+        this.rate(`refund-pin:${s.hash}`, REFUND_PIN_ATTEMPTS_PER_MINUTE);
       if (b.method === "waiter.heartbeat") {
         const lastPoll = this.terminalPolls.get(JSON.stringify([s.value.storeId, s.value.terminalId]));
         if (lastPoll !== undefined && Date.now() - lastPoll > TERMINAL_STALE_MS) {
@@ -1071,6 +1106,7 @@ export class WaiterRelay {
         sessionHash: s.hash,
         dedupeKey,
         payloadHash,
+        ...(b.method === "cashier.qr" && params?.action === "CHECK" ? { qrCheck: true } : {}),
       });
       return (send(res, 202, { requestId: entry.id }), true);
     }
@@ -1089,7 +1125,8 @@ export class WaiterRelay {
         if (!this.sessionResponse(req, res)) return true;
       }
       const status = this.requestStatus(r.id);
-      if (status.status !== "pending" && (r.method === "waiter.heartbeat" || r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get")))
+      if (status.status !== "pending" && (r.method === "waiter.heartbeat" || r.method.startsWith("waiter.get") || r.method.startsWith("cashier.get") ||
+          (r.method === "cashier.qr" && r.qrCheck)))
         r.readDelivered = true;
       const cookieHeaders: Record<string, string> = {};
       const mode = r.method === "cashier.getState" ? "cashier" : "waiter";

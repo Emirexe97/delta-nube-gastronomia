@@ -1,4 +1,6 @@
 import type { SqliteGastronomyRepository } from "@gastronomy/database";
+import type { MercadoPagoQr } from "./mercado-pago-qr";
+import type { QrIntent } from "@gastronomy/contracts";
 // @ts-ignore Node's native test runner needs the explicit TypeScript extension.
 import { WaiterRequestError, type RelayRequest } from "./waiter-relay.ts";
 
@@ -71,11 +73,44 @@ function readBatch(p: Record<string, unknown>) {
   };
 }
 
+async function cashierQrRequest(
+  repo: SqliteGastronomyRepository, token: string, p: Record<string, unknown>,
+  qr: Pick<MercadoPagoQr, "start" | "check">,
+) {
+  const { action, orderId, intentId, expectedVersion, expectedBalanceMinor, test } = p;
+  const invalid = () => fail("invalid_request", "Solicitud de cobro QR inválida.");
+  if (!id(orderId)) return invalid();
+  try {
+    let intent: QrIntent;
+    if (action === "START") {
+      if (Object.keys(p).some(k => !["action", "orderId", "expectedVersion", "expectedBalanceMinor", "test"].includes(k)) ||
+          !Number.isSafeInteger(expectedVersion) || !Number.isSafeInteger(expectedBalanceMinor) ||
+          Number(expectedBalanceMinor) <= 0 || typeof test !== "boolean") return invalid();
+      intent = await qr.start({
+        orderId, version: Number(expectedVersion), amountMinor: Number(expectedBalanceMinor), test,
+      }, repo.cashierQrLedger(token, orderId));
+    } else {
+      if ((action !== "CHECK" && action !== "CANCEL") || !id(intentId) ||
+          Object.keys(p).some(k => !["action", "orderId", "intentId"].includes(k))) return invalid();
+      intent = await qr.check({ orderId, intentId }, action === "CANCEL", repo.cashierQrLedger(token, orderId, intentId));
+    }
+    // Never return the provider order, account, token, references or settlement.
+    const { id: localId, number, amountMinor, state, qrImage } = intent;
+    return { id: localId, orderId, number, amountMinor, state, test: intent.test, qrImage };
+  } catch (error) {
+    if (error instanceof WaiterRequestError) throw error;
+    if (error instanceof Error && "code" in error && error.code === "waiter_session_invalid")
+      return fail("unauthorized", "Volvé a vincularte en caja.");
+    return fail("rejected", "No se pudo verificar el QR. Consultá el mismo pedido en caja antes de volver a cobrar.");
+  }
+}
+
 /** Narrow allowlist: the bridge never forwards arbitrary repository or cash-register methods. */
 export function handleWaiterRequest(
   repo: SqliteGastronomyRepository,
   request: RelayRequest,
   dispatch: (jobId: string) => void,
+  qr?: Pick<MercadoPagoQr, "start" | "check">,
 ) {
   const p = request.params;
   if (!p || typeof p !== "object" || Array.isArray(p))
@@ -98,6 +133,20 @@ export function handleWaiterRequest(
       return fail("unauthorized", "Volvé a vincularte en caja.");
     const token = request.sessionId;
     switch (request.method) {
+      case "cashier.qr":
+        if (!qr) return fail("rejected", "El cobro QR no está disponible en caja.");
+        return cashierQrRequest(repo, token, p, qr);
+      case "cashier.getRefunds": {
+        const offset = p.offset ?? 0;
+        if (Object.keys(p).some(k => k !== "offset") || !Number.isSafeInteger(offset) || Number(offset) < 0)
+          return fail("invalid_request", "Página de pagos inválida.");
+        return repo.getCashierRefunds(token, Number(offset));
+      }
+      case "cashier.getTables":
+        return repo.getCashierTables(token);
+      case "cashier.getCheckout":
+        if (!id(p.orderId)) return fail("invalid_request", "Pedido inválido.");
+        return repo.getCashierCheckout(token, p.orderId);
       case "cashier.getState":
       case "cashier.getMenu": {
         const offset = p.offset ?? 0;
@@ -114,6 +163,7 @@ export function handleWaiterRequest(
       case "cashier.command": {
         const result = repo.submitCashierCommand(token, p);
         if (result.created && result.printJobId) dispatch(result.printJobId);
+        if (p.action === "TABLE_BATCH" || p.action === "COLLECT" || p.action === "REFUND") return result;
         // Avoid another relay round trip for every item. Never convert a
         // committed sale into a failure if this optional read is unavailable.
         try {
@@ -228,6 +278,10 @@ export function handleWaiterRequest(
         "unauthorized",
         "La sesión venció, fue revocada o cambió el turno. Volvé a escanear en caja.",
       );
+    if (request.method === "cashier.command" && p.action === "REFUND")
+      return fail("rejected", p.authorizerPin === undefined
+        ? "No hay una devolución confirmada. Revisá los pagos del pedido antes de volver a autorizar."
+        : "No se pudo autorizar la devolución. Revisá el PIN, el saldo y el pedido en caja.");
     if (
       /mesa|producto|stock|pedido|tanda|impresora|cantidad|comanda|línea|combo|pizza|mitad|elegible|el turno cambió|cliente|dirección|teléfono|envío|adicional/i.test(
         msg,
