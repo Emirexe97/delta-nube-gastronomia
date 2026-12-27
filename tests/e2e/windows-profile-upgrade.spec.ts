@@ -56,13 +56,13 @@ const baselines = [
   {
     version: "0.1.53",
     schema: 72,
-    failure: null,
+    failure: 74,
     hash: "a7f9cc43f3babe0debdc53846206a7b1be04deab746cb851c541abe7868805b2",
   },
   {
     version: "0.1.54",
     schema: 72,
-    failure: null,
+    failure: 75,
     hash: "0d2274515cda9345ea240a818f76634a4bfa773ed89cd9f3a79d42696c303ce1",
   },
 ] as const;
@@ -573,8 +573,8 @@ async function upgrade(baseline: Baseline, info: TestInfo) {
     const fromMain = await digest(join(program, "dist/main.js"));
     const toMain = await digest(join(next, "dist/main.js"));
     expect(toMain).not.toBe(fromMain);
+    expect(targetVersions).toContain(baseline.schema);
     if (baseline.failure !== null) expect(targetVersions).toContain(baseline.failure);
-    else expect(targetVersions).toContain(baseline.schema);
     service = await pilot(profile, clean);
     const { origin, original, replacement } = service;
     const open = async (

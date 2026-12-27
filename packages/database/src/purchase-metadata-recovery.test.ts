@@ -150,7 +150,17 @@ test("migration adds zero revision to existing purchases without changing any hi
     const { revision, ...historical } = row;
     assert.equal(revision, 0); assert.deepEqual(removeNewNullablePurchaseColumns(historical), before);
     assert.equal(repo.listPurchases().find((p) => p.id === purchase.id)?.revision, 0);
-    assert.deepEqual(withoutSchemaAdditions(protectedState(db)), businessBefore);
+    // v73 añade opciones de comanda: comprobar sus valores iniciales sin
+    // dejar de comparar todos los campos históricos de productos e ítems.
+    assert.deepEqual(withoutSchemaAdditions(protectedState(db)), {
+      ...businessBefore,
+      products: businessBefore.products!.map((row) => ({
+        ...(row as Record<string, unknown>), print_in_kitchen: 1, kitchen_name: null,
+      })),
+      order_items: businessBefore.order_items!.map((row) => ({
+        ...(row as Record<string, unknown>), kitchen_options_json: null,
+      })),
+    });
     assert.deepEqual(db.prepare("SELECT * FROM command_receipts ORDER BY rowid").all(), receiptsBefore);
     assert.equal((db.prepare("SELECT MAX(version) version FROM schema_migrations").get() as any).version, latestSchemaVersion);
     assert.deepEqual(db.prepare("SELECT version FROM schema_migrations WHERE version>=35 ORDER BY version").all(), migrations.filter((migration) => migration.version >= 35).map(({ version }) => ({ version })));
