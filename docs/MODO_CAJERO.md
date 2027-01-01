@@ -45,6 +45,15 @@ El botón de enlace, la pestaña **Mesas** y la autorización de cobro requieren
 3. Cargá productos de la carta de salón y revisá la tanda. **Abrir mesa** o **Agregar a la mesa** confirma el consumo sin imprimir. Si hay impresora directa, **Confirmar e imprimir tanda** pide la comanda sólo de lo agregado. No se pide nombre ni teléfono de cliente.
 4. El mozo ve la mesa como propia; el sistema registra quién hizo la carga. Si la mesa cambió en otro puesto, volvé a seleccionarla y revisá los productos antes de confirmar. La tanda sin enviar queda sólo en la pantalla actual; no reservás la mesa ni generás un borrador al elegirla.
 
+## Imprimir con la mesa abierta
+
+En **Modo Cajero → Mesas**, elegí la mesa. Si tenés una tanda sin enviar, confirmala o descartala primero.
+
+- **Imprimir comanda** envía a cocina todos los productos de la mesa que requieren preparación. Si ya salió una comanda, **Reimprimir comanda** imprime la comanda completa marcada como **REIMPRESIÓN**. Para enviar sólo lo nuevo, usá **Confirmar e imprimir tanda**.
+- **Imprimir cuenta** envía el detalle con precios y total a la impresora de cuentas. No registra un cobro ni libera la mesa. También podés pedir otra copia con **Reimprimir cuenta**.
+
+Podés imprimir hasta que se cierre la mesa, incluso si está pagada. Necesitás permiso de reimpresión, no de cobro. En la PC principal, configurá la impresión directa y elegí la impresora de cada documento. Si se corta la conexión, usá **Verificar último cambio** antes de pedir otra copia. Si la impresión falla, revisá el trabajo en la PC principal.
+
 ## Atender otra llamada sin perder el pedido
 
 1. En **Pedidos**, empezá un retiro o un envío. Indicá de dónde viene: teléfono, móvil, WhatsApp o mostrador. Es una etiqueta: no lee mensajes ni llamadas.

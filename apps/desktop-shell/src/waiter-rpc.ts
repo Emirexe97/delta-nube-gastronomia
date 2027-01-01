@@ -1,6 +1,6 @@
 import type { SqliteGastronomyRepository } from "@gastronomy/database";
 import type { MercadoPagoQr } from "./mercado-pago-qr";
-import type { QrIntent } from "@gastronomy/contracts";
+import type { PrintJobDto, QrIntent } from "@gastronomy/contracts";
 // @ts-ignore Node's native test runner needs the explicit TypeScript extension.
 import { WaiterRequestError, type RelayRequest } from "./waiter-relay.ts";
 
@@ -109,7 +109,7 @@ async function cashierQrRequest(
 export function handleWaiterRequest(
   repo: SqliteGastronomyRepository,
   request: RelayRequest,
-  dispatch: (jobId: string) => void,
+  dispatch: (jobId: string, kind: PrintJobDto["kind"]) => void,
   qr?: Pick<MercadoPagoQr, "start" | "check">,
 ) {
   const p = request.params;
@@ -162,8 +162,8 @@ export function handleWaiterRequest(
         return repo.getCashierCustomers(token, p.phone);
       case "cashier.command": {
         const result = repo.submitCashierCommand(token, p);
-        if (result.created && result.printJobId) dispatch(result.printJobId);
-        if (p.action === "TABLE_BATCH" || p.action === "COLLECT" || p.action === "REFUND") return result;
+        if (result.created && result.printJobId) dispatch(result.printJobId, result.printKind ?? "KITCHEN_ORDER");
+        if (p.action === "TABLE_PRINT" || p.action === "TABLE_BATCH" || p.action === "COLLECT" || p.action === "REFUND") return result;
         // Avoid another relay round trip for every item. Never convert a
         // committed sale into a failure if this optional read is unavailable.
         try {
@@ -206,7 +206,7 @@ export function handleWaiterRequest(
         if (!id(p.tableId) || !id(p.orderId) || !id(p.requestId, 16))
           return fail("invalid_request", "Solicitud de cobro inválida.");
         const result = repo.submitWaiterTablePayment(token, p);
-        if (result.created && result.printJobId) dispatch(result.printJobId);
+        if (result.created && result.printJobId) dispatch(result.printJobId, "CUSTOMER_BILL");
         return result;
       }
       case "waiter.reprintTable": {
@@ -219,7 +219,7 @@ export function handleWaiterRequest(
           requestId: p.requestId,
           scope: p.scope,
         });
-        if (result.created && result.printJobId) dispatch(result.printJobId);
+        if (result.created && result.printJobId) dispatch(result.printJobId, "KITCHEN_ORDER");
         return result;
       }
       case "waiter.getBatch": {
@@ -238,7 +238,7 @@ export function handleWaiterRequest(
       case "waiter.submitBatch": {
         const input = readBatch(p);
         const result = repo.submitWaiterBatch(token, input);
-        if (result.created && result.printJobId) dispatch(result.printJobId);
+        if (result.created && result.printJobId) dispatch(result.printJobId, "KITCHEN_ORDER");
         if (result.created && result.orderId) {
           // The mutation already committed. A failed, changed or oversized
           // table read must never turn the receipt into a rejection.
@@ -283,7 +283,7 @@ export function handleWaiterRequest(
         ? "No hay una devolución confirmada. Revisá los pagos del pedido antes de volver a autorizar."
         : "No se pudo autorizar la devolución. Revisá el PIN, el saldo y el pedido en caja.");
     if (
-      /mesa|producto|stock|pedido|tanda|impresora|cantidad|comanda|línea|combo|pizza|mitad|elegible|el turno cambió|cliente|dirección|teléfono|envío|adicional/i.test(
+      /mesa|producto|stock|pedido|tanda|impresora|impresión de este tipo en curso|cantidad|comanda|línea|combo|pizza|mitad|elegible|el turno cambió|cliente|dirección|teléfono|envío|adicional/i.test(
         msg,
       ) &&
       !/SQLITE|constraint|SELECT |INSERT |UPDATE |DELETE |file:|[A-Z]:\\/i.test(

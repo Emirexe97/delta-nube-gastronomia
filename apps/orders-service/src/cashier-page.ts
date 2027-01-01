@@ -334,9 +334,18 @@ export const cashierHtml = String.raw`<!doctype html>
         overflow-wrap: anywhere;
         margin: 0 0 12px;
       }
-      #chargeTable {
+      #tableActions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 9px;
         margin-top: 12px;
-        width: 100%;
+      }
+      #tableActions button {
+        flex: 1 1 190px;
+      }
+      #tablePrintHint {
+        margin: 10px 0 0;
+        line-height: 1.4;
       }
       #checkoutDialog, #refundDialog {
         max-width: 470px;
@@ -570,7 +579,7 @@ export const cashierHtml = String.raw`<!doctype html>
           </nav>
           <div class="card" id="tablePanel" hidden>
             <div class="row spread">
-              <p class="eyebrow">Salón · Nueva tanda</p>
+              <p class="eyebrow">Salón · Mesas</p>
               <button id="refreshTables" class="secondary">Actualizar mesas</button>
             </div>
             <div class="grid">
@@ -584,7 +593,12 @@ export const cashierHtml = String.raw`<!doctype html>
               </div>
             </div>
             <p id="tableHint" class="muted" role="status"></p>
-            <button id="chargeTable" hidden>Cobrar mesa</button>
+            <div id="tableActions" hidden>
+              <button id="printKitchen" class="secondary" hidden>Reimprimir comanda</button>
+              <button id="printBill" class="secondary" hidden>Imprimir cuenta</button>
+              <button id="chargeTable" hidden>Cobrar mesa</button>
+            </div>
+            <p id="tablePrintHint" class="muted" role="status" hidden></p>
           </div>
           <div class="card" id="customerPanel">
             <p class="eyebrow">Toma de pedido</p>

@@ -64,6 +64,20 @@ function request() {
   return { idempotencyKey: randomUUID(), terminalId };
 }
 
+export function readCashierTablePrint(input: Payload) {
+  const { tableId, ...fields } = input;
+  strict(fields, ["action", "requestId", "expectedOrderId", "expectedVersion", "kind"]);
+  const { kind, expectedVersion } = fields;
+  if (kind !== "KITCHEN_ORDER" && kind !== "CUSTOMER_BILL")
+    throw new Error("El documento de la mesa no es válido.");
+  if (!Number.isSafeInteger(expectedVersion))
+    throw new Error("Actualizá la mesa antes de imprimir.");
+  return {
+    tableId: id(tableId, "mesa"), orderId: id(fields.expectedOrderId, "pedido"),
+    version: expectedVersion, kind,
+  } as const;
+}
+
 // Dining assignments belong only to an atomic table round. In particular,
 // CREATE, DETAILS and individual lines cannot change a table or its waiter.
 export function readCashierTableBatch(input: Payload) {

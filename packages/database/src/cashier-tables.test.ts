@@ -195,3 +195,130 @@ test("la comanda de una mesa existente imprime sólo la nueva tanda una vez", ()
     assert.equal(repo.bootstrap().printJobs.length, 2);
   } finally { f.repo.close(); }
 });
+
+test("imprime comanda completa y cuenta sin cobrar; reintentos y perfiles son independientes", () => {
+  const f = setup();
+  try {
+    const { repo, send, batch, tableState, table } = f;
+    const settings = repo.getSettings();
+    settings.printing.kitchen.mode = "SYSTEM_DIRECT";
+    settings.printing.kitchen.deviceName = "Cocina de prueba";
+    settings.printing.bill.mode = "SYSTEM_DIRECT";
+    settings.printing.bill.deviceName = "Cuenta de prueba";
+    repo.saveSettings(settings);
+    const first = send(batch({ print: true }));
+    assert.ok(first.printJobId);
+    repo.markPrintJob(first.printJobId, "PRINTED");
+    const state = tableState();
+    const next = send(batch({ expectedOrderId: first.orderId, expectedVersion: state.version,
+      lines: [{ ...f.line, quantity: 2 }], print: true }));
+    assert.ok(next.printJobId);
+    repo.markPrintJob(next.printJobId, "PRINTED");
+    const current = tableState();
+    assert.equal(current.printOrderId, first.orderId);
+    assert.deepEqual(current.kitchenJob, { id: next.printJobId, status: "PRINTED" });
+    const command = (kind: string) => ({ action: "TABLE_PRINT", requestId: randomUUID(), tableId: table.id,
+      expectedOrderId: current.printOrderId, expectedVersion: current.version, kind });
+    const business = () => {
+      const { orders, order_items, payments } = f.effects();
+      return { orders, order_items, payments };
+    };
+    const before = business();
+    const request = command("KITCHEN_ORDER");
+    const kitchen = send(request);
+    assert.equal(kitchen.created, true);
+    assert.equal(kitchen.printKind, "KITCHEN_ORDER");
+    assert.equal(kitchen.orderId, first.orderId);
+    assert.ok(kitchen.printJobId);
+    assert.equal(repo.getPrintOrder(kitchen.printJobId).items[0]!.quantity, 3);
+    assert.equal(repo.getPrintOrder(kitchen.printJobId).isReprint, true);
+    assert.equal(send(request).printJobId, kitchen.printJobId);
+    assert.equal(send(request).created, false);
+    assert.throws(() => send({ ...request, kind: "CUSTOMER_BILL" }));
+    assert.throws(() => send(command("KITCHEN_ORDER")), /en curso/);
+    const bill = send(command("CUSTOMER_BILL"));
+    assert.ok(bill.printJobId);
+    assert.equal(bill.printKind, "CUSTOMER_BILL");
+    assert.deepEqual(tableState().billJob, { id: bill.printJobId, status: "QUEUED" });
+    assert.equal(repo.getPrintOrder(bill.printJobId).items[0]!.quantity, 3);
+    const jobs = repo.db.prepare("SELECT id, printer_name FROM print_jobs WHERE id IN (?,?)").all(
+      kitchen.printJobId, bill.printJobId) as { id: string; printer_name: string }[];
+    assert.equal(jobs.find(j => j.id === kitchen.printJobId)?.printer_name, "Cocina de prueba");
+    assert.equal(jobs.find(j => j.id === bill.printJobId)?.printer_name, "Cuenta de prueba");
+    assert.deepEqual(business(), before);
+    assert.equal(repo.bootstrap().printJobs.length, 4);
+    repo.markPrintJob(bill.printJobId, "PRINTED");
+    assert.deepEqual(tableState().billJob, { id: bill.printJobId, status: "PRINTED" });
+    assert.equal(repo.getOrder(first.orderId).paidMinor, 0);
+    assert.equal(tableState().orderId, first.orderId);
+    const copy = send(command("CUSTOMER_BILL"));
+    assert.equal(repo.getPrintOrder(copy.printJobId!).isReprint, true);
+    repo.markPrintJob(copy.printJobId!, "FAILED");
+    assert.deepEqual(tableState().billJob, { id: copy.printJobId, status: "FAILED" });
+  } finally { f.repo.close(); }
+});
+
+test("impresión de mesa rechaza referencias obsoletas y campos inyectados sin efectos", () => {
+  const f = setup();
+  try {
+    const { repo, send, batch, tableState, table } = f;
+    const settings = repo.getSettings();
+    settings.printing.kitchen.mode = "SYSTEM_DIRECT";
+    settings.printing.kitchen.deviceName = "Cocina";
+    settings.printing.bill.mode = "SYSTEM_DIRECT";
+    settings.printing.bill.deviceName = "Cuenta";
+    repo.saveSettings(settings);
+    const first = send(batch());
+    const otherTable = repo.ensureTable(92);
+    const other = send(batch({ tableId: otherTable.id }));
+    const state = tableState();
+    const command = { action: "TABLE_PRINT", requestId: randomUUID(), tableId: table.id,
+      expectedOrderId: first.orderId, expectedVersion: state.version, kind: "KITCHEN_ORDER" };
+    settings.printing.bill.mode = "SYSTEM_DIALOG";
+    repo.saveSettings(settings);
+    assert.equal(repo.getCashierTables(f.token).canPrintBill, false);
+    assert.throws(() => send({ ...command, kind: "CUSTOMER_BILL" }), /impresora directa de cuentas/);
+    const before = f.effects();
+    for (const patch of [
+      { expectedVersion: Number(state.version) - 1 }, { expectedOrderId: other.orderId },
+      { tableId: otherTable.id }, { tableId: "missing" }, { kind: "OTHER" },
+      { orderId: other.orderId }, { printDriver: "other" }, { payments: [] },
+      { scope: "ADDED" }, { waiterUserId: f.waiter.id }, { price: 1 },
+    ]) {
+      assert.throws(() => send({ ...command, ...patch }));
+      assert.deepEqual(f.effects(), before);
+    }
+  } finally { f.repo.close(); }
+});
+
+test("permiso de impresión independiente del cobro y mesa pagada disponible hasta entregar", () => {
+  const f = setup();
+  try {
+    const { repo, send, batch, tableState, table, cashier } = f;
+    const settings = repo.getSettings();
+    settings.printing.bill.mode = "SYSTEM_DIRECT";
+    settings.printing.bill.deviceName = "Cuenta";
+    repo.saveSettings(settings);
+    const first = send(batch());
+    const order = repo.getOrder(first.orderId!);
+    repo.payOrder({ orderId: order.id, payments: [{ methodCode: "CASH", amountMinor: order.totalMinor }] });
+    const state = tableState();
+    assert.equal(state.printOrderId, order.id);
+    const command = () => ({ action: "TABLE_PRINT", requestId: randomUUID(), tableId: table.id,
+      expectedOrderId: order.id, expectedVersion: state.version, kind: "CUSTOMER_BILL" });
+    assert.throws(() => send({ ...command(), kind: "KITCHEN_ORDER" }), /impresora directa de cocina/);
+    repo.db.prepare("DELETE FROM role_permissions WHERE role_id=(SELECT role_id FROM users WHERE id=?) AND permission_code IN ('*','orders.reprint')")
+      .run(cashier.id);
+    assert.equal(tableState().printOrderId, undefined);
+    const before = f.effects();
+    assert.throws(() => send(command()), /permiso/);
+    assert.deepEqual(f.effects(), before);
+    repo.db.prepare("INSERT OR IGNORE INTO role_permissions(role_id,permission_code) SELECT role_id,'orders.reprint' FROM users WHERE id=?").run(cashier.id);
+    const bill = send(command());
+    assert.ok(bill.printJobId);
+    repo.markPrintJob(bill.printJobId, "PRINTED");
+    repo.completeOrder({ orderId: order.id, payments: [], finalStatus: "DELIVERED" });
+    assert.equal(tableState().printOrderId, undefined);
+    assert.throws(() => send(command()), /mesa cambió/);
+  } finally { f.repo.close(); }
+});

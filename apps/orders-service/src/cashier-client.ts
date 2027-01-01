@@ -149,6 +149,8 @@ export const cashierClient = String.raw`
       ? 'Devolución sin verificar. No la repitas. Verificá el último cambio con la caja.'
       : pending?.params.action === 'COLLECT'
       ? 'Cobro sin verificar. No vuelvas a cobrar este pedido. Verificá el último cambio con la caja.'
+      : pending?.params.action === 'TABLE_PRINT'
+      ? 'Impresión sin verificar. Verificá el último cambio antes de pedir otra copia.'
       : pending
       ? 'Falta verificar el último cambio. Consultalo antes de seguir.'
       : error.code === 'rejected' || error.local
@@ -342,7 +344,7 @@ export const cashierClient = String.raw`
       throw e;
     }
     // A confirmed receipt must not depend on a second successful network read.
-    const standalone = ['TABLE_BATCH', 'COLLECT', 'REFUND'].includes(job.params.action);
+    const standalone = ['TABLE_BATCH', 'TABLE_PRINT', 'COLLECT', 'REFUND'].includes(job.params.action);
     el('connection').textContent = 'Conectado';
     if (result.order && result.order.id === result.orderId) {
       const index = state.orders.findIndex((o) => o.id === result.orderId);
@@ -407,6 +409,7 @@ export const cashierClient = String.raw`
       const order = await deliver();
       if (job.params.action === 'COLLECT') return finishCollection(order);
       if (job.params.action === 'REFUND') return finishRefund(order);
+      if (job.params.action === 'TABLE_PRINT') return finishTablePrint(job.params, order);
       if (job.params.action === 'TABLE_BATCH') {
         finishTable(order, job.params.print);
         return;
@@ -645,24 +648,58 @@ export const cashierClient = String.raw`
     el('goCustomer').textContent = dining ? 'Mesa' : 'Cliente';
   }
   const tableName = (t) => 'Mesa ' + t.number + (t.name && t.name !== 'Mesa ' + t.number ? ' · ' + t.name : '');
+  const selectable = (t) => t && (t.available || t.chargeOrderId || t.printOrderId);
+  const documents = [
+    { kind: 'KITCHEN_ORDER', button: 'printKitchen', label: 'comanda', job: 'kitchenJob', printer: 'canPrint' },
+    { kind: 'CUSTOMER_BILL', button: 'printBill', label: 'cuenta', job: 'billJob', printer: 'canPrintBill' },
+  ];
+  function renderTablePrint(table) {
+    const hint = el('tablePrintHint');
+    const visible = !!table?.printOrderId && !dining.items.length;
+    const warnings = [], missing = [];
+    let feedback = '';
+    for (const doc of documents) {
+      const button = el(doc.button);
+      button.hidden = !visible;
+      if (!visible) continue;
+      const job = table[doc.job], status = job?.status;
+      const printing = status === 'QUEUED' || status === 'RECOVERING';
+      const configured = dining.room[doc.printer];
+      button.disabled = printing || !configured;
+      button.textContent = printing ? 'Imprimiendo ' + doc.label + '…'
+        : (status === 'PRINTED' ? 'Reimprimir ' : 'Imprimir ') + doc.label;
+      if (!configured) missing.push(doc.kind === 'KITCHEN_ORDER' ? 'cocina' : 'cuentas');
+      if (status === 'FAILED') warnings.push('Falló la impresión de la ' + doc.label + '. Revisala en caja.');
+      if (job && job.id === dining.lastPrintId) {
+        if (printing) feedback = 'Caja recibió la solicitud de impresión.';
+        if (status === 'PRINTED') feedback = doc.kind === 'KITCHEN_ORDER' ? 'Comanda impresa.' : 'Cuenta impresa.';
+      }
+    }
+    if (missing.length) warnings.push('Configurá la impresión directa de ' + missing.join(' y ') + ' en la caja principal.');
+    hint.hidden = !table?.printOrderId;
+    hint.className = warnings.length ? 'status warn' : feedback ? 'status' : 'muted';
+    hint.textContent = !visible ? 'Confirmá o descartá la tanda para imprimir.'
+      : [feedback, ...warnings].filter(Boolean).join(' ') || 'La comanda incluye todas las tandas confirmadas.';
+    el('tableActions').hidden = !visible && el('chargeTable').hidden;
+  }
   function renderTables() {
     const { room, table, waiterId, items } = dining;
     const waiter = room.waiters.find(w => w.id === waiterId);
     const live = room.tables.find(t => t.id === table?.id);
-    const stale = table && ((!live?.available && !live?.chargeOrderId) || live.orderId !== table.orderId ||
-      live.chargeOrderId !== table.chargeOrderId ||
+    const stale = table && (!selectable(live) || live.orderId !== table.orderId ||
+      live.chargeOrderId !== table.chargeOrderId || live.printOrderId !== table.printOrderId ||
       live.version !== table.version || live.waiterUserId !== table.waiterUserId || (waiterId && !waiter));
     const target = el('table'), owner = el('waiter');
     target.innerHTML = '<option value="">Elegí una mesa</option>';
     for (const t of room.tables) {
-      const status = t.paid ? 'Pagada' : !t.available ? (t.chargeOrderId ? 'Sólo cobro' : 'Ver en caja') : t.orderId
+      const status = t.paid ? 'Pagada' : !t.available ? (t.chargeOrderId ? 'Para cobrar' : t.printOrderId ? 'Sólo impresión' : 'Ver en caja') : t.orderId
         ? room.waiters.find(w => w.id === t.waiterUserId)?.name : 'Libre';
       const option = new Option(tableName(t) + ' · ' + status, t.id);
-      option.disabled = !t.available && !t.chargeOrderId;
+      option.disabled = !selectable(t);
       target.add(option);
     }
     target.value = stale ? '' : table?.id || '';
-    owner.innerHTML = '<option value="">Elegí un mozo</option>';
+    owner.innerHTML = '<option value="">' + (table && !stale && !table.available ? 'No editable' : 'Elegí un mozo') + '</option>';
     for (const w of room.waiters)
       owner.add(new Option(w.name + (w.staffNumber ? ' · N.º ' + w.staffNumber : ''), w.id));
     owner.value = stale ? '' : waiterId;
@@ -670,11 +707,14 @@ export const cashierClient = String.raw`
     dining.ready = !!table?.available && !stale && !!waiter;
     el('chargeTable').hidden = !table?.chargeOrderId || !!stale || !!items.length;
     el('chargeTable').textContent = table ? 'Cobrar mesa ' + table.number : 'Cobrar mesa';
+    renderTablePrint(stale ? null : live);
     dining.target = dining.ready ? tableName(table) + ' · ' + waiter.name : '';
     el('tableHint').className = stale ? 'status warn' : 'muted';
     el('tableHint').textContent = !room.tables.length ? 'No hay mesas activas en Salón.'
       : stale ? tableName(table) + ' cambió. Volvé a elegir la mesa y revisá la tanda antes de enviarla.'
+      : table?.paid ? 'Mesa pagada. Podés imprimir hasta que se cierre.'
       : table?.chargeOrderId && !table.available ? 'Podés cobrar esta mesa. Para modificarla, revisala en la caja principal.'
+      : table?.printOrderId && !table.available ? 'Mesa abierta sólo para impresión desde este puesto.'
       : !room.waiters.length ? 'No hay mozos activos. Pedí que los habiliten en caja.'
       : !table ? 'Elegí una mesa libre o agregá productos a una abierta.'
       : table.orderId ? 'Atiende ' + waiter.name + ' · Consumo actual: ' + money(table.totalMinor) + '. Se suma sólo lo nuevo.'
@@ -685,7 +725,7 @@ export const cashierClient = String.raw`
   }
   el('refreshTables').onclick = () => run(refresh);
   el('table').onchange = () => {
-    const next = dining.room.tables.find(t => t.id === value('table') && (t.available || t.chargeOrderId));
+    const next = dining.room.tables.find(t => t.id === value('table') && selectable(t));
     if (dining.items.length && !next?.available) {
       renderTables();
       return;
@@ -693,6 +733,7 @@ export const cashierClient = String.raw`
     if (!dining.items.length || (next && confirm('¿Usar los productos cargados para ' + tableName(next) + '?'))) {
       dining.table = next || null;
       dining.waiterId = next?.waiterUserId || '';
+      dining.lastPrintId = null;
     }
     renderTables();
   };
@@ -744,6 +785,34 @@ export const cashierClient = String.raw`
     finishTable(receipt, print);
   }
 
+  function finishTablePrint(params, receipt) {
+    const live = dining?.room.tables.find(t => t.id === params.tableId);
+    if (dining?.table?.id !== params.tableId || live?.printOrderId !== params.expectedOrderId)
+      return say('Solicitud de impresión verificada. Revisá el resultado en caja.');
+    const doc = documents.find(d => d.kind === params.kind);
+    // A second terminal can print another copy before the next poll.
+    // Only confirm success for the job acknowledged to this terminal.
+    live[doc.job] = { id: receipt.printJobId, status: 'QUEUED' };
+    dining.lastPrintId = receipt.printJobId;
+    renderTables();
+  }
+  for (const doc of documents) {
+    el(doc.button).onclick = () => run(async () => {
+      const table = dining?.table;
+      if (!table?.printOrderId || dining.items.length || el(doc.button).hidden || el(doc.button).disabled) return;
+      const fields = {
+        tableId: table.id, expectedOrderId: table.printOrderId, expectedVersion: table.version, kind: doc.kind,
+      };
+      el(doc.button).textContent = 'Enviando ' + doc.label + '…';
+      try {
+        const receipt = await command('TABLE_PRINT', fields, null);
+        finishTablePrint(fields, receipt);
+      } catch (error) {
+        if (dining) renderTables();
+        throw error;
+      }
+    });
+  }
   el('chargeTable').onclick = () => {
     if (dining?.table?.chargeOrderId && !dining.items.length) openCheckout(dining.table.chargeOrderId);
   };

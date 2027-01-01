@@ -100,12 +100,36 @@ test("heartbeat accepts only bounded reports and delegates session validation", 
   }
 });
 
+test("cajero despacha cada documento de mesa una sola vez según el recibo del POS", () => {
+  const jobs: string[] = [];
+  for (const kind of ["KITCHEN_ORDER", "CUSTOMER_BILL"]) {
+    const rpc = { ...request([]), method: "cashier.command", params: {
+      action: "TABLE_PRINT", requestId: "p".repeat(16), tableId: "table-1", expectedOrderId: "order-1",
+      expectedVersion: 3, kind,
+    } };
+    let created = true;
+    const repo = { submitCashierCommand(token: string, params: unknown) {
+      assert.equal(token, rpc.sessionId);
+      assert.deepEqual(params, rpc.params);
+      return { orderId: "order-1", created, printJobId: "job-1", printKind: kind };
+    } } as any;
+    const send = () => handleWaiterRequest(repo, rpc, (id, document) => jobs.push(id + ":" + document));
+    send();
+    created = false;
+    send();
+  }
+  assert.deepEqual(jobs, ["job-1:KITCHEN_ORDER", "job-1:CUSTOMER_BILL"]);
+});
+
 test("individual receipt RPC checks IDs, dispatches once and hides internal payment errors", () => {
   const rpc = { ...request([]), method: "waiter.tablePayment", params: {
     requestId: "p".repeat(16), orderId: "order-1", tableId: "table-1", action: "PRINT", paymentId: "payment-1",
   } };
   const jobs: string[] = [];
-  const dispatch = (job: string) => jobs.push(job);
+  const dispatch = (job: string, kind: string) => {
+    assert.equal(kind, "CUSTOMER_BILL");
+    jobs.push(job);
+  };
   let tries = 0;
   const repo = { submitWaiterTablePayment(token: string, params: unknown) {
     assert.equal(token, rpc.sessionId);

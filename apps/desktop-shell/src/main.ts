@@ -148,8 +148,7 @@ const waiterRelay = createWaiterRelay({
       if (repository?.isInitialAdminPinSetupRequired()) throw new WaiterRequestError("pos_unavailable", "Configurá el PIN inicial del administrador antes de operar.");
       if (!licensing?.hasBusinessSession() || !(await licensing.getStatus()).canOperate) throw new WaiterRequestError("pos_unavailable","La caja no está operativa.");
       const result = await handleWaiterRequest(services().localRepository, request,
-        jobId => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo",
-          request.method === "waiter.tablePayment" ? "CUSTOMER_BILL" : "KITCHEN_ORDER"), qr);
+        (jobId, kind) => dispatchWaiterPrint(jobId, request.method === "cashier.command" ? "Modo Cajero" : "Modo Mozo", kind), qr);
       if (request.method === "cashier.qr" && result && "state" in result &&
           (request.params.action !== "CHECK" || result.state === "PAID"))
         notifyWaiterChange();
@@ -451,7 +450,9 @@ function dispatchWaiterPrint(jobId:string, source = "Modo Mozo", kind: "KITCHEN_
   const number=services().localRepository.getPrintOrder(jobId).number;
   const release=operationGate.enterOperation();
   void executePrintJob(jobId,kind).then(()=>notifyWaiterChange(),()=>{
-    notifyWaiterChange(kind === "CUSTOMER_BILL" ? "No se pudo imprimir el comprobante individual. Revisá la impresora de cuentas." : "Pedido #" + number + " guardado desde " + source + ". Revisá el comandero y, si no salió, reintentá desde el pedido.");
+    notifyWaiterChange(kind === "CUSTOMER_BILL"
+      ? "Pedido #" + number + ": no se pudo imprimir " + (source === "Modo Cajero" ? "la cuenta" : "el comprobante individual") + ". Revisá la impresora de cuentas."
+      : "Pedido #" + number + " · " + source + ". Revisá el comandero y, si no salió, reintentá desde el pedido.");
   }).finally(release);
   notifyWaiterChange();
 }

@@ -7,6 +7,28 @@ import { tmpdir } from "node:os";
 import { launchConfiguredPos } from "./pos-fixture";
 import { decodeWebSiteQr } from "../../apps/desktop-shell/test/verify-website-qr.mjs";
 
+async function fakeTablePrinters(electron: ElectronApplication) {
+  type Capture = { device: string; reprint: boolean; total: boolean };
+  type Spool = { tickets: Capture[] };
+  await electron.evaluate(({ app, BrowserWindow }) => {
+    const tickets: Capture[] = [];
+    (app as unknown as Spool).tickets = tickets;
+    const install = (win: Electron.BrowserWindow) => {
+      win.webContents.getPrintersAsync = async () => ["Cocina QA", "Cuentas QA"].map(name => ({
+        name, displayName: name, isDefault: false, status: 0, options: {}, description: "Simulada",
+      }));
+      win.webContents.print = (options, finish) => {
+        const html = decodeURIComponent(win.webContents.getURL().split(",").slice(1).join(","));
+        tickets.push({ device: options?.deviceName ?? "", reprint: html.includes("REIMPRESIÓN"), total: html.includes(">TOTAL<") });
+        finish?.(true, "");
+      };
+    };
+    app.on("browser-window-created", (_, win) => install(win));
+    BrowserWindow.getAllWindows().forEach(install);
+  });
+  return () => electron.evaluate(({ app }) => (app as unknown as Spool).tickets);
+}
+
 test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", async ({
   page: mobile,
 }, info) => {
@@ -232,6 +254,7 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       await mobile.getByRole("button", { name: "Mesas", exact: true }).click();
       await mobile.locator("#table").selectOption(tableId);
       await expect(mobile.locator("#waiter")).toHaveValue("");
+      await expect(mobile.locator("#tableActions")).toBeHidden();
       await expect(mobile.locator("#menuPanel")).toBeHidden();
       await mobile.locator("#waiter").selectOption(waiterId);
       await expect(mobile.locator("#customerPanel")).toBeHidden();
@@ -257,7 +280,10 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       await mobile.locator("#table").selectOption(tableId);
       await expect(mobile.locator("#waiter")).toHaveValue(waiterId);
       await expect(mobile.locator("#waiter")).toBeDisabled();
+      await expect(mobile.locator("#printBill")).toBeDisabled();
+      await expect(mobile.locator("#tablePrintHint")).toContainText("impresión directa");
       await addDrink();
+      await expect(mobile.locator("#tableActions")).toBeHidden();
       await pos.evaluate(orderId => window.gastronomy.addOrderItem({
         orderId, productId: "starter-muzza-grande", quantity: 1,
       }), tableOrder!.id);
@@ -288,8 +314,47 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       expect(updated).toHaveLength(1);
       expect(updated[0]!.waiterUserId).toBe(waiterId);
       expect(updated[0]!.items.reduce((sum, item) => sum + item.quantity, 0)).toBe(3);
+      const tickets = await fakeTablePrinters(app!);
+      await pos.evaluate(async orderId => {
+        const api = window.gastronomy;
+        const { settings } = await api.bootstrap();
+        Object.assign(settings.printing.kitchen, { mode: "SYSTEM_DIRECT", deviceName: "Cocina QA", autoPaper: false });
+        Object.assign(settings.printing.bill, { mode: "SYSTEM_DIRECT", deviceName: "Cuentas QA", autoPaper: false });
+        await api.saveSettings(settings);
+        await api.printOrder({ orderId, kind: "KITCHEN_ORDER" });
+      }, tableOrder!.id);
       await mobile.locator("#tabTables").click();
       await mobile.locator("#table").selectOption(tableId);
+      await test.step("Reimprimir y pedir la cuenta no cobra ni duplica tickets al perder la respuesta", async () => {
+        await mobile.setViewportSize({ width: 390, height: 844 });
+        await mobile.screenshot({ path: info.outputPath("impresion-mesa-telefono.png") });
+        await mobile.getByRole("button", { name: "Reimprimir comanda" }).click();
+        await expect(mobile.locator("#tablePrintHint")).toContainText("Comanda impresa", { timeout: 15000 });
+        let lostBill = false;
+        await mobile.route("**/v1/waiter/requests/*", async route => {
+          if (lostBill) return route.fallback();
+          const response = await route.fetch();
+          const { result } = await response.json();
+          if (result?.printKind === "CUSTOMER_BILL" && result.created) {
+            lostBill = true;
+            return route.abort("connectionreset");
+          }
+          return route.fulfill({ response });
+        });
+        await mobile.getByRole("button", { name: "Imprimir cuenta", exact: true }).click();
+        await expect(mobile.locator("#message")).toContainText("Impresión sin verificar", { timeout: 15000 });
+        await mobile.locator("#recover").click();
+        await expect(mobile.locator("#tablePrintHint")).toContainText("Cuenta impresa", { timeout: 15000 });
+        await expect(mobile.locator("#table")).toHaveValue(tableId);
+        expect(await tickets()).toEqual([
+          { device: "Cocina QA", reprint: false, total: false },
+          { device: "Cocina QA", reprint: true, total: false },
+          { device: "Cuentas QA", reprint: false, total: true },
+        ]);
+        expect((await readTable())[0]).toMatchObject({ id: tableOrder!.id, paidMinor: 0, payments: [] });
+        await mobile.setViewportSize({ width: 1366, height: 768 });
+        await mobile.screenshot({ path: info.outputPath("impresion-mesa-pc.png") });
+      });
       await mobile.getByRole("button", { name: "Cobrar mesa 31" }).click();
       await expect(mobile.locator("#checkoutTitle")).toContainText("Mesa 31");
       await mobile.locator("#paymentMethod").selectOption("CASH");
@@ -318,6 +383,11 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       expect(paidTable!.paidMinor).toBe(updated[0]!.totalMinor);
       expect(paidTable!.changeAmountMinor).toBe(50000);
       expect(paidTable!.waiterUserId).toBe(waiterId);
+      await mobile.locator("#tabTables").click();
+      await mobile.locator("#table").selectOption(tableId);
+      await expect(mobile.locator("#chargeTable")).toBeHidden();
+      await expect(mobile.getByRole("button", { name: "Reimprimir cuenta" })).toBeEnabled();
+      await mobile.locator("#tabInbox").click();
 
       // The desktop wins the same order while the browser has checkout open.
       await mobile.locator("#orders [data-action=COLLECT]").first().click();
