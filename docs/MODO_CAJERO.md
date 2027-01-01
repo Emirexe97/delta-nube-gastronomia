@@ -36,6 +36,13 @@ En **Bandeja → Devoluciones**, seleccioná el pedido y el medio original, indi
 
 Se ofrecen pagos manuales del turno abierto, hasta el neto disponible después de descontar el vuelto y lo ya devuelto. Los cobros individuales por consumos, la cuenta corriente, los pagos a cargo del repartidor y los envíos ya liquidados requieren revisión en la principal. **Registrar una devolución no hace un reintegro electrónico**. Los QR de Mercado Pago no se devuelven sólo en caja.
 
+## Atajos del cajero
+
+- **Bandeja:** buscá por número de pedido, nombre o teléfono. Los filtros **Todos**, **Borradores** y **Por cobrar** muestran cuántos coinciden. El último aparece sólo si el puesto tiene permiso de cobro.
+- **Mesas:** buscá por número, nombre de mesa o mozo y tocá la mesa. Usá **Cambiar mesa** para volver al listado. Si ya cargaste productos, revisá el destino antes de aceptar el cambio.
+- **Carta:** tocá **+1** para sumar un producto simple. Si buscaste y quedó un único resultado con la carta completa, también podés presionar **Enter**. Tocá el nombre para elegir cantidad, agregar una nota o personalizarlo. Las mitades y los combos siempre abren sus opciones.
+- **Tanda:** ajustá las cantidades con **−** y **+** antes de confirmar. En el teléfono, el botón inferior muestra las unidades y el total estimado. Los cambios de la tanda no se envían hasta confirmar.
+
 ## Cargar mesas a nombre de un mozo
 
 El botón de enlace, la pestaña **Mesas** y la autorización de cobro requieren la actualización del POS y del servicio de Pedidos que incluye estas funciones. No alcanza con la versión mínima para retiros y envíos.
@@ -47,7 +54,7 @@ El botón de enlace, la pestaña **Mesas** y la autorización de cobro requieren
 
 ## Imprimir con la mesa abierta
 
-En **Modo Cajero → Mesas**, elegí la mesa. Si tenés una tanda sin enviar, confirmala o descartala primero.
+Esta función requiere una versión del POS posterior a la **0.1.56** que incluya impresión de mesas desde Cajero. Actualizar la web por sí sola no habilita los botones. En **Modo Cajero → Mesas**, elegí la mesa. Si tenés una tanda sin enviar, confirmala o descartala primero.
 
 - **Imprimir comanda** envía a cocina todos los productos de la mesa que requieren preparación. Si ya salió una comanda, **Reimprimir comanda** imprime la comanda completa marcada como **REIMPRESIÓN**. Para enviar sólo lo nuevo, usá **Confirmar e imprimir tanda**.
 - **Imprimir cuenta** envía el detalle con precios y total a la impresora de cuentas. No registra un cobro ni libera la mesa. También podés pedir otra copia con **Reimprimir cuenta**.

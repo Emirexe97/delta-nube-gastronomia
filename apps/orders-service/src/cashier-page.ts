@@ -159,9 +159,47 @@ export const cashierHtml = String.raw`<!doctype html>
       }
       .orders {
         display: grid;
-        gap: 9px;
+        gap: 12px;
+        margin-top: 14px;
+      }
+      .toolbar, .filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .toolbar {
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      .toolbar h2 {
+        margin-bottom: 0;
+      }
+      .toolbar button, .filters button {
+        font-size: 14px;
+        padding: 8px 11px;
+      }
+      .filters {
+        margin-top: 10px;
+        gap: 6px;
+      }
+      .filters button {
+        flex: 1 1 auto;
+        min-height: 40px;
+        padding-inline: 7px;
+        font-size: 13px;
+      }
+      .filters [aria-pressed=true], .tabs .secondary.active {
+        background: var(--dn-color-primary-soft);
+        border-color: var(--dn-color-primary);
+        color: var(--dn-color-primary-hover);
+      }
+      .filters span {
+        margin-left: 4px;
+        font-variant-numeric: tabular-nums;
       }
       .order {
+        min-width: 0;
         border: 1px solid var(--dn-color-border);
         border-radius: 14px;
         padding: 13px;
@@ -172,6 +210,25 @@ export const cashierHtml = String.raw`<!doctype html>
       }
       .order p {
         margin: 6px 0;
+      }
+      #orders .order {
+        display: flex;
+        flex-direction: column;
+      }
+      #orders .actions {
+        margin-top: auto;
+        padding-top: 8px;
+      }
+      .order .pill {
+        flex-shrink: 0;
+      }
+      .order [data-action=COLLECT], .order [data-action=OPEN], .order [data-action=CLAIM] {
+        background: var(--dn-color-primary);
+        color: white;
+        border-color: transparent;
+      }
+      .order [data-action=COLLECT] {
+        flex: 1;
       }
       .pill {
         font-size: 11px;
@@ -191,9 +248,46 @@ export const cashierHtml = String.raw`<!doctype html>
         padding: 11px 0;
       }
       .product {
-        padding: 11px 0;
+        padding: 5px 0;
         border-top: 1px solid var(--dn-color-border);
       }
+      .product .product-detail {
+        flex: 1;
+        min-width: 0;
+        text-align: left;
+        overflow-wrap: anywhere;
+        padding: 7px 4px;
+        color: inherit;
+        background: transparent;
+        font-size: 16px;
+      }
+      .product-detail small {
+        display: block;
+        margin-top: 3px;
+        font-weight: 500;
+      }
+      .product [data-quick-add] {
+        min-width: 56px;
+        padding: 8px;
+      }
+      #total, #checkoutBalance, #draft .amount {
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        font-weight: 750;
+        color: var(--dn-color-text);
+      }
+      #total, #checkoutBalance { font-size: 21px; }
+      #ticketTitle { margin: 0; }
+      #draft { margin-top: 10px; }
+      #draft .line strong { color: var(--dn-color-text); }
+      #draft .line button { padding: 7px 12px; min-width: 44px; font-size: 17px; }
+      .quantity-controls {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin-top: 7px;
+      }
+      .quantity-controls [data-remove] { margin-left: auto; }
       .product:first-child {
         border: 0;
       }
@@ -220,10 +314,6 @@ export const cashierHtml = String.raw`<!doctype html>
       }
       .tabs button {
         white-space: nowrap;
-      }
-      .tabs .secondary.active {
-        border-color: var(--dn-color-primary);
-        color: var(--dn-color-primary);
       }
       dialog {
         width: min(620px, calc(100% - 20px));
@@ -320,6 +410,45 @@ export const cashierHtml = String.raw`<!doctype html>
         min-width: 0;
         text-overflow: ellipsis;
       }
+      #tablePanel .grid:has(#waiter:disabled) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #tablePanel .grid > div:has(#waiter:disabled) {
+        display: none;
+      }
+      #tableTiles {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+        gap: 8px;
+        max-height: 38dvh;
+        overflow-y: auto;
+        padding: 4px;
+        margin: 6px -4px 0;
+      }
+      #tableTiles button {
+        padding: 10px;
+        text-align: left;
+        overflow-wrap: anywhere;
+        background: var(--dn-color-surface);
+      }
+      #tableTiles small {
+        display: block;
+        font-weight: 550;
+        margin-top: 4px;
+      }
+      #tableTiles .occupied {
+        background: var(--dn-color-primary-soft);
+        border-color: color-mix(in srgb, var(--dn-color-primary) 38%, white);
+        color: var(--dn-color-primary-hover);
+      }
+      #tableTiles .paid {
+        color: #246043;
+        background: #eef8f1;
+        border-color: #bbd9c7;
+      }
+      #tableTiles .muted { grid-column: 1 / -1; }
+      #tablePanel .toolbar { margin-bottom: 4px; }
+      #tablePicker { margin-top: 12px; }
       #tableHint {
         margin: 12px 0 0;
         line-height: 1.45;
@@ -389,9 +518,6 @@ export const cashierHtml = String.raw`<!doctype html>
       #qrStatus {
         font-weight: 700;
       }
-      #refundOpen {
-        margin-bottom: 12px;
-      }
       #checkoutItems {
         max-height: 22dvh;
         overflow: auto;
@@ -420,19 +546,28 @@ export const cashierHtml = String.raw`<!doctype html>
         padding-bottom: 0;
       }
       @media (min-width: 900px) {
-        main:has(#composer.dining),
-        body:has(#composer.dining) header .bar {
-          max-width: 1080px;
+        main:has(#app:not([hidden])),
+        body:has(#app:not([hidden])) header .bar {
+          max-width: 1140px;
+        }
+        #inbox .filters { max-width: 480px; }
+        .orders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        #composer {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          grid-template-rows: auto auto 1fr;
+          column-gap: 16px;
+          align-items: start;
+        }
+        #customerPanel {
+          grid-row: 1 / 4;
         }
         #composer.dining {
           display: grid;
           grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-          grid-template-rows: auto auto 1fr;
-          column-gap: 16px;
-          align-items: start;
           padding-bottom: 24px;
         }
-        #composer.dining .jump {
+        #composer .jump {
           display: none;
         }
         #tablePanel {
@@ -444,7 +579,7 @@ export const cashierHtml = String.raw`<!doctype html>
         .dining #products {
           max-height: max(240px, 100dvh - 525px);
         }
-        .dining #ticketActions {
+        #ticketActions {
           margin-top: 0;
         }
       }
@@ -452,6 +587,13 @@ export const cashierHtml = String.raw`<!doctype html>
         .tabs button {
           font-size: 14px;
           padding-inline: 6px;
+        }
+        #tablePanel:has(#toggleTables:not([hidden])) .eyebrow {
+          display: none;
+        }
+        #tablePanel .toolbar > .row:has(#toggleTables:not([hidden])) {
+          width: 100%;
+          justify-content: space-between;
         }
       }
       input[type='datetime-local'] {
@@ -491,6 +633,8 @@ export const cashierHtml = String.raw`<!doctype html>
       }
       .jump button:last-child {
         flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
         max-width: 360px;
       }
       .jump button:first-child,
@@ -509,9 +653,23 @@ export const cashierHtml = String.raw`<!doctype html>
         font-size: 14px;
         padding: 9px;
       }
-      .product button:active {
-        background: #93310c;
+      .product .product-detail:hover, .product .product-detail:active {
+        background: var(--dn-color-surface-2);
       }
+      button:not(:disabled):active {
+        filter: brightness(.92);
+      }
+      #busy {
+        margin: 0;
+        color: var(--dn-color-primary-hover);
+        font-size: 14px;
+        font-weight: 700;
+      }
+      header:has(#busy:not([hidden])) #connection { display: none; }
+      #app[inert] { cursor: progress; }
+      #app input[type=search] { scroll-margin-block: 120px; }
+      #tablePicker:not([hidden]) ~ #tableActions,
+      #tablePicker:not([hidden]) ~ #tablePrintHint { display: none; }
     </style>
   </head>
   <body>
@@ -522,6 +680,7 @@ export const cashierHtml = String.raw`<!doctype html>
           <h1>Pedidos</h1>
         </div>
         <span id="connection" class="muted">Sin vincular</span>
+        <span id="busy" role="status" hidden>Consultando caja…</span>
         <button id="session" class="secondary" hidden>Sesión</button>
       </div>
     </header>
@@ -559,16 +718,24 @@ export const cashierHtml = String.raw`<!doctype html>
         <div id="message" class="status" role="status" aria-live="polite" hidden></div>
         <button id="recover" hidden>Verificar último cambio</button>
         <section id="inbox" class="card">
-          <div class="row spread">
+          <div class="toolbar">
             <div>
               <p class="eyebrow">Turno activo</p>
               <h2 id="cashierName">Bandeja compartida</h2>
             </div>
-            <button id="refresh" class="secondary">Actualizar</button>
+            <div class="row">
+              <button id="refundOpen" class="secondary" hidden>Devoluciones</button>
+              <button id="refresh" class="secondary">Actualizar</button>
+            </div>
           </div>
-          <button id="refundOpen" class="secondary" hidden>Devoluciones</button>
+          <input id="orderSearch" type="search" aria-label="Buscar pedido" placeholder="N.º de pedido, cliente o teléfono" />
+          <div class="filters" id="orderFilters" role="group" aria-label="Filtrar pedidos">
+            <button class="secondary" data-filter="all" aria-pressed="true">Todos <span></span></button>
+            <button class="secondary" data-filter="draft" aria-pressed="false">Borradores <span></span></button>
+            <button class="secondary" data-filter="collect" aria-pressed="false" hidden>Por cobrar <span></span></button>
+          </div>
           <div id="orders" class="orders"></div>
-          <p id="empty" class="muted" hidden>No hay pedidos para atender.</p>
+          <p id="empty" class="muted" role="status" hidden>No hay pedidos para atender.</p>
         </section>
 
         <section id="composer" hidden>
@@ -578,9 +745,16 @@ export const cashierHtml = String.raw`<!doctype html>
             <button id="goTicket">Pedido</button>
           </nav>
           <div class="card" id="tablePanel" hidden>
-            <div class="row spread">
+            <div class="toolbar">
               <p class="eyebrow">Salón · Mesas</p>
-              <button id="refreshTables" class="secondary">Actualizar mesas</button>
+              <div class="row">
+                <button id="toggleTables" class="secondary" aria-controls="tablePicker" aria-expanded="true" hidden>Cambiar mesa</button>
+                <button id="refreshTables" class="secondary">Actualizar mesas</button>
+              </div>
+            </div>
+            <div id="tablePicker">
+              <input type="search" id="tableSearch" aria-label="Buscar mesa" placeholder="Buscar por número, mesa o mozo" />
+              <div id="tableTiles" role="group" aria-label="Mesas del salón"></div>
             </div>
             <div class="grid">
               <div>
@@ -669,10 +843,13 @@ export const cashierHtml = String.raw`<!doctype html>
           </div>
 
           <div class="card" id="menuPanel">
-            <p class="eyebrow">Carta</p>
-            <h2>Elegí los productos</h2>
-            <label for="search">Buscar producto</label>
-            <input id="search" type="search" placeholder="Nombre o categoría" />
+            <div class="toolbar">
+              <h2>Carta</h2>
+              <span class="muted">Tocá el nombre para personalizar</span>
+            </div>
+            <input id="search" type="search" aria-label="Buscar producto" placeholder="Nombre, código o categoría" />
+            <p id="menuStatus" class="muted" role="status" hidden></p>
+            <button id="retryMenu" class="secondary" hidden>Reintentar carga</button>
             <div id="products"></div>
             <button id="more" class="secondary" hidden>Ver más productos</button>
           </div>

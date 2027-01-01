@@ -260,11 +260,37 @@ export const cashierClient = String.raw`
     }
   }
   const byId = (orderId) => state.orders.find((o) => o.id === orderId);
+  let orderFilter = 'all';
+  el('orderSearch').oninput = () => renderBoard();
+  el('orderFilters').onclick = (event) => {
+    const button = event.target.closest('[data-filter]');
+    if (!button) return;
+    orderFilter = button.dataset.filter;
+    renderBoard();
+  };
   function renderBoard() {
-    const orders = state.orders;
+    if (!state.canCollect && orderFilter === 'collect') orderFilter = 'all';
+    const q = normalize(value('orderSearch'));
+    const digits = q.replace(/\D/g, '');
+    const matching = state.orders.filter(o => !q ||
+      ('#' + o.number).includes(q) || normalize(o.customerNameSnapshot || '').includes(q) ||
+      (digits && /^[\d\s()+.-]+$/.test(q) && (o.customerPhoneSnapshot || '').replace(/\D/g, '').includes(digits)));
+    const groups = {
+      all: matching,
+      draft: matching.filter(o => o.lifecycleStatus === 'DRAFT'),
+      collect: matching.filter(o => o.lifecycleStatus === 'CONFIRMED' && o.balanceMinor > 0),
+    };
+    for (const button of el('orderFilters').querySelectorAll('[data-filter]')) {
+      const key = button.dataset.filter;
+      button.hidden = key === 'collect' && !state.canCollect;
+      button.setAttribute('aria-pressed', String(key === orderFilter));
+      button.querySelector('span').textContent = groups[key].length;
+    }
+    const orders = groups[orderFilter];
     el('empty').hidden = !!orders.length;
+    el('empty').textContent = q || orderFilter !== 'all' ? 'No hay pedidos que coincidan con estos filtros.' : 'No hay pedidos para atender.';
     el('orders').innerHTML = orders
-      .map((order, index) => {
+      .map((order) => {
         const i = order.intake,
           draft = order.lifecycleStatus === 'DRAFT',
           minutes = Math.max(0, Math.floor((Date.now() - Date.parse(order.createdAt)) / 60000));
@@ -276,7 +302,7 @@ export const cashierClient = String.raw`
         const label = order.customerNameSnapshot || order.customerPhoneSnapshot || 'Sin nombre';
         const button = (action, text) =>
           '<button class="secondary" data-order="' +
-          index +
+          esc(order.id) +
           '" data-action="' +
           action +
           '">' +
@@ -383,6 +409,7 @@ export const cashierClient = String.raw`
     clearTimeout(auto);
     clearTimeout(poll);
     saving = true;
+    const busy = setTimeout(() => { el('busy').hidden = false; }, 300);
     el('app').inert = true;
     el('newBar').inert = true;
     el('addItem').disabled = true;
@@ -395,6 +422,8 @@ export const cashierClient = String.raw`
     } catch (e) {
       failure(e);
     } finally {
+      clearTimeout(busy);
+      el('busy').hidden = true;
       saving = false;
       el('app').inert = false;
       el('newBar').inert = false;
@@ -432,7 +461,8 @@ export const cashierClient = String.raw`
   el('orders').onclick = (event) => {
     const button = event.target.closest('[data-order]');
     if (!button) return;
-    const order = state.orders[Number(button.dataset.order)];
+    const order = byId(button.dataset.order);
+    if (!order) return;
     const action = button.dataset.action;
     if (action === 'COLLECT') return openCheckout(order.id);
     if (action === 'OPEN' && order.intake.state !== 'WAITING') return run(() => open(order));
@@ -489,6 +519,8 @@ export const cashierClient = String.raw`
     el('tabInbox').classList.remove('active');
     el('tabNew').classList.add('active');
     el('phone').value = el('search').value = el('customerResults').textContent = '';
+    shown = 10;
+    el('products').scrollTop = 0;
     el('address').innerHTML = '<option value="">Ingresar dirección</option>';
     if (unsaved?.customerAddressId) {
       el('address').add(new Option(unsaved.deliveryAddress, unsaved.customerAddressId, true, true));
@@ -630,13 +662,14 @@ export const cashierClient = String.raw`
       const room = await rpc('cashier.getTables');
       board();
       el('connection').textContent = 'Conectado';
-      dining = { room, table: null, waiterId: '', items: [] };
+      dining = { room, table: null, waiterId: '', items: [], picking: true };
       el('composer').classList.add('dining');
       el('inbox').hidden = el('newBar').hidden = el('customerPanel').hidden = true;
       el('composer').hidden = el('tablePanel').hidden = false;
       el('tabInbox').classList.remove('active');
       el('tabTables').classList.add('active');
-      el('search').value = '';
+      el('search').value = el('tableSearch').value = '';
+      el('products').scrollTop = el('tableTiles').scrollTop = 0;
       shown = 10;
       renderTables();
       renderProducts();
@@ -649,6 +682,46 @@ export const cashierClient = String.raw`
   }
   const tableName = (t) => 'Mesa ' + t.number + (t.name && t.name !== 'Mesa ' + t.number ? ' · ' + t.name : '');
   const selectable = (t) => t && (t.available || t.chargeOrderId || t.printOrderId);
+  function tableStatus(t, waiters) {
+    if (t.paid) return 'Pagada';
+    if (!t.available) return t.chargeOrderId ? 'Para cobrar' : t.printOrderId ? 'Sólo impresión' : 'Ver en caja';
+    return t.orderId ? waiters.find(w => w.id === t.waiterUserId)?.name || 'Ocupada' : 'Libre';
+  }
+  function renderTablePicker() {
+    const { tables, waiters } = dining.room;
+    const show = dining.picking || !el('table').value;
+    el('toggleTables').hidden = !el('table').value;
+    el('toggleTables').textContent = show ? 'Volver' : 'Cambiar mesa';
+    el('toggleTables').setAttribute('aria-expanded', String(show));
+    el('tablePicker').hidden = !show;
+    if (!show) return;
+    const q = normalize(value('tableSearch'));
+    const tiles = [];
+    for (const t of tables) {
+      const label = tableName(t), status = tableStatus(t, waiters);
+      if (q && !normalize(label + ' ' + status).includes(q)) continue;
+      const style = t.paid ? 'paid' : t.orderId || t.chargeOrderId || t.printOrderId ? 'occupied' : '';
+      const disabled = !selectable(t) || (dining.items.length && !t.available);
+      tiles.push('<button class="secondary ' + style + '" data-table-id="' + esc(t.id) + '"' +
+        (disabled ? ' disabled' : '') + '>' + esc(label) + '<small>' + esc(status) + '</small></button>');
+    }
+    el('tableTiles').innerHTML = tiles.join('') || '<p class="muted">No se encontraron mesas.</p>';
+  }
+  el('tableSearch').oninput = () => {
+    el('tableTiles').scrollTop = 0;
+    renderTablePicker();
+  };
+  el('toggleTables').onclick = () => {
+    dining.picking = !dining.picking;
+    el('tableSearch').value = '';
+    renderTablePicker();
+  };
+  el('tableTiles').onclick = (event) => {
+    const button = event.target.closest('[data-table-id]');
+    if (!button || button.disabled) return;
+    el('table').value = button.dataset.tableId;
+    el('table').onchange();
+  };
   const documents = [
     { kind: 'KITCHEN_ORDER', button: 'printKitchen', label: 'comanda', job: 'kitchenJob', printer: 'canPrint' },
     { kind: 'CUSTOMER_BILL', button: 'printBill', label: 'cuenta', job: 'billJob', printer: 'canPrintBill' },
@@ -692,13 +765,12 @@ export const cashierClient = String.raw`
     const target = el('table'), owner = el('waiter');
     target.innerHTML = '<option value="">Elegí una mesa</option>';
     for (const t of room.tables) {
-      const status = t.paid ? 'Pagada' : !t.available ? (t.chargeOrderId ? 'Para cobrar' : t.printOrderId ? 'Sólo impresión' : 'Ver en caja') : t.orderId
-        ? room.waiters.find(w => w.id === t.waiterUserId)?.name : 'Libre';
-      const option = new Option(tableName(t) + ' · ' + status, t.id);
+      const option = new Option(tableName(t) + ' · ' + tableStatus(t, room.waiters), t.id);
       option.disabled = !selectable(t);
       target.add(option);
     }
     target.value = stale ? '' : table?.id || '';
+    renderTablePicker();
     owner.innerHTML = '<option value="">' + (table && !stale && !table.available ? 'No editable' : 'Elegí un mozo') + '</option>';
     for (const w of room.waiters)
       owner.add(new Option(w.name + (w.staffNumber ? ' · N.º ' + w.staffNumber : ''), w.id));
@@ -711,13 +783,13 @@ export const cashierClient = String.raw`
     dining.target = dining.ready ? tableName(table) + ' · ' + waiter.name : '';
     el('tableHint').className = stale ? 'status warn' : 'muted';
     el('tableHint').textContent = !room.tables.length ? 'No hay mesas activas en Salón.'
-      : stale ? tableName(table) + ' cambió. Volvé a elegir la mesa y revisá la tanda antes de enviarla.'
+      : stale ? tableName(table) + ' cambió. Volvé a elegirla antes de continuar.'
       : table?.paid ? 'Mesa pagada. Podés imprimir hasta que se cierre.'
       : table?.chargeOrderId && !table.available ? 'Podés cobrar esta mesa. Para modificarla, revisala en la caja principal.'
       : table?.printOrderId && !table.available ? 'Mesa abierta sólo para impresión desde este puesto.'
       : !room.waiters.length ? 'No hay mozos activos. Pedí que los habiliten en caja.'
       : !table ? 'Elegí una mesa libre o agregá productos a una abierta.'
-      : table.orderId ? 'Atiende ' + waiter.name + ' · Consumo actual: ' + money(table.totalMinor) + '. Se suma sólo lo nuevo.'
+      : table.orderId ? 'Consumo actual: ' + money(table.totalMinor) + ' · Se suma sólo lo nuevo.'
       : !waiter ? 'Elegí a nombre de quién abrir la mesa.'
       : 'La mesa se abrirá a nombre de ' + waiter.name + ' al confirmar.';
     showTicket(dining.ready || !!items.length);
@@ -734,6 +806,8 @@ export const cashierClient = String.raw`
       dining.table = next || null;
       dining.waiterId = next?.waiterUserId || '';
       dining.lastPrintId = null;
+      dining.picking = !next;
+      el('tableSearch').value = '';
     }
     renderTables();
   };
@@ -741,9 +815,16 @@ export const cashierClient = String.raw`
     dining.waiterId = value('waiter');
     renderTables();
   };
-  function addTableItem(input) {
+  function setQuantity(item, quantity) {
+    item.quantity = item.input.quantity = quantity;
+    item.lineTotalMinor = item.unit * quantity;
+  }
+  function addTableItem(p, input, quick) {
+    if (quick) {
+      const same = dining.items.find(i => i.quick && i.input.productId === p.id && i.quantity < 99);
+      if (same) return setQuantity(same, same.quantity + 1);
+    }
     if (dining.items.length >= 80) throw problem('Confirmá esta tanda antes de sumar más productos.');
-    const p = catalogItem;
     let name = p.name, unit = price(p);
     if (input.secondProductId) {
       const second = menu.find(x => x.id === input.secondProductId);
@@ -765,7 +846,7 @@ export const cashierClient = String.raw`
       name += ' · ' + slot.quantity + ' × ' + chosen.name;
       extras(selection.modifierIds, slot.quantity);
     }
-    dining.items.push({ input, productNameSnapshot: name, notes: input.notes,
+    dining.items.push({ input, quick, unit, productNameSnapshot: name, notes: input.notes,
       quantity: input.quantity, lineTotalMinor: unit * input.quantity });
   }
   function finishTable(receipt, print) {
@@ -1148,6 +1229,12 @@ export const cashierClient = String.raw`
         .join('')
     );
   }
+  el('phone').onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.repeat && !event.isComposing) {
+      event.preventDefault();
+      el('findCustomer').click();
+    }
+  };
   el('findCustomer').onclick = () =>
     run(async () => {
       const phone = value('phone').replace(/\D/g, '');
@@ -1235,10 +1322,14 @@ export const cashierClient = String.raw`
   };
   async function loadMenu() {
     if (menuRequest) return menuRequest;
+    el('retryMenu').hidden = true;
     menuRequest = (async () => {
       while (menuOffset != null) {
         const data = await rpc('cashier.getMenu', { offset: menuOffset });
-        menu.push(...data.products);
+        if (data.nextOffset != null && data.nextOffset <= menuOffset)
+          throw problem('La carta cambió. Volvé a cargarla.');
+        for (const p of data.products)
+          menu.push({ ...p, searchText: normalize([p.name, p.code, p.categoryName].join(' ')) });
         if (data.modifiers?.length) modifiers = data.modifiers;
         menuOffset = data.nextOffset;
         renderProducts();
@@ -1246,10 +1337,15 @@ export const cashierClient = String.raw`
     })();
     try {
       await menuRequest;
+    } catch (error) {
+      el('retryMenu').hidden = false;
+      renderProducts();
+      throw error;
     } finally {
       menuRequest = null;
     }
   }
+  el('retryMenu').onclick = () => run(loadMenu);
   const price = (p) => dining ? p.salonPriceMinor : value('type') === 'DELIVERY' ? p.deliveryPriceMinor : p.priceMinor;
   const normalize = (s) =>
     s
@@ -1257,45 +1353,50 @@ export const cashierClient = String.raw`
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase();
   let shown = 10;
+  const simpleProduct = p => !p.halfGroup && !p.comboDefinition;
+  function chooseProduct(product, quick) {
+    run(async () => {
+      if (dining && !dining.ready) throw problem('Revisá la mesa y el mozo antes de agregar productos.');
+      if (quick && simpleProduct(product))
+        return addProduct(product, { productId: product.id, quantity: 1, notes: '' }, true);
+      if (!simpleProduct(product)) await loadMenu();
+      itemDialog(product);
+    });
+  }
   function renderProducts() {
     const q = normalize(value('search'));
-    const matches = menu.filter(
-      (p) => price(p) != null && normalize([p.name, p.code, p.categoryName].join(' ')).includes(q),
-    );
+    const matches = menu.filter(p => price(p) != null && p.searchText.includes(q));
+    el('menuStatus').hidden = menuOffset == null;
+    el('menuStatus').textContent = !el('retryMenu').hidden ? 'No se pudo completar la carta.'
+      : menu.length ? 'Cargando más productos…' : 'Cargando la carta…';
     el('products').innerHTML =
       matches
         .slice(0, shown)
-        .map(
-          (p, i) =>
-            '<div class="product row spread"><div><strong>' +
-            esc(p.name) +
-            '</strong><div class="muted">' +
-            esc(p.categoryName) +
-            ' · ' +
-            money(price(p)) +
-            '</div></div>' +
-            '<button data-product="' +
-            i +
-            '" aria-label="Agregar ' +
-            esc(p.name) +
-            '">＋</button></div>',
-        )
-        .join('') ||
-      '<p class="muted">' + (menuOffset == null ? 'Sin coincidencias.' : 'Cargando la carta…') + '</p>';
+        .map((p, i) => {
+          const name = esc(p.name);
+          return '<div class="product row spread"><button class="product-detail" data-product="' + i +
+            '" aria-label="Personalizar ' + name + '">' + name + '<small class="muted">' +
+            esc(p.categoryName) + ' · ' + money(price(p)) + '</small></button>' +
+            (simpleProduct(p) ? '<button data-quick-add="' + i + '" aria-label="Sumar una unidad de ' + name + '">+1</button>'
+              : '<button class="secondary" data-options="' + i + '" aria-label="Elegir opciones de ' + name + '">Elegir</button>') +
+            '</div>';
+        }).join('') || (menuOffset == null ? '<p class="muted">Sin coincidencias.</p>' : '');
     el('more').hidden = matches.length <= shown;
     el('products').onclick = (event) => {
-      const button = event.target.closest('[data-product]');
+      const button = event.target.closest('button');
       if (!button) return;
-      const product = matches[Number(button.dataset.product)];
-      clearTimeout(auto);
-      run(async () => {
-        if (product.halfGroup || product.comboDefinition) await loadMenu();
-        itemDialog(product);
-      });
+      const { product, options, quickAdd } = button.dataset;
+      chooseProduct(matches[Number(product ?? options ?? quickAdd)], quickAdd !== undefined);
+    };
+    el('search').onkeydown = (event) => {
+      if (event.key !== 'Enter' || event.repeat || event.isComposing || !q || menuOffset != null) return;
+      event.preventDefault();
+      if (matches.length === 1) chooseProduct(matches[0], true);
     };
   }
   el('search').oninput = () => {
     shown = 10;
+    el('products').scrollTop = 0;
     renderProducts();
   };
   el('more').onclick = () => {
@@ -1367,18 +1468,26 @@ export const cashierClient = String.raw`
         }));
       const extras = checked(el('itemModifiers'));
       if (extras.length) input.modifierIds = extras;
-      if (dining) {
-        addTableItem(input);
-        el('itemDialog').close();
-        renderTables();
-        return;
-      }
+      await addProduct(catalogItem, input, false);
+    });
+  async function addProduct(product, input, quick) {
+    if (dining) {
+      if (!dining.ready) throw problem('La mesa cambió. Revisá la selección antes de agregar productos.');
+      addTableItem(product, input, quick);
+      renderTables();
+    } else {
       await persist(true);
       current = await command('ADD', input);
-      el('itemDialog').close();
       renderDraft();
       say('Agregado · ' + money(current.totalMinor) + ' en el pedido');
+    }
+    if (el('itemDialog').open) el('itemDialog').close();
+    if (quick && matchMedia('(pointer: fine)').matches) requestAnimationFrame(() => {
+      if (el('menuPanel').hidden || el('composer').hidden || saving) return;
+      el('search').focus({ preventScroll: true });
+      el('search').select();
     });
+  }
   function renderDraft() {
     el('composeTitle').textContent = current ? 'Pedido #' + current.number : 'Nuevo pedido';
     el('tabNew').textContent = current ? '＋ Otro pedido' : 'Nuevo pedido';
@@ -1390,7 +1499,9 @@ export const cashierClient = String.raw`
     el('roundTarget').hidden = !dining;
     el('roundTarget').textContent = dining?.target || 'Revisá la mesa y el mozo antes de enviar.';
     el('total').textContent = money(total);
-    el('goTicket').textContent = (dining ? 'Tanda' : 'Pedido') + ' · ' + money(total);
+    const units = items.reduce((n, i) => n + i.quantity, 0);
+    el('goTicket').textContent = (dining ? 'Tanda' : 'Pedido') + (units ? ' (' + units + ')' : '') + ' · ' + money(total);
+    el('goCustomer').textContent = dining?.table ? 'Mesa ' + dining.table.number : 'Cliente';
     el('confirmOnly').textContent = dining ? (dining.table?.orderId ? 'Agregar a la mesa' : 'Abrir mesa') : 'Confirmar pedido';
     el('confirmPrint').hidden = !!dining && !dining.room.canPrint;
     el('confirmPrint').textContent = dining ? 'Confirmar e imprimir tanda' : 'Confirmar e imprimir comanda';
@@ -1402,10 +1513,13 @@ export const cashierClient = String.raw`
             item.quantity +
             ' × ' +
             esc(item.productNameSnapshot) +
-            '</strong>' +
-            '<span>' +
-            money(item.lineTotalMinor) +
-            '</span><button class="secondary" data-remove="' +
+            '</strong><span class="amount">' + money(item.lineTotalMinor) + '</span>' +
+            (dining ? '</div><div class="quantity-controls">' +
+              '<button class="secondary" data-index="' + index + '" data-step="-1" aria-label="Restar una unidad de ' +
+              esc(item.productNameSnapshot) + '"' + (item.quantity <= 1 ? ' disabled' : '') + '>−</button>' +
+              '<button class="secondary" data-index="' + index + '" data-step="1" aria-label="Sumar otra unidad de ' +
+              esc(item.productNameSnapshot) + '"' + (item.quantity >= 99 ? ' disabled' : '') + '>+</button>' : '') +
+            '<button class="secondary" data-remove="' +
             index +
             '" aria-label="Quitar ' +
             esc(item.productNameSnapshot) +
@@ -1416,6 +1530,13 @@ export const cashierClient = String.raw`
         .join('') || 'Todavía no agregaste productos.';
     el('confirmOnly').disabled = el('confirmPrint').disabled = !items.length || (!!dining && !dining.ready);
     el('draft').onclick = (event) => {
+      const step = event.target.closest('[data-step]');
+      if (step && dining && !step.disabled) {
+        const item = items[Number(step.dataset.index)];
+        setQuantity(item, item.quantity + Number(step.dataset.step));
+        renderDraft();
+        return;
+      }
       const button = event.target.closest('[data-remove]');
       if (!button) return;
       const index = Number(button.dataset.remove);
