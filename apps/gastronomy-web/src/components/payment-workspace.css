@@ -1,3 +1,20 @@
+.pay-return {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin: 4px 0 8px;
+  background: #edf7f4;
+  color: #20584e;
+  border: 1px solid #bfded5;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pay-return input { width: 17px; height: 17px; accent-color: #16675c; }
+.pay-return strong { overflow-wrap: anywhere; }
 .pay-workspace {
   --pay-ink: #23343b;
   --pay-muted: #647782;
@@ -165,6 +182,34 @@
   letter-spacing: 0.09em;
   text-transform: uppercase;
 }
+.pay-workspace .pay-mixed-method {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--pay-line);
+  border-radius: 7px;
+  background: #fbfcfc;
+}
+.pay-workspace .pay-complete-rest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #b8cfd1;
+  border-radius: 5px;
+  color: #285762;
+  background: #edf5f4;
+  font-size: 12px;
+  font-weight: 680;
+}
+.pay-workspace .pay-complete-rest:hover { background: #dceceb; }
+.pay-workspace .pay-complete-rest:focus-visible {
+  outline: 2px solid #397785;
+  outline-offset: 2px;
+}
+.pay-workspace .pay-complete-rest strong { font-variant-numeric: tabular-nums; }
 .pay-workspace > form > fieldset > .grid.gap-3.sm\:grid-cols-2 {
   padding: 14px;
   border: 1px solid var(--pay-line);

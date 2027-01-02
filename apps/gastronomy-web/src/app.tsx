@@ -34,6 +34,7 @@ import brandSymbol from "./assets/brand/simbolo.png";
 import brandWordmark from "./assets/brand/marca.png";
 import { useBootstrap } from "./api";
 import { OrderPrintStatus } from "./components/order-print-status";
+import { OperationBar, OperationDesk } from "./components/operation-desk";
 import { formatMoney, humanError } from "./lib";
 import { DashboardPage } from "./pages/dashboard-page";
 const TablesPage = lazy(() => import("./pages/tables-page").then(m => ({ default: m.TablesPage })));
@@ -154,6 +155,7 @@ export function App() {
   const contentRef = useRef<HTMLDivElement>(null);
   const routeHeadingRef = useRef<HTMLHeadingElement>(null);
   const dirtyFormsRef = useRef(new WeakSet<HTMLFormElement>());
+  const canLeaveForTask = useRef<() => boolean>(() => true);
   const navigationNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -191,7 +193,7 @@ export function App() {
       const dirtyMarker = [
         ...document.querySelectorAll('[data-navigation-dirty="true"]'),
       ].some(
-        (element) => includePreserved || !isPreservedWorkspaceElement(element),
+        (element) => includePreserved || (!isPreservedWorkspaceElement(element) && !element.hasAttribute("data-parked-operation")),
       );
       return (
         dirtyMarker ||
@@ -206,6 +208,7 @@ export function App() {
       [...document.querySelectorAll('[role="dialog"][aria-busy="true"]')].some(
         (element) => !isInactiveWorkspaceElement(element),
       );
+    canLeaveForTask.current = () => !hasCriticalOperation() && !hasPendingFormChanges();
     const hasOpenModal = () =>
       [...document.querySelectorAll('[role="dialog"]')].some(
         (element) =>
@@ -252,6 +255,7 @@ export function App() {
         dirtyForms.delete(event.target);
     };
     const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const destination =
         event.key === "F2"
           ? "/salon"
@@ -577,6 +581,7 @@ export function App() {
       ready={!license.isLoading}
       autoOffer={!bootstrap.data.operatorIdentified && license.data?.canOperate === true}
     >
+    <OperationDesk key={bootstrap.data.currentUser.id} data={bootstrap.data} canLeave={() => canLeaveForTask.current()}>
     <div
       data-dispatch-chrome={location.pathname === "/pedidos" ? (collapsed ? "compact" : "expanded") : undefined}
       data-summary-chrome={location.pathname === "/resumen" ? (collapsed ? "compact" : "expanded") : undefined}
@@ -764,6 +769,7 @@ export function App() {
           </div>
         </header>
         <div className="flex min-h-0 flex-col">
+        <OperationBar />
         <OrderPrintStatus />
         {signedIn && (bootstrap.data.currentUser.permissions.includes("settings.manage") ||
           bootstrap.data.currentUser.permissions.includes("*")) && <AutomaticBackupNotice />}
@@ -904,7 +910,7 @@ export function App() {
           </Suspense>
           </RouteErrorBoundary>
           {visitedSalon ? (
-            <PreservedWorkspace active={location.pathname.startsWith("/salon")}>
+            <PreservedWorkspace key={"salon:" + bootstrap.data.cashSession?.id} active={location.pathname.startsWith("/salon")}>
               <RouteErrorBoundary>
               <Suspense fallback={<AppState kind="loading" placement="inline" headingLevel="h2" eyebrow="Salón" title="Cargando sección" message="Estamos preparando las mesas…" />}>
               <TablesPage data={bootstrap.data} />
@@ -914,6 +920,7 @@ export function App() {
           ) : null}
           {visitedOrders ? (
             <PreservedWorkspace
+              key={"pedidos:" + bootstrap.data.cashSession?.id}
               active={location.pathname.startsWith("/pedidos")}
             >
               <RouteErrorBoundary>
@@ -927,6 +934,7 @@ export function App() {
         </div>
       </main>
     </div>
+    </OperationDesk>
     </TutorialProvider>
   );
 }

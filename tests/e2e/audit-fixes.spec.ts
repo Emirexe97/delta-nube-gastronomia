@@ -361,6 +361,7 @@ test("Escape y Cancelar protegen metadatos; abc e Infinity no crean pedidos", as
   page.on("pageerror", (error) => errors.push(error.message));
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Nuevo envío", exact: true });
   await dialog
     .getByLabel("Nombre del cliente *", { exact: true })
@@ -373,7 +374,7 @@ test("Escape y Cancelar protegen metadatos; abc e Infinity no crean pedidos", as
     exact: true,
   });
   const productsFirst = dialog.getByRole("button", {
-    name: "Cargar productos primero",
+    name: "Guardar y cargar productos",
     exact: true,
   });
   await expect(create).toBeDisabled();

@@ -89,12 +89,10 @@ test("permite cargar productos primero, bloquea confirmar sin cliente y conserva
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: /F3 Para retirar/ }).click();
   const create = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
-  await create
-    .getByRole("button", { name: "Cargar productos primero" })
-    .click();
+  await expect(create.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
 
   const editor = page.getByRole("dialog", {
-    name: /Pedido #\d+ · Para retirar/,
+    name: /^(Nuevo pedido para retirar|Pedido #\d+ · Para retirar)$/,
   });
   await editor.locator('[id^="order-editor-product-"]').filter({ hasText: "Muzzarella grande" }).click();
   const addedItem = editor.getByRole("article");
@@ -124,7 +122,7 @@ test("permite cargar productos primero, bloquea confirmar sin cliente y conserva
   expect(result.error).toMatch(/cliente|teléfono|datos/i);
   expect(result.retainedItems).toBe(1);
   await editor
-    .getByRole("button", { name: "Cliente y envío", exact: true })
+    .getByRole("button", { name: "Agregar cliente", exact: true })
     .click();
   const metadata = page.getByRole("region", {
     name: "Datos del cliente y envío",
@@ -175,7 +173,7 @@ test("la modalidad se elige en modal y el pedido sin cobrar conserva identidad, 
     .getByRole("button", { name: "Cliente y envío", exact: true })
     .click();
   const modeDialog = page.getByRole("region", { name: "Datos del cliente y envío" });
-  await modeDialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await modeDialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   await modeDialog.getByLabel("Dirección").fill("Calle Flex 123");
   await modeDialog.getByLabel("Costo de envío", { exact: true }).fill("2500");
   await modeDialog
@@ -333,7 +331,7 @@ test("el editor cobrado exige PIN y motivo para pasar a envío, cobrar saldo y d
     })
     .click();
   let editModal = page.getByRole("dialog", { name: /Editar datos ·/ });
-  await editModal.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await editModal.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   await editModal.getByLabel("Dirección").fill("Calle Flex 123");
   await editModal.getByLabel("Costo de envío", { exact: true }).fill("2500");
   await editModal
@@ -374,7 +372,7 @@ test("el editor cobrado exige PIN y motivo para pasar a envío, cobrar saldo y d
     })
     .click();
   editModal = page.getByRole("dialog", { name: /Editar datos ·/ });
-  await editModal.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await editModal.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   await editModal
     .getByLabel("Motivo del cambio (obligatorio)")
     .fill("Cliente vuelve a retirar");

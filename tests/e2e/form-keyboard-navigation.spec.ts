@@ -163,15 +163,14 @@ test("combobox abierto: Enter selecciona la opción y no salta el campo", async 
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
+  await delivery.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const search = delivery.getByRole("combobox", { name: /Buscar cliente/ });
   await search.fill("Cliente combobox");
   await expect(
     page.getByRole("option", { name: /Cliente combobox/ }),
   ).toBeVisible();
   await search.press("Enter");
-  await expect(delivery.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    "11 5555-9900",
-  );
+  await expect(delivery.getByText("11 5555-9900", { exact: true })).toBeVisible();
   await expect(delivery).toBeVisible();
   await delivery.getByRole("button", { name: "Cerrar" }).click();
   await resolveDiscardConfirmation(page, "discard");

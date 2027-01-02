@@ -3,6 +3,7 @@ import type { BootstrapDto, CustomerDto, OrderDto } from "@gastronomy/contracts"
 import { CreditCard, Receipt } from "@phosphor-icons/react";
 import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
+import { OperationBar, useDesk, type Operation, type PaymentDraft } from "./operation-desk";
 import { QrCheckout } from "./qr-checkout";
 import "./payment-workspace.css";
 import { useOrderDispatchMutation } from "../api";
@@ -22,7 +23,13 @@ export function PaymentModal({
   onError,
   completeOnPay,
   onOpenDeposit,
+  task,
+  draft,
+  onSuspend,
 }: {
+  task?: Operation;
+  draft?: PaymentDraft;
+  onSuspend(): void;
   open: boolean;
   order: OrderDto;
   data: BootstrapDto;
@@ -31,6 +38,18 @@ export function PaymentModal({
   completeOnPay: boolean;
   onOpenDeposit?(): void;
 }) {
+  const desk = useDesk();
+  const backTo = desk?.returnOrder(order.id);
+  const [autoReturn, setAutoReturn] = useState(true);
+  const paymentSucceeded = (settled: boolean) => {
+    desk?.paymentDone(order.id, settled && autoReturn && !!backTo);
+    onClose();
+  };
+  const cancel = () => {
+    desk?.clearReturn();
+    onClose();
+  };
+  const [qrWriting, setQrWriting] = useState(false);
   const remaining = Math.max(0, order.totalMinor - order.paidMinor);
   const [values, setValues] = useState<Record<string, string>>({});
   const [references, setReferences] = useState<Record<string, string>>({});
@@ -96,31 +115,40 @@ export function PaymentModal({
       data.settings.deliveryDriverPaymentMode === "ON_ORDER_PAYMENT",
   );
   const firstPaymentInputRef = useRef<HTMLInputElement>(null);
+  const [reviewed, setReviewed] = useState<Pick<PaymentDraft, "version" | "paid" | "total"> | null>(null);
+  const changed = !!reviewed && (reviewed.version !== order.version ||
+    reviewed.total !== order.totalMinor || reviewed.paid !== order.paidMinor);
+  useLayoutEffect(() => {
+    setReviewed(open ? { version: order.version, total: order.totalMinor, paid: order.paidMinor } : null);
+    if (open) setAutoReturn(draft?.autoReturn ?? true);
+    // A refresh must not silently authorize the new revision with old amounts.
+  }, [open, order.id]);
 
   useLayoutEffect(() => {
     if (!open) {
       setInitialized(false);
       return;
     }
+    const saved = draft?.version === order.version && draft?.paid === order.paidMinor && draft.total === order.totalMinor ? draft : undefined;
     const exact = moneyInputValue(remaining);
-    setValues(initialPaymentMethodCode ? { [initialPaymentMethodCode]: exact } : {});
-    setSelectedPaymentMethod(initialPaymentMethodCode);
-    setMixedPaymentExpanded(false);
-    automaticAmount.current = true;
-    setSelectedCustomer(null);
+    setValues(saved?.values ?? (initialPaymentMethodCode ? { [initialPaymentMethodCode]: exact } : {}));
+    setSelectedPaymentMethod(saved?.method ?? initialPaymentMethodCode);
+    setMixedPaymentExpanded(saved?.mixed ?? false);
+    automaticAmount.current = saved?.automatic ?? true;
+    setSelectedCustomer(saved?.customer ?? null);
     setCustomerQuery(
-      order.customerNameSnapshot ?? order.customerPhoneSnapshot ?? "",
+      saved?.customerQuery ?? order.customerNameSnapshot ?? order.customerPhoneSnapshot ?? "",
     );
     setCustomerLookup(null);
-    setCustomerName(order.customerNameSnapshot ?? "");
-    setCustomerPhone(order.customerPhoneSnapshot ?? "");
-    setDriverUserId(initialDriverUserId);
-    setCollectedByDriver(initialCollectedByDriver);
-    setReferences({});
-    setChangeMethodCode(defaultChangeMethod);
+    setCustomerName(saved?.customerName ?? order.customerNameSnapshot ?? "");
+    setCustomerPhone(saved?.customerPhone ?? order.customerPhoneSnapshot ?? "");
+    setDriverUserId(saved?.driver ?? initialDriverUserId);
+    setCollectedByDriver(saved?.collected ?? initialCollectedByDriver);
+    setReferences(saved?.references ?? {});
+    setChangeMethodCode(saved?.change ?? defaultChangeMethod);
     setPayDriverNow(
-      initialCanSettleDriverFee &&
-        data.settings.deliveryDriverPaymentMode === "ON_ORDER_PAYMENT",
+      saved?.payDriver ?? (initialCanSettleDriverFee &&
+        data.settings.deliveryDriverPaymentMode === "ON_ORDER_PAYMENT"),
     );
     setLocalError(null);
     setInitialized(true);
@@ -163,7 +191,7 @@ export function PaymentModal({
           ? "payment"
           : null,
     {
-      onSuccess: () => onClose(),
+      onSuccess: saved => paymentSucceeded(saved.paidMinor >= saved.totalMinor),
       onError: (value) => {
         const message = humanError(value);
         setLocalError(message);
@@ -194,6 +222,36 @@ export function PaymentModal({
   const hasInactiveAllocation = Object.entries(values).some(([code, raw]) =>
     (parseMoneyInput(raw) ?? 0) > 0 && !activePaymentMethods.some((method) => method.code === code),
   );
+  const remainderToAllocate = Math.max(0, remaining - allocated);
+  // El parser general tolera entradas transitorias como ".". No deben
+  // participar de una sugerencia que asigna dinero a otro medio.
+  const validRemainderInputs = (entries: Record<string, string>) =>
+    Object.values(entries).every(raw => !raw.trim() ||
+      /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(raw.trim()));
+  const canCompleteRemainder = !!reviewed && !changed && !mutation.isPending && !qrWriting &&
+    !collectedByDriver && !hasInvalidAmount && !hasInactiveAllocation && validRemainderInputs(values) &&
+    (!(parseMoneyInput(values.ACCOUNT ?? "") ?? 0) || !!customerId) &&
+    allocated > 0 && remainderToAllocate > 0;
+
+  const completeRemainder = (code: string) => {
+    if (!canCompleteRemainder || code === "ACCOUNT" || code === "MP_QR" ||
+        !activePaymentMethods.some(method => method.code === code)) return;
+    setValues(current => {
+      if ((current[code] ?? "").trim() !== "" || !validRemainderInputs(current)) return current;
+      let total = 0;
+      for (const [methodCode, raw] of Object.entries(current)) {
+        if (!raw.trim()) continue;
+        const amount = parseMoneyInput(raw);
+        if (amount === null || amount < 0 ||
+            (amount > 0 && !activePaymentMethods.some(method => method.code === methodCode))) return current;
+        total += amount;
+      }
+      if (total <= 0 || total >= remaining) return current;
+      return { ...current, [code]: moneyInputValue(remaining - total) };
+    });
+    automaticAmount.current = false;
+    setLocalError(null);
+  };
   const accountAmount =
     payments.find((item) => item.methodCode === "ACCOUNT")?.amountMinor ?? 0;
   const lookingUpCustomer = open && accountAmount > 0 && !customerId && trimmedCustomerQuery !== "";
@@ -281,6 +339,9 @@ export function PaymentModal({
   const assignedDriver = data.users.find((user) => user.id === driverUserId);
 
   const canSubmit =
+    !!reviewed && !changed &&
+    remaining > 0 &&
+    order.paymentStatus !== "PAID" && order.operationalStatus !== "CANCELLED" &&
     !invalidDriverCollection &&
     !invalidDriverChange &&
     !driverRequired &&
@@ -307,6 +368,7 @@ export function PaymentModal({
     submitLock.current = true;
     mutation.mutate({
       orderId: order.id,
+      expectedOrderVersion: reviewed.version,
       customerId: accountAmount ? customerId : undefined,
       ...(order.type === "DELIVERY" ? { collectedByDriver } : {}),
       payments,
@@ -326,8 +388,8 @@ export function PaymentModal({
       headingBadge={`Pedido #${order.number} · ${order.tableNumber != null ? `Mesa ${order.tableNumber}` : typeLabels[order.type]}`}
       width={920}
       open={open}
-      onClose={onClose}
-      closeDisabled={mutation.isPending}
+      onClose={task && desk ? () => desk.switchTo(null) : onClose}
+      closeDisabled={mutation.isPending || qrWriting}
       title={
         completeOnPay && !data.qrMode
           ? order.type === "DINE_IN"
@@ -341,8 +403,29 @@ export function PaymentModal({
           : undefined
       }
     >
+      {task && <OperationBar entry={{
+        task: { ...task, payment: {
+          version: reviewed?.version, total: reviewed?.total ?? order.totalMinor, paid: reviewed?.paid ?? order.paidMinor, complete: completeOnPay,
+          values, references, method: selectedPaymentMethod, mixed: mixedPaymentExpanded,
+          automatic: automaticAmount.current, change: changeMethodCode, customer: selectedCustomer,
+          customerQuery, customerName, customerPhone, driver: driverUserId, collected: collectedByDriver,
+          payDriver: payDriverNow, autoReturn,
+        } },
+        disabled: mutation.isPending || qrWriting || !initialized,
+        leave: onSuspend,
+      }} />}
+      {backTo && <label className="pay-return">
+        <input type="checkbox" aria-label="Volver al pedido después de cobrar"
+          checked={autoReturn} disabled={mutation.isPending || qrWriting}
+          onChange={event => setAutoReturn(event.target.checked)} />
+        <span>Volver al pedido después de cobrar</span>
+        <strong>#{backTo.number}{backTo.customerNameSnapshot ? " · " + backTo.customerNameSnapshot : ""}</strong>
+      </label>}
       <div className="pay-workspace">
-      <QrCheckout order={order} open={open} mode={data.qrMode} onClose={onClose} disabled={mutation.isPending}>
+      <QrCheckout order={order} open={open} mode={data.qrMode} onClose={() => paymentSucceeded(true)} disabled={mutation.isPending || changed} onWriting={setQrWriting}>
+      {changed && !mutation.isPending && <p role="alert" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+        El pedido cambió. Cancelá este formulario y revisá el saldo antes de volver a cobrar.
+      </p>}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -393,13 +476,19 @@ export function PaymentModal({
             </button>
           ))}
           <button type="button" disabled={mutation.isPending} className="pay-expand rounded-full border px-3 py-1.5 text-sm font-semibold" onClick={() => {
-            // El saldo sugerido para un solo medio no es un pago que el cajero haya cargado.
+            // El importe sugerido no es un pago cargado. En mixto se ofrece
+            // efectivo como punto de partida, sin reemplazar importes manuales.
             if (automaticAmount.current) {
-              setValues({});
+              const cash = activePaymentMethods.find(method => method.code === "CASH");
+              const first = cash?.code ?? (selectedPaymentMethod || initialPaymentMethodCode);
+              setValues(first ? { [first]: moneyInputValue(remaining) } : {});
               automaticAmount.current = false;
             }
             setMixedPaymentExpanded(true);
-            window.requestAnimationFrame(() => firstPaymentInputRef.current?.focus());
+            window.requestAnimationFrame(() => {
+              firstPaymentInputRef.current?.focus();
+              firstPaymentInputRef.current?.select();
+            });
           }}>Pago mixto</button>
         </section> : null}
         {!mixedPaymentExpanded && selectedPaymentMethod ? <section className="pay-input-card">
@@ -420,10 +509,12 @@ export function PaymentModal({
           {data.paymentMethods
             .filter((method) => method.active)
             .map((method, index) => (
-              <div key={method.code} className="space-y-2">
+              <div key={method.code} className="pay-mixed-method space-y-2" data-testid={`mixed-method-${method.code}`}>
                 <Field label={method.name}>
                   <Input
-                    ref={index === 0 ? firstPaymentInputRef : undefined}
+                    ref={method.code === "CASH" ||
+                      (index === 0 && !activePaymentMethods.some(item => item.code === "CASH"))
+                      ? firstPaymentInputRef : undefined}
                     inputMode="decimal"
                     value={values[method.code] ?? ""}
                     disabled={mutation.isPending}
@@ -441,6 +532,13 @@ export function PaymentModal({
                     placeholder="0"
                   />
                 </Field>
+                {canCompleteRemainder && method.code !== "ACCOUNT" && method.code !== "MP_QR" &&
+                  !(values[method.code] ?? "").trim() && (
+                  <button type="button" className="pay-complete-rest" aria-label="Completar resto"
+                    onClick={() => completeRemainder(method.code)}>
+                    Completar resto <strong aria-hidden="true">{formatMoney(remainderToAllocate)}</strong>
+                  </button>
+                )}
                 {method.code === "TRANSFER" ? (
                   <Field label="Referencia / comprobante">
                     <Input
@@ -825,7 +923,7 @@ export function PaymentModal({
             <Button
               type="button"
               variant="secondary"
-              onClick={onClose}
+              onClick={cancel}
               disabled={mutation.isPending}
             >
               Cancelar

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomerDto, OrderType } from "@gastronomy/contracts";
 import { AddressBook, MagnifyingGlass, Plus } from "@phosphor-icons/react";
-import { Button, Field, Input, Select, cn } from "@gastronomy/ui";
+import { Button, Field, Input, cn } from "@gastronomy/ui";
 import { OperationDialog } from "./operation-dialog";
 import { useApiMutation } from "../api";
 import { useDebouncedValue } from "../hooks/use-debounced-value";
@@ -33,6 +33,7 @@ export function OrderCustomerSelector(props: Props) {
   const [listOpen, setListOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingIdentity, setEditingIdentity] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerDto | null>(
     null,
   );
@@ -44,7 +45,7 @@ export function OrderCustomerSelector(props: Props) {
   const hydrationRequestRef = useRef(0);
   const searchFocusedRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const phoneRef = useRef<HTMLInputElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     // A modality change resets transient search state, not customer identity.
@@ -62,6 +63,10 @@ export function OrderCustomerSelector(props: Props) {
   }, [props.open, props.type]);
 
   useEffect(() => {
+    setEditingIdentity(false);
+  }, [props.open, props.customerId]);
+
+  useEffect(() => {
     if (
       !props.open ||
       !props.customerId ||
@@ -73,6 +78,8 @@ export function OrderCustomerSelector(props: Props) {
   useEffect(() => {
     if (!props.open || !props.customerId) return;
     const request = ++hydrationRequestRef.current;
+    const originalAddressId = latestPropsRef.current.customerAddressId;
+    const originalAddress = latestPropsRef.current.address;
     void window.gastronomy
       .getCustomerProfile({
         customerId: props.customerId,
@@ -92,7 +99,8 @@ export function OrderCustomerSelector(props: Props) {
         );
         setSelectedCustomer(customer);
         // Hydration restores the saved choices, never overwrites typed snapshots.
-        current.setCustomerAddressId(address?.id ?? null);
+        if (current.customerAddressId === originalAddressId && current.address === originalAddress)
+          current.setCustomerAddressId(address?.id ?? null);
         setSearchError(null);
       })
       .catch(() => {
@@ -156,7 +164,7 @@ export function OrderCustomerSelector(props: Props) {
     setSelectedCustomer(customer);
     setSearching(false);
     searchFocusedRef.current = false;
-    window.requestAnimationFrame(() => phoneRef.current?.focus());
+    window.requestAnimationFrame(() => editButtonRef.current?.focus());
     setQuery("");
     setSuggestions([]);
     setListOpen(false);
@@ -181,9 +189,8 @@ export function OrderCustomerSelector(props: Props) {
     if (!value) return false;
     const results = await searchCustomers(value);
     if (!results?.length) return false;
-    if (results.length === 1) selectCustomer(results[0]!);
-    else setListOpen(true);
-    return results.length === 1;
+    if (searchFocusedRef.current) selectCustomer(results[0]!);
+    return searchFocusedRef.current === false;
   };
 
   return (
@@ -196,13 +203,21 @@ export function OrderCustomerSelector(props: Props) {
               <AddressBook size={16} />
               Cliente guardado
             </p>
-            <strong className="block break-words">
-              {selectedCustomer?.name ?? props.name}
-            </strong>
+            <strong className="block break-words">{props.name || selectedCustomer?.name}</strong>
             <span className="block text-xs">
-              {selectedCustomer?.phone ?? props.phone}
+              {props.phone || selectedCustomer?.phone}
             </span>
           </div>
+          <div className="order-customer-actions">
+          <button
+            ref={editButtonRef}
+            type="button"
+            onClick={() => setEditingIdentity((value) => !value)}
+            aria-expanded={editingIdentity}
+            className="order-customer-action"
+          >
+            {editingIdentity ? "Listo" : "Editar datos"}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -215,20 +230,23 @@ export function OrderCustomerSelector(props: Props) {
                 searchInputRef.current?.focus(),
               );
             }}
-            className="font-semibold underline"
+            className="order-customer-action"
           >
             Cambiar cliente
           </button>
+          </div>
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-[240px] flex-1">
+          <div className="flex flex-wrap items-start gap-2">
+            <div className="min-w-0 flex-[1_1_240px]">
               <Field label="Buscar cliente">
                 <div className="relative">
+                  <div className="order-customer-search-input">
                   <MagnifyingGlass
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    className="order-customer-search-icon"
                     size={16}
+                    aria-hidden="true"
                   />
                   <Input
                     ref={searchInputRef}
@@ -271,10 +289,8 @@ export function OrderCustomerSelector(props: Props) {
                       ) {
                         event.preventDefault();
                         const direction = event.key === "ArrowDown" ? 1 : -1;
-                        setActiveIndex(
-                          (activeIndex + direction + suggestions.length) %
-                            suggestions.length,
-                        );
+                        setActiveIndex((index) => !listOpen ? 0 :
+                          (index + direction + suggestions.length) % suggestions.length);
                         setListOpen(true);
                         return;
                       }
@@ -313,6 +329,7 @@ export function OrderCustomerSelector(props: Props) {
                         : undefined
                     }
                   />
+                  </div>
                   {listOpen && suggestions.length ? (
                     <div
                       id="order-customer-options"
@@ -358,7 +375,7 @@ export function OrderCustomerSelector(props: Props) {
                   !searching &&
                   !selectedCustomer &&
                   !suggestions.length ? (
-                    <div className="absolute inset-x-0 top-[calc(100%+4px)] z-40 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg">
+                    <div className="order-customer-empty rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600">
                       No encontramos coincidencias. Podés completar los datos
                       del pedido sin guardar una ficha.
                     </div>
@@ -369,6 +386,7 @@ export function OrderCustomerSelector(props: Props) {
             <Button
               type="button"
               variant="secondary"
+              className="mt-6"
               onClick={() => setCreateOpen(true)}
             >
               <Plus size={16} />
@@ -399,10 +417,9 @@ export function OrderCustomerSelector(props: Props) {
           ) : null}
         </div>
       ) : null}
-      <div className="grid gap-3 sm:grid-cols-2">
+      {(!props.customerId || editingIdentity) && <><div className="grid gap-3 sm:grid-cols-2">
         <Field label="Teléfono *">
           <Input
-            ref={phoneRef}
             value={props.phone}
             onChange={(event) => props.setPhone(event.target.value)}
             inputMode="tel"
@@ -426,40 +443,37 @@ export function OrderCustomerSelector(props: Props) {
           ? "Nombre y teléfono editados se aplican sólo a este pedido."
           : "Completá estos datos para el pedido. Crear cliente guarda una ficha para próximas visitas."}
       </p>
+      </>}
       {props.type === "DELIVERY" &&
       selectedCustomer &&
       selectedCustomer.addresses.length > 0 ? (
-        <Field label="Dirección guardada" hint="La principal aparece primero.">
-          <Select
-            value={props.customerAddressId ?? ""}
-            onChange={(event) => {
-              const selected = selectedCustomer.addresses.find(
-                (address) => address.id === event.target.value,
-              );
-              if (!selected) {
-                props.setCustomerAddressId(null);
-                return;
-              }
-              props.setCustomerAddressId(selected.id);
-              props.setAddress(selected.address);
-              props.setDeliveryFee(
-                String(selected.deliveryFeeMinor / 100).replace(".", ","),
-              );
-            }}
-          >
-            <option value="">Otra dirección para este pedido</option>
+        <div className="order-customer-addresses" role="group" aria-label="Dirección guardada">
+          <p className="order-customer-address-title">Dirección de entrega</p>
             {selectedCustomer.addresses.map((address, index) => (
-              <option key={address.id} value={address.id}>
-                {address.label ||
-                  (index === 0 ? "Principal" : `Dirección ${index + 1}`)}{" "}
-                · {address.address} · Envío{" "}
-                {formatMoney(address.deliveryFeeMinor)}
-              </option>
+              <button key={address.id} type="button" className="order-customer-address"
+                aria-pressed={props.customerAddressId === address.id}
+                onClick={() => {
+                  props.setCustomerAddressId(address.id);
+                  props.setAddress(address.address);
+                  props.setDeliveryFee(String(address.deliveryFeeMinor / 100).replace(".", ","));
+                }}>
+                <strong>{address.label || (index === 0 ? "Principal" : `Dirección ${index + 1}`)}</strong>
+                <span>{address.address}</span>
+                <small>Envío {formatMoney(address.deliveryFeeMinor)}</small>
+              </button>
             ))}
-          </Select>
-        </Field>
+          <button type="button" className="order-customer-address order-customer-address-other"
+            aria-pressed={!props.customerAddressId}
+            onClick={() => {
+              if (props.customerAddressId) {
+                props.setAddress("");
+                props.setDeliveryFee("0");
+              }
+              props.setCustomerAddressId(null);
+            }}>Otra dirección</button>
+        </div>
       ) : null}
-      {props.type === "DELIVERY" ? (
+      {props.type === "DELIVERY" && !props.customerAddressId ? (
         <Field label="Dirección *">
           <Input
             value={props.address}
@@ -473,9 +487,8 @@ export function OrderCustomerSelector(props: Props) {
           />
         </Field>
       ) : null}
-      <p className="text-xs font-semibold text-slate-600">
-        * Campos obligatorios.
-      </p>
+      {(!props.customerId || editingIdentity || (props.type === "DELIVERY" && !props.customerAddressId)) &&
+        <p className="text-xs font-semibold text-slate-600">* Campos obligatorios.</p>}
       <CreateCustomerModal
         open={createOpen}
         initialQuery={query}

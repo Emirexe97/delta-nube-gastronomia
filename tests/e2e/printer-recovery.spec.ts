@@ -194,7 +194,7 @@ test("centro de pendientes: filtra y abre el ticket o borrador correcto sin emit
   await expect(ticket).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(rows).toHaveCount(1);
-  await center.getByRole("button", { name: /Retomar carga/ }).click();
+  await center.getByRole("button", { name: /Retomar pedido/ }).click();
   await expect(page.getByRole("dialog", { name: new RegExp("Pedido #" + draft.number) })).toBeVisible();
   expect(await sent()).toHaveLength(1);
   expect((await state(orderId)).order.payments).toHaveLength(0);

@@ -146,8 +146,9 @@ test("rediseño de Salón conserva foco, filtros y acceso directo al pedido", as
   await occupiedCard.click();
   const editor = page.getByRole("dialog", { name: /Pedido #\d+ · Salón/ });
   await expect(editor).toBeVisible();
+  await expect(editor).toHaveAccessibleDescription(`Mesa ${fixture.number}`);
   await expect(
-    editor.getByText(`Mesa ${fixture.number}`, { exact: true }),
+    editor.locator(":scope > header").getByText(`Mesa ${fixture.number}`, { exact: true }),
   ).toBeVisible();
   await editor.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(editor).toBeHidden();

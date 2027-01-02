@@ -86,7 +86,7 @@ export function pendingCenter(
             : mobile
               ? (intake.ownerName || "Cajero") + " · móvil"
               : intake?.ownerName || "Caja",
-          action: free ? "Tomar borrador" : mobile ? "Revisar toma" : "Retomar carga",
+          action: free ? "Tomar borrador" : mobile ? "Revisar toma" : "Retomar pedido",
         });
         counts.DRAFT++;
       }

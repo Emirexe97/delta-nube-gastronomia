@@ -256,6 +256,13 @@ test("QR opcional: corte, reconsulta, cancelación, aprobación y conciliación 
     const image = payment.getByRole("img", { name: /QR de Mercado Pago/ });
     await expect(image).toBeVisible();
     expect((await stats()).attempts).toEqual([attempt, attempt]);
+    await payment.getByRole("button", { name: "Minimizar cobro" }).click();
+    await expect(payment).toBeHidden();
+    await page.getByRole("navigation", { name: "Operaciones abiertas" })
+      .getByRole("button", { name: /Prueba QR local.*Por cobrar/ }).click();
+    await expect(image).toBeVisible();
+    expect((await stats()).attempts).toEqual([attempt, attempt]);
+    expect(await balance()).toBe(0);
     await payment.screenshot({ path: info.outputPath("qr-prueba.png") });
     await setState("approved");
     await expect(payment.getByText(/Prueba aprobada/)).toBeVisible({

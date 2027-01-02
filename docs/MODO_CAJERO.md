@@ -8,6 +8,31 @@ Usá **una sola caja de escritorio**. En la PC principal abrí el turno y dejá 
 2. Pasale el enlace por un medio privado, sin incluir el PIN. En la segunda PC, abrilo en el navegador e ingresá el PIN del operador elegido. El enlace y el QR son la misma invitación: se usa una sola vez y vence en dos minutos. Para otro dispositivo, generá otra invitación.
 3. Revisá que el dispositivo figure como **Pedidos y cobros**. Los accesos anteriores siguen siendo de sólo pedidos: para habilitarlos, revocalos y volvé a vincularlos. Al cerrar la caja vencen todos los accesos del turno.
 
+## Pausar un pedido, cobrar una mesa y volver
+
+Si te piden cobrar la mesa 7 mientras cargás un envío, no necesitás cerrar el pedido ni guardarlo a mano:
+
+1. Desde el pedido, tocá **Buscar** o usá **Ctrl + K**, escribí `m7` y revisá la mesa seleccionada. Buscar, salir con **Esc** o imprimir una cuenta no pausa la carga.
+2. Tocá **Cobrar** o presioná **F8**. Al cambiar al cobro, el borrador queda **En espera**. La pestaña muestra el cliente, el importe y el estado. No se confirma el pedido ni se envía a cocina.
+3. Verificá el saldo, elegí el medio y cargá el importe recibido. Con **Volver al pedido después de cobrar** marcado, al confirmar el pago completo volvés al pedido interrumpido. **F8 no confirma el cobro**. Cobrar y cerrar una mesa son acciones diferentes.
+4. Si preferís quedarte en la mesa o bandeja, desmarcá la opción antes de confirmar. Para retomar después, tocá la pestaña del cliente. Cancelar el cobro no cobra ni retoma automáticamente el pedido.
+
+Si sólo querés interrumpir la carga, tocá **Pausar pedido**. En la PC, elegí la pestaña del cliente en **Borradores**; en Cajero web, su pestaña o **Retomar pedido** en la bandeja. No hace falta cambiar el estado por separado.
+
+Si el pago se confirmó pero el borrador cambió de responsable o de versión, revisá la bandeja. **No repitas el cobro** para volver al pedido. En la web, si se perdió la respuesta usá **Verificar último cambio**.
+
+## Imprimir otra cuenta mientras cobrás
+
+Si estás cobrando la mesa 8 y te piden la cuenta de la 5, no cierres el cobro:
+
+1. Tocá **Buscar** en la PC principal o **Buscar mesa o pedido** en Cajero web. Con teclado, usá **Ctrl + K** en cualquiera de los dos.
+2. Escribí `m5` para la mesa 5 o `#12` para el pedido 12. También podés buscar por cliente o teléfono. Verificá el número y tocá **Imprimir cuenta** en el resultado correcto.
+3. Si se acepta el envío y no cambiaste la búsqueda, volvés al cobro de la mesa 8 con los importes que ya escribiste. Si falla, el buscador queda abierto. **Esc** te devuelve al cobro. Antes de repetir la impresión, revisá si salió el ticket. En web, el aviso confirma la solicitud a caja, no la salida del papel.
+
+Con **↑** y **↓** elegís el resultado. **Enter** abre la operación disponible y **F8** abre el cobro si está habilitado. Ninguno confirma el pago ni imprime desde el campo de búsqueda.
+
+Si ya estás mirando el pedido, no hace falta buscar: en la PC principal usá **Cobrar** o **Imprimir cuenta** desde **Mesa en foco** (vista clásica) o **Pedido en foco**. En Cajero web, usá los botones de la bandeja de pedidos confirmados. La impresión web requiere permiso y una impresora directa configurada en la PC principal.
+
 ## Cobrar sobre la misma caja
 
 Las dos PC pueden cobrar a la vez pedidos distintos. Cada cobro queda a nombre del operador que lo registró, dentro del mismo turno. Hay **un solo saldo y un solo cierre**, no dos arqueos por puesto. Si manejan efectivo en dos cajones, sumen ambos al contar el dinero del cierre en la PC principal. Las comandas se imprimen en las impresoras configuradas allí.
@@ -20,7 +45,9 @@ El cobro no finaliza el pedido ni libera la mesa. La entrega, la finalización, 
 
 ### Cobro mixto
 
-En **Tipo de cobro → Mixto**, elegí al menos dos medios manuales distintos. Ingresá el importe que corresponde a cada uno, sin contar el vuelto. Deben cubrir exactamente el saldo. Por ejemplo, para un saldo de $10.000, cargá $6.000 de transferencia y $4.000 de efectivo. Si te entregan $5.000 en billetes, ingresá $5.000 como efectivo recibido: el vuelto es $1.000. Confirmá una sola vez, después de verificar todos los pagos. El POS registra todas las partes juntas o ninguna.
+En Cajero web, elegí **Tipo de cobro → Mixto** y al menos dos medios manuales distintos. Los importes deben cubrir exactamente el saldo, sin contar el vuelto. Para un saldo de $10.000, por ejemplo, cargá $6.000 de transferencia y tocá **Completar resto** en efectivo: se cargan $4.000. Si te entregan $5.000 en billetes, ingresá $5.000 como efectivo recibido: el vuelto es $1.000.
+
+En la PC principal, elegí **Pago mixto**, escribí el importe en efectivo y tocá **Completar resto** en el otro medio. El botón sólo aparece si hay saldo para distribuir y el importe de destino está vacío. No registra dinero. Revisá los importes y confirmá una sola vez. El POS registra todas las partes juntas o ninguna.
 
 ### QR de Mercado Pago
 
@@ -41,6 +68,10 @@ Se ofrecen pagos manuales del turno abierto, hasta el neto disponible después d
 - **Bandeja:** buscá por número de pedido, nombre o teléfono. Los filtros **Todos**, **Borradores** y **Por cobrar** muestran cuántos coinciden. El último aparece sólo si el puesto tiene permiso de cobro.
 - **Mesas:** buscá por número, nombre de mesa o mozo y tocá la mesa. Usá **Cambiar mesa** para volver al listado. Si ya cargaste productos, revisá el destino antes de aceptar el cambio.
 - **Carta:** tocá **+1** para sumar un producto simple. Si buscaste y quedó un único resultado con la carta completa, también podés presionar **Enter**. Tocá el nombre para elegir cantidad, agregar una nota o personalizarlo. Las mitades y los combos siempre abren sus opciones.
+- **Frecuentes:** muestra hasta 12 productos por unidades vendidas en los últimos 90 días. No cuenta borradores ni pedidos anulados. Cada mitad suma media unidad. Si todavía no hay ventas, usá **Todos**.
+- **Agregar cliente:** escribí el nombre, la dirección o el teléfono. En el puesto web se buscan al menos tres letras o cuatro dígitos. Usá las flechas y **Enter**, o tocá una coincidencia. Para cargar un contacto ocasional podés escribir los datos sin crear una ficha permanente.
+- **Envío:** revisá la dirección principal y su costo. Tocá otra dirección guardada o **Otra dirección** para este pedido. En la PC, **Guardar datos** aplica la edición; en la web el borrador se guarda automáticamente. Comprobá el total actualizado antes de confirmar.
+- **F7** en un retiro o envío en carga equivale a **Confirmar e imprimir**. Es una confirmación del pedido, no una vista previa ni un cobro.
 - **Tanda:** ajustá las cantidades con **−** y **+** antes de confirmar. En el teléfono, el botón inferior muestra las unidades y el total estimado. Los cambios de la tanda no se envían hasta confirmar.
 
 ## Cargar mesas a nombre de un mozo
@@ -63,9 +94,9 @@ Podés imprimir hasta que se cierre la mesa, incluso si está pagada. Necesitás
 
 ## Atender otra llamada sin perder el pedido
 
-1. En **Pedidos**, empezá un retiro o un envío. Indicá de dónde viene: teléfono, móvil, WhatsApp o mostrador. Es una etiqueta: no lee mensajes ni llamadas.
-2. Si todavía faltan datos, elegí **Dejar en espera**. Si ya sabés qué quiere el cliente, podés **Cargar productos primero**.
-3. En el editor, usá **+ Retiro** o **+ Envío** para pasar al siguiente cliente. Volvé al anterior desde su pestaña o desde **En carga**. Cada borrador conserva sus productos, notas, datos parciales y total.
+1. En **Pedidos**, empezá un retiro (**F3**) o un envío (**F4**). El catálogo aparece primero. Buscá por nombre o código y agregá los productos. Abrir y cerrar el catálogo sin cargar nada no crea un pedido.
+2. Tocá **Agregar cliente**. Al elegir una ficha se completan sus datos. Revisá la dirección de envío y elegí el canal con los botones visibles. En la PC, **Guardar datos** te devuelve a los productos; en la web, usá **Volver a productos**. Si la llamada se interrumpe, podés dejar el pedido en espera. El canal es una etiqueta: no lee mensajes ni llamadas.
+3. En la PC usá **+ Retiro** o **+ Envío**; en Cajero web, **+ Otro pedido**. El borrador anterior queda en espera y conserva sus productos, notas, datos parciales y total. Volvé desde su pestaña.
 4. Revisá los avisos de teléfono repetido y demora. En caja se marca el borrador a los 10 minutos o al vencer la hora prometida. Un aviso no confirma ni cancela nada.
 
 ## Sumar a otra persona desde un teléfono
@@ -74,8 +105,8 @@ Usá el POS de escritorio **0.1.51 o posterior** y el servicio de Pedidos con Ca
 
 1. Con la caja abierta, alguien con permiso de administrar configuración entra a **Pedidos → Modo Cajero móvil**, elige al empleado y toca **Generar QR**. El empleado debe ser un usuario activo de caja, encargado o administración, con PIN propio y permisos de creación y edición de pedidos.
 2. El empleado escanea el QR con la cámara e ingresa su PIN. El QR es de un solo uso y vence a los dos minutos. Generá uno por dispositivo. No compartas el QR con clientes.
-3. Tocá **Nuevo pedido**. Podés buscar el teléfono por cuatro o más dígitos, elegir una dirección o repetir un pedido anterior a precios actuales. Revisá el domicilio al repetir un envío. La barra inferior permite ir a **Cliente**, **Carta** y **Pedido**.
-4. Para salir sin confirmar, usá **Guardar y volver a la bandeja**. Para enviar el pedido a caja, elegí **Confirmar pedido** o **Confirmar e imprimir comanda**. La segunda opción solicita la impresión en caja. Ninguna cobra.
+3. Tocá **Nuevo pedido**, elegí **Retiro** o **Envío** y cargá los productos. Después tocá **Asignar cliente** o **Cliente** en la barra inferior. Podés buscar por cuatro o más dígitos del teléfono y elegir una dirección. Para repetir un pedido anterior a precios actuales, buscá al cliente antes de sumar productos y revisá el domicilio.
+4. Para salir sin confirmar, usá **Pausar pedido**. Para enviar el pedido a caja, elegí **Confirmar pedido** o **Confirmar e imprimir comanda**. La segunda opción solicita la impresión en caja. Ninguna cobra.
 
 ### Si no podés vincular el teléfono
 

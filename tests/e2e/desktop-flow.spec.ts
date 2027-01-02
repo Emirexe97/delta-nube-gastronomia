@@ -87,6 +87,7 @@ test("abre caja y crea un takeaway desde la interfaz", async () => {
   await page.setViewportSize({ width: 1366, height: 680 });
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F3 Para retirar/ }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   await expect(page.getByLabel("Hora de entrega")).toBeVisible();
   const createOrderButton = page.getByRole("button", { name: "Crear pedido" });
   await expect(createOrderButton).toBeDisabled();
@@ -116,7 +117,7 @@ test("abre caja y crea un takeaway desde la interfaz", async () => {
   ).toBeHidden();
   await expect(createOrderButton).toBeEnabled();
   await page.getByRole("button", { name: "Crear pedido" }).click();
-  await expect(page.getByText(/Pedido #\d+/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Pedido #\d+ · Para retirar/ })).toBeVisible();
   const sidebar = page.locator('[data-app-navigation="true"]');
   await expect(sidebar).toBeVisible();
   const sidebarBox = await sidebar.boundingBox();
@@ -146,7 +147,7 @@ test("abre caja y crea un takeaway desde la interfaz", async () => {
     "1",
   );
   await page.getByRole("button", { name: "Confirmar pedido" }).click();
-  await page.getByRole("button", { name: /Cobrar/ }).click();
+  await page.getByRole("button", { name: "Cobrar F8", exact: true }).click();
   await page
     .getByRole("dialog", { name: "Cobrar pedido" })
     .getByLabel("Efectivo", { exact: true })
@@ -191,6 +192,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
 
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   await page.getByRole("button", { name: "Crear cliente" }).click();
   const customerDialog = page.getByRole("dialog", {
     name: "Crear cliente sin salir del pedido",
@@ -215,9 +217,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
   await customerSearch.fill("Cliente E2");
   await expect(page.getByRole("option", { name: /Cliente E2E/ })).toBeVisible();
   await customerSearch.press("Enter");
-  await expect(page.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    "11 2222-9090",
-  );
+  await expect(page.getByText("11 2222-9090", { exact: true })).toBeVisible();
   await expect(
     page
       .getByLabel("Repartidor")
@@ -269,6 +269,7 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
 
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const deliverySearch = page.getByRole("combobox", { name: /Buscar cliente/ });
   // A real click waits for the opening dialog to be stable before typing.
   // fill alone only checks editable/visible and can race its initial query reset.
@@ -281,25 +282,12 @@ test("crea un repartidor y lo ofrece al cargar un delivery", async () => {
   });
   await expect(deliveryCustomerOption).toBeVisible();
   await deliveryCustomerOption.click();
-  const addressSelector = page.getByRole("combobox", {
-    name: "Dirección guardada",
-    exact: true,
-  });
+  const addressSelector = page.getByRole("group", { name: "Dirección guardada" });
   await expect(addressSelector).toBeVisible();
-  await expect(addressSelector.locator("option")).toContainText([
-    "Otra dirección para este pedido",
-  ]);
-  const mitreAddress = addressSelector.locator("option").filter({
-    hasText: "Mitre 900",
-  });
-  await expect(mitreAddress).toHaveCount(1);
-  await expect(mitreAddress).toContainText("Trabajo");
-  await addressSelector.selectOption(
-    (await mitreAddress.getAttribute("value")) ?? "",
-  );
-  await expect(page.getByLabel("Dirección *", { exact: true })).toHaveValue(
-    "Mitre 900",
-  );
+  await expect(addressSelector.getByRole("button", { name: "Otra dirección" })).toBeVisible();
+  const mitreAddress = addressSelector.getByRole("button", { name: /Trabajo.*Mitre 900/ });
+  await mitreAddress.click();
+  await expect(mitreAddress).toHaveAttribute("aria-pressed", "true");
   const newDeliveryDialog = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     newDeliveryDialog.getByLabel("Costo de envío", { exact: true }),
@@ -432,7 +420,7 @@ test("edita precios de producto con autorización e historial", async () => {
   const dialog = page.getByRole("dialog", {
     name: /Editar ·/,
   });
-  await expect(dialog.getByLabel("Nombre")).toHaveValue("Muzzarella grande");
+  await expect(dialog.getByLabel("Nombre", { exact: true })).toHaveValue("Muzzarella grande");
   await dialog.getByRole("tab", { name: "Inventario", exact: true }).click();
   await dialog.getByLabel("Controlar stock de este producto").check();
   await expect(
@@ -448,7 +436,7 @@ test("edita precios de producto con autorización e historial", async () => {
   await dialog.getByRole("textbox", { name: "Crítico", exact: true }).fill("10");
   await expect(dialog.getByRole("textbox", { name: "Crítico", exact: true })).toHaveValue("10");
   await dialog.getByRole("tab", { name: "General", exact: true }).click();
-  await dialog.getByLabel("Nombre").fill("Muzzarella E2E");
+  await dialog.getByLabel("Nombre", { exact: true }).fill("Muzzarella E2E");
   await dialog.getByRole("tab", { name: "Precios", exact: true }).click();
   await dialog.getByLabel("Precio Principal").fill("15000");
   await dialog.getByRole("tab", { name: "General", exact: true }).click();
@@ -620,19 +608,17 @@ test("protege modales anidados y completa atajos y recuperación por teclado", a
   await page.getByRole("link", { name: "Pedidos" }).click();
 
   await page.keyboard.press("F3");
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const newOrder = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(newOrder).toBeVisible();
-  await page.keyboard.press("F4");
-  await expect(newOrder).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Nuevo envío" })).toHaveCount(
-    0,
-  );
-
   await newOrder.getByRole("button", { name: "Crear cliente" }).click();
   const nestedCustomer = page.getByRole("dialog", {
     name: "Crear cliente sin salir del pedido",
   });
   await expect(nestedCustomer).toBeVisible();
+  await page.keyboard.press("F4");
+  await expect(nestedCustomer).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Nuevo envío" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(nestedCustomer).toBeHidden();
   await expect(newOrder).toBeVisible();
@@ -704,6 +690,7 @@ test("protege modales anidados y completa atajos y recuperación por teclado", a
   await page.keyboard.press("Escape");
 
   await page.keyboard.press("F3");
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const draftCreation = page.getByRole("dialog", {
     name: "Nuevo pedido para retirar",
   });
@@ -792,7 +779,7 @@ test("guarda perfiles de impresión compatibles con el POS", async () => {
   await billTexts.getByLabel("Pie de cuenta").fill("Gracias E2E");
   await page.getByRole("button", { name: "Guardar configuración" }).click();
   await expect(
-    page.getByRole("status", { name: "Configuración guardada." }),
+    page.getByRole("status").filter({ hasText: /^Configuración guardada\.$/ }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Caja", exact: true }).click();
   await page.getByRole("link", { name: "Configuración" }).click();

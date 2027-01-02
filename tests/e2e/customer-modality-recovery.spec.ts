@@ -117,7 +117,9 @@ async function capture(name: string, payload: unknown) {
 async function openNewOrder() {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press("F3");
-  return page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
+  const dialog = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
+  await dialog.getByRole("button", { name: "Agregar cliente", exact: true }).click();
+  return dialog;
 }
 
 async function createCustomer() {
@@ -146,7 +148,7 @@ test("QA02 conserva selector y dirección guardada tras alternar retiro y envío
   test.setTimeout(90_000);
   const customer = await createCustomer();
   const dialog = await openNewOrder();
-  await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
@@ -162,42 +164,27 @@ test("QA02 conserva selector y dirección guardada tras alternar retiro y envío
   await expect(
     delivery.getByRole("button", { name: "Cambiar cliente" }),
   ).toBeVisible();
-  const address = delivery.getByLabel("Dirección *", { exact: true });
-  await expect(address).toHaveValue(customer.addresses[0]!.address);
-  const savedAddress = delivery.getByRole("combobox", { name: /^Dirección guardada/ });
+  const savedAddress = delivery.getByRole("group", { name: "Dirección guardada" });
   await expect(savedAddress).toBeVisible();
-  await savedAddress.selectOption(customer.addresses[1]!.id);
-  await expect(address).toHaveValue(customer.addresses[1]!.address);
+  await expect(savedAddress.getByRole("button", { name: /Casa/ })).toHaveAttribute("aria-pressed", "true");
+  await savedAddress.getByRole("button", { name: /Trabajo/ }).click();
+  await expect(savedAddress.getByRole("button", { name: /Trabajo/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(delivery.getByRole("textbox", { name: "Costo de envío" })).toHaveValue("25");
 
-  await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await delivery.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
   );
-  await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await takeaway.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo envío" });
-  await expect(
-    reopenedDelivery.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(customer.name);
-  await expect(
-    reopenedDelivery.getByLabel("Teléfono *", { exact: true }),
-  ).toHaveValue(customer.phone);
-  await expect(
-    reopenedDelivery.getByLabel("Dirección *", { exact: true }),
-  ).toHaveValue(customer.addresses[1]!.address);
-  const reopenedSelector = reopenedDelivery.getByRole("combobox", { name: /^Dirección guardada/ });
+  await expect(reopenedDelivery.getByText(customer.name, { exact: true })).toBeVisible();
+  await expect(reopenedDelivery.getByText(customer.phone, { exact: true })).toBeVisible();
+  const reopenedSelector = reopenedDelivery.getByRole("group", { name: "Dirección guardada" });
   await expect(reopenedSelector).toBeVisible();
-  await expect(reopenedSelector.locator("option")).toHaveCount(
-    customer.addresses.length + 1,
-  );
-  await expect(reopenedSelector.locator('option[value=""]')).toHaveText(
-    "Otra dirección para este pedido",
-  );
-  for (const entry of customer.addresses)
-    await expect(
-      reopenedSelector.locator(`option[value="${entry.id}"]`),
-    ).toHaveCount(1);
-  await expect(reopenedSelector).toHaveValue(customer.addresses[1]!.id);
+  await expect(reopenedSelector.getByRole("button")).toHaveCount(customer.addresses.length + 1);
+  await expect(reopenedSelector.getByRole("button", { name: "Otra dirección" })).toBeVisible();
+  await expect(reopenedSelector.getByRole("button", { name: /Trabajo/ })).toHaveAttribute("aria-pressed", "true");
   await capture("customer-modality-qa02-addresses-preserved", {
     customerId: customer.id,
     selectedAddressId: customer.addresses[1]!.id,
@@ -209,7 +196,7 @@ test("QA03 conserva cliente elegido entre modalidades y requiere acción explíc
   test.setTimeout(90_000);
   const customer = await createCustomer();
   const dialog = await openNewOrder();
-  await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
@@ -219,13 +206,11 @@ test("QA03 conserva cliente elegido entre modalidades y requiere acción explíc
   await delivery
     .getByRole("option", { name: new RegExp(customer.name) })
     .click();
-  await expect(
-    delivery.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(customer.name);
+  await expect(delivery.getByText(customer.name, { exact: true })).toBeVisible();
 
-  await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await delivery.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
-  await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await takeaway.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const reopenedDelivery = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(
     reopenedDelivery.getByRole("combobox", { name: /Buscar cliente/ }),
@@ -250,15 +235,9 @@ test("QA03 conserva cliente elegido entre modalidades y requiere acción explíc
   await reopenedDelivery
     .getByRole("option", { name: new RegExp(customer.name) })
     .click();
-  await expect(
-    reopenedDelivery.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(customer.name);
-  await expect(
-    reopenedDelivery.getByLabel("Teléfono *", { exact: true }),
-  ).toHaveValue(customer.phone);
-  await expect(
-    reopenedDelivery.getByLabel("Dirección *", { exact: true }),
-  ).toHaveValue(customer.addresses[0]!.address);
+  await expect(reopenedDelivery.getByText(customer.name, { exact: true })).toBeVisible();
+  await expect(reopenedDelivery.getByText(customer.phone, { exact: true })).toBeVisible();
+  await expect(reopenedDelivery.getByRole("button", { name: /Casa/ })).toHaveAttribute("aria-pressed", "true");
   const state = await page.evaluate(() => window.gastronomy.bootstrap());
   expect(state.orders).toEqual([]);
   await capture("customer-modality-qa03-phone-search-selected", {
@@ -274,7 +253,7 @@ test("hydration failure preserves linked customer and shows recovery instead of 
   page.on("pageerror", (error) => errors.push(error.message));
   const customer = await createCustomer();
   const dialog = await openNewOrder();
-  await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill(customer.phone);
@@ -284,7 +263,7 @@ test("hydration failure preserves linked customer and shows recovery instead of 
   await delivery
     .getByRole("option", { name: new RegExp(customer.name) })
     .click();
-  await expect(delivery.getByRole("combobox", { name: /^Dirección guardada/ })).toBeVisible();
+  await expect(delivery.getByRole("group", { name: "Dirección guardada" })).toBeVisible();
   await app.evaluate(({ ipcMain }) => {
     const original = (ipcMain as any)._invokeHandlers.get(
       "gastronomy:getCustomerProfile",
@@ -296,14 +275,12 @@ test("hydration failure preserves linked customer and shows recovery instead of 
       throw Error("Ficha no disponible");
     });
   });
-  await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await delivery.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(
     takeaway.getByText(/No se pudo recuperar la ficha/i),
   ).toBeVisible();
-  await expect(
-    takeaway.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(customer.name);
+  await expect(takeaway.getByText(customer.name, { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   await app.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler("gastronomy:getCustomerProfile");
@@ -316,11 +293,9 @@ test("hydration failure preserves linked customer and shows recovery instead of 
   await expect(
     takeaway.getByText(/No se pudo recuperar la ficha/i),
   ).toHaveCount(0);
-  await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await takeaway.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const restored = page.getByRole("dialog", { name: "Nuevo envío" });
-  await expect(restored.getByRole("combobox", { name: /^Dirección guardada/ })).toBeVisible();
-  await expect(restored.getByLabel("Dirección *", { exact: true })).toHaveValue(
-    customer.addresses[0]!.address,
-  );
+  await expect(restored.getByRole("group", { name: "Dirección guardada" })).toBeVisible();
+  await expect(restored.getByRole("button", { name: /Casa/ })).toHaveAttribute("aria-pressed", "true");
   expect(errors).toEqual([]);
 });

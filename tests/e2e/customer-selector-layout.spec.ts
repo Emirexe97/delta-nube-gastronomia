@@ -133,13 +133,55 @@ async function capture(name: string, payload: unknown) {
   );
 }
 
-async function openNewTakeaway() {
+async function openNewTakeaway(showDetails = true) {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press("F3");
   const dialog = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(dialog).toBeVisible();
+  if (showDetails) await dialog.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   return dialog;
 }
+
+test("busca por domicilio numerado, navega con flechas y conserva tarjeta, tarifa y edición", async () => {
+  test.setTimeout(90_000);
+  const customers = await page.evaluate(async () => {
+    const addresses = [
+      { label: "Casa", address: "Calle Teclado 741", deliveryFeeMinor: 1250 },
+      { label: "Trabajo", address: "Mitre 900", deliveryFeeMinor: 2500 },
+    ];
+    return Promise.all([
+      window.gastronomy.createCustomer({ name: "Teclado Alfa", phone: "11 6666-1111", addresses }),
+      window.gastronomy.createCustomer({ name: "Teclado Beta", phone: "11 6666-2222", addresses }),
+    ]);
+  });
+  const dialog = await openNewTakeaway();
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
+  const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
+  const search = delivery.getByRole("combobox", { name: /Buscar cliente/ });
+  await search.fill("Calle Teclado 741");
+  await expect(delivery.getByRole("listbox", { name: "Clientes encontrados" }).getByRole("option")).toHaveCount(2);
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(delivery.getByText(customers[1]!.name, { exact: true })).toBeVisible();
+  await expect(delivery.getByLabel("Nombre del cliente *", { exact: true })).toHaveCount(0);
+  await expect(delivery.getByLabel("Teléfono *", { exact: true })).toHaveCount(0);
+  const addresses = delivery.getByRole("group", { name: "Dirección guardada" });
+  await expect(addresses.getByRole("button", { name: /Casa/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(delivery.getByLabel("Costo de envío", { exact: true })).toHaveValue("12,5");
+  await addresses.getByRole("button", { name: /Trabajo/ }).click();
+  await expect(delivery.getByLabel("Costo de envío", { exact: true })).toHaveValue("25");
+  await delivery.getByRole("button", { name: "Editar datos" }).click();
+  await delivery.getByLabel("Nombre del cliente *", { exact: true }).fill("Beta pedido");
+  await delivery.getByRole("button", { name: "Listo" }).click();
+  await expect(delivery.getByText("Beta pedido", { exact: true })).toBeVisible();
+  await addresses.getByRole("button", { name: "Otra dirección" }).click();
+  await delivery.getByLabel("Dirección *", { exact: true }).fill("Domicilio especial 42");
+  await delivery.getByRole("button", { name: "Editar datos" }).click();
+  await expect(delivery.getByLabel("Nombre del cliente *", { exact: true })).toHaveValue("Beta pedido");
+  await addresses.getByRole("button", { name: /Casa/ }).click();
+  await expect(delivery.getByLabel("Costo de envío", { exact: true })).toHaveValue("12,5");
+  await expect(delivery.getByLabel("Nombre del cliente *", { exact: true })).toHaveValue("Beta pedido");
+});
 
 test("selector y Crear cliente alinean bordes inferiores; formulario alcanza controles al 200%", async () => {
   test.setTimeout(90_000);
@@ -147,7 +189,8 @@ test("selector y Crear cliente alinean bordes inferiores; formulario alcanza con
     for (const type of ["TAKEAWAY", "DELIVERY"]) {
       await setWindow(width);
       let dialog = await openNewTakeaway();
-      await dialog.getByLabel("Modalidad del pedido").selectOption(type);
+      await dialog.getByRole("group", { name: "Modalidad del pedido" })
+        .getByRole("button", { name: type === "DELIVERY" ? "Envío" : "Retiro", exact: true }).click();
       dialog = page.getByRole("dialog", {
         name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar",
       });
@@ -244,7 +287,7 @@ test("Enter/clic explícitos seleccionan cliente; Escape no cierra ni altera ped
     return { customer, before: await window.gastronomy.bootstrap() };
   });
   const dialog = await openNewTakeaway();
-  await dialog.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
   const search = delivery.getByPlaceholder("Ej.: Ana o 11 4444");
   await search.fill("US10 Selector");
@@ -266,31 +309,20 @@ test("Enter/clic explícitos seleccionan cliente; Escape no cierra ni altera ped
   await expect(
     delivery.getByRole("button", { name: "Cambiar cliente" }),
   ).toBeVisible();
-  await expect(
-    delivery.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(fixture.customer.name);
-  await expect(delivery.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    fixture.customer.phone,
-  );
-
-  await expect(
-    delivery.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(fixture.customer.name);
-  await expect(delivery.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    fixture.customer.phone,
-  );
-  const address = delivery.getByLabel("Dirección *", { exact: true });
-  await expect(address).toHaveValue("Calle Uno 10");
-  const savedAddress = delivery.getByRole("combobox", { name: /^Dirección guardada/ });
-  await savedAddress.selectOption(fixture.customer.addresses[1]!.id);
-  await expect(address).toHaveValue("Calle Dos 20");
-  await delivery.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await expect(delivery.getByText(fixture.customer.name, { exact: true })).toBeVisible();
+  await expect(delivery.getByText(fixture.customer.phone, { exact: true })).toBeVisible();
+  await expect(delivery.getByLabel("Nombre del cliente *", { exact: true })).toHaveCount(0);
+  const savedAddress = delivery.getByRole("group", { name: "Dirección guardada" });
+  await expect(savedAddress.getByRole("button", { name: /Casa.*Calle Uno 10/ })).toHaveAttribute("aria-pressed", "true");
+  await savedAddress.getByRole("button", { name: /Trabajo.*Calle Dos 20/ }).click();
+  await expect(savedAddress.getByRole("button", { name: /Trabajo/ })).toHaveAttribute("aria-pressed", "true");
+  await delivery.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
   );
-  await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
-  await expect(address).toHaveValue("Calle Dos 20");
+  await takeaway.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
+  await expect(savedAddress.getByRole("button", { name: /Trabajo/ })).toHaveAttribute("aria-pressed", "true");
   await delivery.getByRole("button", { name: "Cambiar cliente" }).click();
   const query = delivery.getByRole("combobox", { name: /Buscar cliente/ });
   await query.fill(fixture.customer.phone);
@@ -302,7 +334,7 @@ test("Enter/clic explícitos seleccionan cliente; Escape no cierra ni altera ped
   expect(after.orders).toEqual(fixture.before.orders);
   await capture("customer-selector-keyboard-preserved", {
     selectedCustomerId: fixture.customer.id,
-    addressAfterEscape: await address.inputValue(),
+    selectedAddress: fixture.customer.addresses[1]!.address,
     orderCount: after.orders.length,
   });
 });
@@ -343,7 +375,8 @@ test("crear inline guarda y selecciona sin pedido; cancelar no crea pedido", asy
   await expect(modal).toBeHidden();
   await expect(
     dialog.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue("US10 Cliente inline");
+  ).toHaveCount(0);
+  await expect(dialog.getByText("US10 Cliente inline", { exact: true })).toBeVisible();
   const afterSave = await page.evaluate(
     async () => await window.gastronomy.bootstrap(),
   );
@@ -367,18 +400,13 @@ test("crear inline guarda y selecciona sin pedido; cancelar no crea pedido", asy
 });
 
 test("productos primero conserva borrador y validación al confirmar sin datos de cliente", async () => {
-  const create = await openNewTakeaway();
-  await create.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  const create = await openNewTakeaway(false);
+  await create.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
-  await expect(
-    delivery.getByRole("button", { name: "Crear pedido", exact: true }),
-  ).toBeDisabled();
-  await delivery
-    .getByRole("button", { name: "Cargar productos primero", exact: true })
-    .click();
+  await expect(delivery.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
+  await delivery.locator('[id^="order-editor-product-"]').filter({ hasText: "Muzzarella grande" }).click();
   const editor = page.getByRole("dialog", { name: /Pedido #\d+ · Envío/ });
   await expect(editor).toBeVisible();
-  await editor.locator('[id^="order-editor-product-"]').filter({ hasText: "Muzzarella grande" }).click();
   await expect(
     editor.getByRole("button", { name: "Confirmar pedido" }),
   ).toBeDisabled();
@@ -387,7 +415,7 @@ test("productos primero conserva borrador y validación al confirmar sin datos d
   expect(baseline.orders[0]!.lifecycleStatus).toBe("DRAFT");
   expect(baseline.orders[0]!.items).toHaveLength(1);
   await editor
-    .getByRole("button", { name: "Cliente y envío", exact: true })
+    .getByRole("button", { name: "Agregar cliente", exact: true })
     .click();
   const metadata = page.getByRole("region", { name: "Datos del cliente y envío" });
   await expect(

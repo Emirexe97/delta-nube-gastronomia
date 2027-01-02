@@ -54,6 +54,67 @@ export const cashierClient = String.raw`
     menu = [],
     modifiers = [],
     menuRequest;
+  let operations = [], operationScope = '', printHistory = {}, checkoutReturn = null, pausing = false, resuming = false;
+  let frequentOnly = false;
+  const frequentRanks = new Map();
+  const operationStore = 'cashier:work:v1';
+  function loadOperations() {
+    const scope = state.cashSessionId + ':' + state.cashier.id;
+    if (scope === operationScope) return;
+    operationScope = scope;
+    const history = read('cashier:bill-prints:v1');
+    printHistory = history?.scope === scope ? history.orders || {} : {};
+    const saved = read(operationStore);
+    operations = saved?.scope === scope && Array.isArray(saved.items) ? saved.items : [];
+    checkoutReturn = null;
+    renderOperations();
+  }
+  function saveOperations() {
+    if (operationScope) save(operationStore, { scope: operationScope, items: operations });
+    renderOperations();
+  }
+  function putOperation(op) {
+    const index = operations.findIndex(item => item.id === op.id);
+    if (index >= 0) operations[index] = op;
+    else operations.push(op);
+    saveOperations();
+  }
+  function removeOperation(id) {
+    operations = operations.filter(op => op.id !== id);
+    saveOperations();
+  }
+  function operationViews() {
+    const drafts = (state?.orders || []).filter(o => o.lifecycleStatus === 'DRAFT' && o.intake?.mine)
+      .map(o => ({ id: 'draft:' + o.id, kind: 'draft', orderId: o.id, revision: o.intake.revision,
+        label: (o.customerNameSnapshot || o.customerPhoneSnapshot || 'Pedido') + ' · #' + o.number,
+        detail: (o.intake.state === 'WAITING' ? 'En espera' : 'En carga') + ' · ' + money(o.totalMinor),
+        active: current?.id === o.id }));
+    return [...drafts, ...operations.filter(op => op.kind !== 'draft' && !drafts.some(d => d.id === op.id))];
+  }
+  function renderOperations() {
+    const bar = el('operationBar');
+    const views = operationViews();
+    bar.hidden = !views.length;
+    const buttons = (node, items) => {
+      const html = items.map(op =>
+        '<button class="secondary" data-operation-id="' + esc(op.id) + '"' +
+        (op.active ? ' aria-current="true"' : '') + '><span>' + esc(op.label) + '</span>' +
+        (op.detail ? '<small>' + esc(op.detail) + '</small>' : '') + '</button>'
+      ).join('');
+      if (node.innerHTML !== html) node.innerHTML = html;
+    };
+    buttons(bar, views);
+    if (!checkout || !el('checkoutDialog').open) {
+      el('checkoutOperations').replaceChildren();
+      return;
+    }
+    const inCheckout = views.filter(op => op.id !== 'checkout:' + checkout?.orderId);
+    if (checkout) inCheckout.unshift({ id: 'checkout:' + checkout.orderId, active: true,
+      label: checkout.type === 'DINE_IN' ? 'Mesa ' + checkout.tableNumber : 'Pedido #' + checkout.number,
+      detail: 'Por cobrar · ' + money(checkout.balanceMinor) });
+    el('checkoutOperations').hidden = inCheckout.length < 2;
+    buttons(el('checkoutOperations'), inCheckout);
+  }
   let current = null,
     dining = null,
     checkout = null,
@@ -79,8 +140,15 @@ export const cashierClient = String.raw`
     dining = null;
     checkout = null;
     pending = null;
+    operations = [];
+    checkoutReturn = null;
+    printHistory = {};
+    operationScope = '';
+    save(operationStore, null);
+    renderOperations();
     save(sessionKey, null);
     save(operationKey, null);
+    save('cashier:bill-prints:v1', null);
     el('app').hidden = el('session').hidden = el('newBar').hidden = true;
     el('pairing').hidden = false;
     el('connection').textContent = 'Sin vincular';
@@ -149,7 +217,7 @@ export const cashierClient = String.raw`
       ? 'Devolución sin verificar. No la repitas. Verificá el último cambio con la caja.'
       : pending?.params.action === 'COLLECT'
       ? 'Cobro sin verificar. No vuelvas a cobrar este pedido. Verificá el último cambio con la caja.'
-      : pending?.params.action === 'TABLE_PRINT'
+      : ['TABLE_PRINT', 'ORDER_PRINT'].includes(pending?.params.action)
       ? 'Impresión sin verificar. Verificá el último cambio antes de pedir otra copia.'
       : pending
       ? 'Falta verificar el último cambio. Consultalo antes de seguir.'
@@ -243,6 +311,7 @@ export const cashierClient = String.raw`
     }
     if (generation !== serial) return;
     state = first;
+    loadOperations();
     el('app').hidden = el('session').hidden = false;
     el('pairing').hidden = true;
     el('connection').textContent = 'Conectado';
@@ -251,6 +320,7 @@ export const cashierClient = String.raw`
     el('refundOpen').hidden = !state.canCollect;
     el('expiry').textContent = state.cashier.name + (state.canCollect ? ' · Pedidos y cobros' : ' · Sólo pedidos') + ' · Hasta el cierre de caja';
     renderBoard();
+    renderOperations();
     if (!saving && !autoTask && !pending && current) {
       const row = byId(current.id);
       if (!row?.intake.mine || row.intake.revision !== current.intake.revision) {
@@ -333,16 +403,17 @@ export const cashierClient = String.raw`
           (draft
             ? '<div class="actions">' +
               (i.mine
-                ? button('OPEN', 'Continuar') +
-                  button('EDIT', i.state === 'WAITING' ? 'Reanudar' : 'En espera') +
+                ? button('OPEN', 'Retomar pedido') +
                   button('RELEASE', 'Transferir')
                 : i.owner === 'FREE'
                   ? button('CLAIM', 'Tomar pedido')
                   : '') +
               '</div>'
-            : state.canCollect && order.balanceMinor > 0
-              ? '<div class="actions">' + button('COLLECT', 'Cobrar · ' + money(order.balanceMinor)) + '</div>'
-              : state.canCollect && order.balanceMinor === 0 ? '<span class="pill">Sin saldo pendiente</span>' : '') +
+            : '<div class="actions">' +
+              (state.canCollect && order.balanceMinor > 0 ? button('COLLECT', 'Cobrar · ' + money(order.balanceMinor)) :
+                state.canCollect && order.balanceMinor === 0 ? '<span class="pill">Sin saldo pendiente</span>' : '') +
+              (order.lifecycleStatus === 'CONFIRMED' && state.canPrintBill && Number.isSafeInteger(order.version)
+                ? button('ORDER_PRINT', 'Imprimir cuenta') : '') + '</div>') +
           '</article>'
         );
       })
@@ -370,7 +441,12 @@ export const cashierClient = String.raw`
       throw e;
     }
     // A confirmed receipt must not depend on a second successful network read.
-    const standalone = ['TABLE_BATCH', 'TABLE_PRINT', 'COLLECT', 'REFUND'].includes(job.params.action);
+    const standalone = ['TABLE_BATCH', 'TABLE_PRINT', 'ORDER_PRINT', 'COLLECT', 'REFUND'].includes(job.params.action);
+    const printedOrderId = result.orderId || job.params.expectedOrderId;
+    if (['TABLE_PRINT', 'ORDER_PRINT'].includes(job.params.action) && job.params.kind === 'CUSTOMER_BILL' && printedOrderId) {
+      printHistory[printedOrderId] = true;
+      save('cashier:bill-prints:v1', { scope: operationScope, orders: printHistory });
+    }
     el('connection').textContent = 'Conectado';
     if (result.order && result.order.id === result.orderId) {
       const index = state.orders.findIndex((o) => o.id === result.orderId);
@@ -394,6 +470,12 @@ export const cashierClient = String.raw`
     if (action === 'TABLE_BATCH' && new Blob([JSON.stringify(params)]).size > 60 * 1024)
       throw problem('La tanda es muy grande. Mandala en dos partes.');
     pending = { params, shift: state.cashSessionId, operator: state.cashier.id };
+    if (pausing) pending.pause = true;
+    if (resuming) pending.resumeDraft = true;
+    if (action === 'COLLECT' && checkoutReturn) {
+      pending.returnDraft = checkoutReturn;
+      pending.autoReturn = el('returnToDraft').checked;
+    }
     // CREATE initially sends only type/channel. Keep the unsent fields in
     // this tab until the POS acknowledges the draft, even across a reload.
     if (action === 'CREATE' && dirty) pending.form = details();
@@ -436,9 +518,19 @@ export const cashierClient = String.raw`
       if (!pending) return;
       const job = pending;
       const order = await deliver();
-      if (job.params.action === 'COLLECT') return finishCollection(order);
+      if (job.params.action === 'COLLECT') return finishCollection(order, job.returnDraft, job.autoReturn);
+      if (job.resumeDraft) {
+        board();
+        if (order?.intake?.mine && order.lifecycleStatus === 'DRAFT' && order.intake.state === 'EDITING' &&
+            order.intake.revision === job.params.revision + 1) {
+          open(order);
+          say('Retorno al pedido verificado.');
+        } else say('El pedido cambió. Revisá la bandeja.', 'warn');
+        return;
+      }
       if (job.params.action === 'REFUND') return finishRefund(order);
       if (job.params.action === 'TABLE_PRINT') return finishTablePrint(job.params, order);
+      if (job.params.action === 'ORDER_PRINT') return say('Solicitud de impresión verificada. Revisá el resultado en caja.');
       if (job.params.action === 'TABLE_BATCH') {
         finishTable(order, job.params.print);
         return;
@@ -454,6 +546,11 @@ export const cashierClient = String.raw`
         }
         open(order, job.form);
         await persist();
+        if (job.pause) { await pauseDraft(true); board(); }
+      } else if (job.pause && order?.intake.mine) {
+        open(order);
+        await pauseDraft(true);
+        board();
       } else if (order?.intake.mine) open(order);
       else board();
       say('Último cambio verificado en caja.');
@@ -465,12 +562,16 @@ export const cashierClient = String.raw`
     if (!order) return;
     const action = button.dataset.action;
     if (action === 'COLLECT') return openCheckout(order.id);
+    if (action === 'ORDER_PRINT') return run(async () => {
+      if (!state.canPrintBill || order.lifecycleStatus !== 'CONFIRMED' || !Number.isSafeInteger(order.version)) return;
+      const receipt = await printOrderBill(order.id, order.version);
+      if (receipt) say('Solicitud de cuenta enviada · Pedido #' + order.number + printReceiptLabel(receipt));
+    });
     if (action === 'OPEN' && order.intake.state !== 'WAITING') return run(() => open(order));
     if (action === 'RELEASE' && !confirm('¿Dejar este pedido disponible para otra persona?')) return;
     run(async () => {
       const resume = action === 'OPEN' || action === 'CLAIM';
-      const fields = resume ? { state: 'EDITING' }
-        : action === 'EDIT' ? { state: order.intake.state === 'WAITING' ? 'EDITING' : 'WAITING' } : {};
+      const fields = resume ? { state: 'EDITING' } : {};
       const updated = await command(action === 'OPEN' ? 'EDIT' : action, fields, order);
       if (resume) open(updated);
     });
@@ -489,6 +590,7 @@ export const cashierClient = String.raw`
     el('tabTables').classList.remove('active');
     el('tabInbox').classList.add('active');
     if (el('itemDialog').open) el('itemDialog').close();
+    renderOperations();
     window.scrollTo(0, 0);
   }
   function dateValue(date) {
@@ -496,36 +598,155 @@ export const cashierClient = String.raw`
     const d = new Date(date);
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   }
+  let customerView = 'search', customerSearchTimer, customerSearchVersion = 0;
+  let customerMatches = [], customerIndex = -1, acceptCustomerVersion = null;
+  function resetCustomerSearch() {
+    clearTimeout(customerSearchTimer);
+    customerSearchVersion++;
+    customerMatches = [];
+    customerIndex = -1;
+    el('phone').value = '';
+    el('customerResults').textContent = '';
+    el('phone').removeAttribute('aria-activedescendant');
+    el('phone').setAttribute('aria-expanded', 'false');
+  }
+  function renderCustomer() {
+    const selected = customerView === 'selected';
+    const editing = customerView === 'edit';
+    el('customerSearch').hidden = customerView !== 'search';
+    el('customerSummary').hidden = !selected;
+    el('customerFields').hidden = selected || (!!customer && customerView !== 'manual');
+    el('finishCustomer').hidden = !editing && customerView !== 'manual';
+    el('editCustomer').textContent = customer ? 'Editar entrega' : 'Editar datos';
+    el('editCustomer').hidden = !!customer && value('type') !== 'DELIVERY';
+    const delivery = value('type') === 'DELIVERY';
+    el('addressWrap').hidden = !delivery;
+    const addresses = customer?.addresses || [];
+    const showChoices = delivery && addresses.length > 0;
+    el('addressChoicesLabel').hidden = el('addressChoices').hidden = !showChoices;
+    el('addressChoices').innerHTML = showChoices ? addresses.map(a =>
+      '<button type="button" class="secondary" data-customer-address="' + esc(a.id) +
+      '" aria-pressed="' + String(value('address') === a.id) + '"><strong>' + esc(a.label || 'Dirección') +
+      '</strong><span>' + esc(a.address) + ' · ' + money(a.deliveryFeeMinor || 0) + '</span></button>'
+    ).join('') + '<button type="button" class="secondary" data-customer-address="" aria-pressed="' +
+      String(!value('address')) + '">Otra dirección</button>' : '';
+    el('deliveryFields').hidden = !!(delivery && addresses.length && value('address') && !editing);
+    const summary = [value('customerName'), value('customerPhone')].filter(Boolean);
+    if (delivery && value('deliveryAddress'))
+      summary.push(value('deliveryAddress') + ' · ' + money(Number(value('deliveryFee')) * 100));
+    el('customerSummaryText').innerHTML = summary.map((s, i) =>
+      i === 0 ? '<strong>' + esc(s) + '</strong>' : '<div>' + esc(s) + '</div>'
+    ).join('');
+  }
   function setLinkedCustomer(selected) {
     customer = selected;
     el('customerName').readOnly = el('customerPhone').readOnly = !!selected;
-    el('linkedCustomer').hidden = !selected;
   }
-  function open(order, unsaved) {
+  function setAddress(address) {
+    el('address').innerHTML = '<option value="">Ingresar dirección</option>' +
+      (customer?.addresses || []).map(a => '<option value="' + esc(a.id) + '">' + esc(a.address) + '</option>').join('');
+    el('address').value = address?.id || '';
+    el('deliveryAddress').value = address?.address || '';
+    el('deliveryFee').value = (address?.deliveryFeeMinor || 0) / 100;
+  }
+  function selectCustomer(selected) {
+    resetCustomerSearch();
+    setLinkedCustomer(selected);
+    el('customerName').value = selected.name;
+    el('customerPhone').value = selected.phone;
+    setAddress(selected.addresses?.[0]);
+    customerView = 'selected';
+    changed();
+    el('changeCustomer').focus({ preventScroll: true });
+  }
+  const orderChoices = [
+    ['orderModeButtons', '[data-order-type]', 'type', 'orderType'],
+    ['channelButtons', '[data-channel]', 'channel', 'channel'],
+    ['scheduleButtons', '[data-scheduled]', 'scheduled', 'scheduled'],
+  ];
+  function syncOrderChoices() {
+    for (const [group, selector, field, attr] of orderChoices) {
+      for (const button of el(group).querySelectorAll(selector))
+        button.setAttribute('aria-pressed', String(button.dataset[attr] === value(field)));
+    }
+    const name = value('customerName');
+    el('assignCustomer').textContent = name ? 'Cliente · ' + name : 'Agregar cliente';
+  }
+  for (const [group, selector, field, attr] of orderChoices) {
+    el(group).onclick = event => {
+      const button = event.target.closest(selector);
+      if (!button || value(field) === button.dataset[attr]) return;
+      el(field).value = button.dataset[attr];
+      el(field).dispatchEvent(new Event('input'));
+    };
+  }
+  let customerFocusFrame;
+  function showCustomer(message = '', focusId) {
+    if (dining) return;
+    if (el('message').textContent.startsWith('Agregado ·')) say('');
+    el('customerPanel').hidden = false;
+    el('assignCustomer').setAttribute('aria-expanded', 'true');
+    say(message, message ? 'warn' : '', 'customerHint');
+    cancelAnimationFrame(customerFocusFrame);
+    customerFocusFrame = requestAnimationFrame(() => {
+      if (el('customerPanel').hidden) return;
+      // A fast operator may already be entering a name before the next paint.
+      // Do not redirect the first characters into the customer search.
+      if (!focusId && el('customerPanel').contains(document.activeElement)) return;
+      el('customerPanel').scrollIntoView({ block: 'start' });
+      if (focusId && ['customerName', 'customerPhone'].includes(focusId) && customerView === 'selected') {
+        customerView = customer ? 'selected' : 'edit';
+        renderCustomer();
+      }
+      if (focusId && ['deliveryAddress', 'deliveryFee'].includes(focusId)) {
+        customerView = 'edit';
+        renderCustomer();
+      }
+      const target = focusId || (customerView === 'selected' ? 'changeCustomer' :
+        customerView === 'search' ? 'phone' : customer ? 'deliveryAddress' : 'customerName');
+      el(target).focus({ preventScroll: !focusId });
+    });
+  }
+  el('assignCustomer').onclick = () => showCustomer();
+  el('closeCustomer').onclick = () => {
+    cancelAnimationFrame(customerFocusFrame);
+    el('customerPanel').hidden = true;
+    el('assignCustomer').setAttribute('aria-expanded', 'false');
+    say('', '', 'customerHint');
+    el('menuPanel').scrollIntoView({ block: 'nearest' });
+    if (matchMedia('(pointer: fine)').matches) el('search').focus({ preventScroll: true });
+  };
+  function open(order, unsaved, newType = 'TAKEAWAY') {
     if (order && !order.intake.mine) return board();
     dining = null;
     el('composer').classList.remove('dining');
     el('tabTables').classList.remove('active');
     el('tablePanel').hidden = true;
-    el('customerPanel').hidden = false;
+    el('customerPanel').hidden = true;
+    el('orderModePanel').hidden = false;
+    el('assignCustomer').setAttribute('aria-expanded', 'false');
+    say('', '', 'customerHint');
     showTicket(true);
     say('');
     current = order || null;
+    if (current) removeOperation('draft:' + current.id);
     dirty = !!unsaved;
     const customerId = unsaved ? unsaved.customerId : order?.customerId;
-    setLinkedCustomer(customerId ? { id: customerId } : null);
+    setLinkedCustomer(customerId ? { id: customerId, addresses: [] } : null);
     el('composer').hidden = false;
     el('inbox').hidden = el('newBar').hidden = true;
     el('tabInbox').classList.remove('active');
     el('tabNew').classList.add('active');
-    el('phone').value = el('search').value = el('customerResults').textContent = '';
+    resetCustomerSearch();
+    el('search').value = '';
+    frequentOnly = false;
     shown = 10;
     el('products').scrollTop = 0;
     el('address').innerHTML = '<option value="">Ingresar dirección</option>';
     if (unsaved?.customerAddressId) {
       el('address').add(new Option(unsaved.deliveryAddress, unsaved.customerAddressId, true, true));
     }
-    el('type').value = unsaved?.type ?? order?.type ?? 'TAKEAWAY';
+    el('type').value = unsaved?.type ?? order?.type ?? newType;
     el('channel').value = unsaved?.channel ?? order?.intake.channel ?? 'PHONE';
     el('customerName').value = unsaved?.customerName ?? order?.customerNameSnapshot ?? '';
     el('customerPhone').value = unsaved?.customerPhone ?? order?.customerPhoneSnapshot ?? '';
@@ -535,10 +756,36 @@ export const cashierClient = String.raw`
     el('scheduled').value = String(unsaved?.scheduled ?? !!order?.scheduled);
     el('notes').value = unsaved?.notes ?? order?.notes ?? '';
     el('addressWrap').hidden = value('type') !== 'DELIVERY';
+    customerView = customerId || (value('customerName') && value('customerPhone')) ? 'selected' : 'search';
+    renderCustomer();
+    if (customerId && value('customerPhone')) {
+      const linked = customer;
+      void rpc('cashier.getCustomers', { phone: value('customerPhone').slice(0, 64) }).then(({ customers }) => {
+        if (customer !== linked) return;
+        const found = customers.find(c => c.id === customerId);
+        if (!found) return;
+        const addressText = value('deliveryAddress'), fee = value('deliveryFee');
+        const addressId = value('address');
+        linked.addresses = found.addresses || [];
+        const match = linked.addresses.find(a => a.id === addressId || (addressText && a.address === addressText));
+        setAddress(match);
+        el('deliveryFee').value = fee;
+        if (!match) {
+          el('deliveryAddress').value = addressText;
+          el('deliveryFee').value = fee;
+        }
+        renderCustomer();
+      }).catch(() => {});
+    }
+    syncOrderChoices();
     renderDraft();
     renderProducts();
     void loadMenu().catch(failure);
     window.scrollTo(0, 0);
+    if (matchMedia('(pointer: fine)').matches) requestAnimationFrame(() => {
+      if (!el('composer').hidden && !dining && el('customerPanel').hidden)
+        el('search').focus({ preventScroll: true });
+    });
   }
   function details() {
     const delivery = value('type') === 'DELIVERY';
@@ -580,6 +827,9 @@ export const cashierClient = String.raw`
   }
   function changed() {
     dirty = true;
+    syncOrderChoices();
+    renderCustomer();
+    renderAmounts();
     // The request must remain byte-for-byte identical on retry. Keep newer
     // edits outside its payload and submit them only after reconciliation.
     if (pending && ['CREATE', 'DETAILS'].includes(pending.params.action)) {
@@ -622,21 +872,49 @@ export const cashierClient = String.raw`
       if (key === 'deliveryAddress') el('address').value = '';
       if (key === 'type') {
         el('addressWrap').hidden = value(key) !== 'DELIVERY';
+        if (value(key) === 'DELIVERY' && customer?.addresses?.length && !value('deliveryAddress'))
+          setAddress(customer.addresses[0]);
         renderProducts();
       }
       if (key === 'promised') el('scheduled').value = value(key) ? 'true' : 'false';
       changed();
     });
   }
+  async function pauseDraft(force = false) {
+    pausing = true;
+    try {
+      await persist(force);
+      if (!current) return null;
+      if (dirty) throw problem('Hay cambios sin guardar. Revisá el pedido antes de pausarlo.');
+      if (!current.intake.mine) throw problem('El pedido ya no está asignado a vos.');
+      if (current.intake.state !== 'WAITING') current = await command('EDIT', { state: 'WAITING' });
+      if (!current?.intake.mine || current.intake.state !== 'WAITING')
+        throw problem('No se pudo verificar la pausa del pedido.');
+      return { orderId: current.id, number: current.number, revision: current.intake.revision, scope: operationScope,
+        name: current.customerNameSnapshot || 'Pedido', totalMinor: current.totalMinor };
+    } finally { pausing = false; }
+  }
   el('saveDraft').onclick = () =>
     run(async () => {
-      await persist(true);
+      await pauseDraft(true);
       board();
-      say('Borrador guardado. Podés retomarlo desde la bandeja.');
+      say('Pedido en espera. Podés retomarlo desde la bandeja.');
     });
   async function leaveComposer() {
-    if (dining) return !dining.items.length || confirm('¿Salir sin enviar los productos de esta mesa?');
-    if (!el('composer').hidden) await persist();
+    if (el('composer').hidden) return true;
+    if (dining) {
+      if (dining.items.length) {
+        const key = dining.operationId || 'dining:' + id();
+        dining.operationId = key;
+        const { table, items, waiterId, picking } = dining;
+        putOperation({ id: key, kind: 'dining', label: [dining.table ? tableName(dining.table) : 'Salón',
+          money(items.reduce((sum, item) => sum + item.lineTotalMinor, 0)), 'Tanda en carga'].join(' · '),
+          dining: { operationId: key, table, items, waiterId, picking } });
+      }
+    } else {
+      await pauseDraft();
+      if (!current && dirty) putOperation({ id: 'local:' + id(), kind: 'local', label: 'Nuevo pedido · En carga', form: details() });
+    }
     return true;
   }
   el('tabInbox').onclick = () =>
@@ -646,39 +924,92 @@ export const cashierClient = String.raw`
       board();
       if (wasDining) await refresh();
     });
-  el('tabNew').onclick = el('startOrder').onclick = () =>
+  function startNewOrder(type) {
+    return run(async () => {
+      if (!(await leaveComposer())) return;
+      open(null, null, type);
+    });
+  }
+  el('tabNew').onclick = el('startOrder').onclick = () => startNewOrder('TAKEAWAY');
+  el('refresh').onclick = () => run(refresh);
+
+  function selectOperation(operationId) {
+    const op = operationViews().find(item => item.id === operationId);
+    if (!op || saving || pending) return;
+    if (op.active) {
+      if (matchMedia('(pointer: fine)').matches) el('search').focus({ preventScroll: true });
+      return;
+    }
+    if (op.kind === 'checkout') return openCheckout(op.orderId);
     run(async () => {
       if (!(await leaveComposer())) return;
-      open();
+      if (op.kind === 'draft') {
+        await refresh();
+        const order = byId(op.orderId);
+        if (!order?.intake.mine || order.lifecycleStatus !== 'DRAFT') {
+          removeOperation(op.id);
+          board();
+          throw problem('El borrador ya no está asignado a vos.');
+        }
+        const updated = order.intake.state === 'WAITING'
+          ? await command('EDIT', { state: 'EDITING' }, order) : order;
+        board();
+        open(updated);
+      } else if (op.kind === 'dining') {
+        const room = await rpc('cashier.getTables');
+        board();
+        activateDining(room, op.dining);
+        removeOperation(op.id);
+      } else if (op.kind === 'local') {
+        board();
+        open(null, op.form);
+        removeOperation(op.id);
+      }
     });
-  el('refresh').onclick = () => run(refresh);
+  }
+  el('operationBar').onclick = event => selectOperation(event.target.closest('[data-operation-id]')?.dataset.operationId);
+  el('checkoutOperations').onclick = event => {
+    const operationId = event.target.closest('[data-operation-id]')?.dataset.operationId;
+    if (!operationId || operationId === 'checkout:' + checkout?.orderId || qrBusy || checkoutPrinting || saving || pending) return;
+    minimizeCheckout();
+    if (!el('checkoutDialog').open) selectOperation(operationId);
+  };
+
 
   // A round stays local until confirmation. Never open an empty table or
   // turn a customer's delivery draft into a dining order.
   el('tabTables').onclick = () =>
     run(async () => {
       if (dining) return el('tablePanel').scrollIntoView({ block: 'center' });
-      if (!el('composer').hidden) await persist();
+      if (!(await leaveComposer())) return;
       const room = await rpc('cashier.getTables');
       board();
       el('connection').textContent = 'Conectado';
-      dining = { room, table: null, waiterId: '', items: [], picking: true };
-      el('composer').classList.add('dining');
-      el('inbox').hidden = el('newBar').hidden = el('customerPanel').hidden = true;
-      el('composer').hidden = el('tablePanel').hidden = false;
-      el('tabInbox').classList.remove('active');
-      el('tabTables').classList.add('active');
-      el('search').value = el('tableSearch').value = '';
-      el('products').scrollTop = el('tableTiles').scrollTop = 0;
-      shown = 10;
-      renderTables();
-      renderProducts();
-      void loadMenu().catch(failure);
+      activateDining(room);
     });
+  function activateDining(room, saved) {
+    dining = saved ? { ...saved, room } : { room, table: null, waiterId: '', items: [], picking: true };
+    el('composer').classList.add('dining');
+    el('inbox').hidden = el('newBar').hidden = el('customerPanel').hidden = true;
+    el('orderModePanel').hidden = true;
+    el('assignCustomer').hidden = true;
+    el('composer').hidden = el('tablePanel').hidden = false;
+    el('tabInbox').classList.remove('active');
+    el('tabTables').classList.add('active');
+    el('search').value = el('tableSearch').value = '';
+    frequentOnly = false;
+    el('products').scrollTop = el('tableTiles').scrollTop = 0;
+    shown = 10;
+    renderTables();
+    renderProducts();
+    void loadMenu().catch(failure);
+  }
   function showTicket(visible) {
     el('menuPanel').hidden = el('ticketPanel').hidden = el('ticketActions').hidden = !visible;
     el('goCustomer').parentElement.hidden = !visible;
     el('goCustomer').textContent = dining ? 'Mesa' : 'Cliente';
+    el('assignCustomer').hidden = !!dining;
+    el('saveDraft').hidden = !!dining;
   }
   const tableName = (t) => 'Mesa ' + t.number + (t.name && t.name !== 'Mesa ' + t.number ? ' · ' + t.name : '');
   const selectable = (t) => t && (t.available || t.chargeOrderId || t.printOrderId);
@@ -910,6 +1241,7 @@ export const cashierClient = String.raw`
     row.className = 'line';
     row.innerHTML = '<label>Medio<select data-part-method><option value="">Elegí un medio</option></select></label>' +
       '<label>Importe (pesos)<input data-part-amount inputmode="decimal" maxlength="15"></label>' +
+      '<button type="button" class="secondary" data-complete-rest hidden>Completar resto</button>' +
       '<button type="button" class="secondary" data-remove-part>Quitar</button>';
     for (const m of manualMethods()) row.querySelector('select').add(new Option(m.name, m.code));
     el('mixedParts').append(row);
@@ -920,6 +1252,24 @@ export const cashierClient = String.raw`
       amountMinor: parseMinor(row.querySelector('input').value.trim()),
     }));
   }
+  // Only fill an empty amount after every other row is valid and uses a distinct method.
+  function remainderFor(row) {
+    if (!checkout || value('paymentMode') !== 'MIXED' || row.querySelector('input').value.trim()) return null;
+    const rows = Array.from(el('mixedParts').querySelectorAll('.line'));
+    if (rows.length < 2) return null;
+    const methods = rows.map(r => r.querySelector('select').value);
+    if (methods.some(m => !manualMethods().some(option => option.code === m)) ||
+        new Set(methods).size !== methods.length) return null;
+    let sum = 0;
+    for (const other of rows) {
+      if (other === row) continue;
+      const amount = parseMinor(other.querySelector('input').value.trim());
+      if (!amount || amount < 0) return null;
+      sum += amount;
+    }
+    const rest = checkout.balanceMinor - sum;
+    return Number.isSafeInteger(rest) && rest > 0 ? rest : null;
+  }
   function updateTender() {
     if (!checkout) return;
     const qr = value('paymentMode') === 'QR';
@@ -927,6 +1277,12 @@ export const cashierClient = String.raw`
     el('qrPanel').hidden = !qr;
     if (qr) return;
     const mixed = value('paymentMode') === 'MIXED';
+    for (const row of el('mixedParts').querySelectorAll('.line')) {
+      const button = row.querySelector('[data-complete-rest]');
+      const rest = remainderFor(row);
+      button.hidden = !rest;
+      if (rest) button.textContent = 'Completar resto · ' + money(rest);
+    }
     const code = value('paymentMethod'), list = parts();
     const cash = mixed ? list.find(p => p.methodCode === 'CASH') : code === 'CASH';
     el('singlePayment').hidden = mixed;
@@ -986,6 +1342,7 @@ export const cashierClient = String.raw`
     const currentCheckout = checkout;
     const { orderId, version, balanceMinor, qrMode } = checkout;
     const controls = ['qrStart','qrCheck','qrCancel','cancelPayment'];
+    let paidIntent = null;
     qrBusy = true;
     clearTimeout(qrTimer);
     for (const b of controls) el(b).disabled = true;
@@ -997,7 +1354,10 @@ export const cashierClient = String.raw`
         ? { action, orderId, expectedVersion: version, expectedBalanceMinor: balanceMinor, test: qrMode === 'TEST' }
         : { action, orderId, intentId: qrIntent.id };
       const result = await rpc('cashier.qr', params);
-      if (checkout === currentCheckout) renderQr(result);
+      if (checkout === currentCheckout) {
+        renderQr(result);
+        if (result.state === 'PAID' && result.amountMinor === balanceMinor) paidIntent = result;
+      }
     } catch (error) {
       if (checkout !== currentCheckout) return;
       if (error.status === 401 || ['unauthorized','session_revoked'].includes(error.code)) return failure(error);
@@ -1021,11 +1381,78 @@ export const cashierClient = String.raw`
       for (const b of controls) el(b).disabled = false;
       queueQrCheck();
     }
+    if (paidIntent && checkout === currentCheckout && el('checkoutDialog').open) {
+      const draft = checkoutReturn, autoReturn = el('returnToDraft').checked;
+      el('checkoutDialog').close();
+      const finish = () => finishCollection({ orderId, payment: {
+        number: currentCheckout.number, amountMinor: paidIntent.amountMinor, method: 'Mercado Pago', changeMinor: 0,
+      } }, draft, autoReturn);
+      if (saving) await finish();
+      else await run(finish);
+    }
+  }
+  let checkoutPrinting = false;
+  function checkoutSnapshot() {
+    return {
+      mode: value('paymentMode'), method: value('paymentMethod'), cash: value('cashReceived'),
+      returnDraft: checkoutReturn, returnChecked: el('returnToDraft').checked,
+      parts: Array.from(el('mixedParts').querySelectorAll('.line')).map(row => ({
+        method: row.querySelector('select').value, amount: row.querySelector('input').value,
+      })),
+    };
+  }
+  function restoreTender(form) {
+    if (!form) return;
+    const mode = el('paymentMode').querySelector('[value="' + form.mode + '"]');
+    if (!mode || mode.disabled || mode.hidden || form.mode === 'QR') return;
+    el('paymentMode').value = form.mode;
+    el('paymentMethod').value = form.method;
+    el('cashReceived').value = form.cash;
+    if (form.parts?.length >= 2 && form.parts.length <= Math.min(8, manualMethods().length)) {
+      el('mixedParts').innerHTML = '';
+      for (const part of form.parts) {
+        addPart();
+        const row = el('mixedParts').lastElementChild;
+        row.querySelector('select').value = part.method;
+        row.querySelector('input').value = part.amount;
+      }
+    }
+    updateTender();
+  }
+  function minimizeCheckout() {
+    if (!checkout || qrBusy || checkoutPrinting || saving || pending) return;
+    putOperation({ id: 'checkout:' + checkout.orderId, kind: 'checkout', orderId: checkout.orderId,
+      version: checkout.version, balanceMinor: checkout.balanceMinor,
+      label: [(checkout.type === 'DINE_IN' ? 'Mesa ' + checkout.tableNumber : 'Cobro'),
+        '#' + checkout.number, money(checkout.balanceMinor), 'Cobro minimizado'].join(' · '),
+      form: checkoutSnapshot() });
+    el('checkoutDialog').close();
+    say('Cobro minimizado. No se envió un nuevo cobro.');
   }
   function openCheckout(orderId) {
-    run(async () => {
-      const data = await rpc('cashier.getCheckout', { orderId });
+    return run(async () => {
+      if (el('checkoutDialog').open || !state.canCollect) return;
+      const saved = operations.find(op => op.id === 'checkout:' + orderId);
+      let data;
+      try {
+        data = await rpc('cashier.getCheckout', { orderId });
+      } catch (error) {
+        // Keep the draft for connection failures, but not an ineligible order.
+        if (saved && error.code === 'rejected') removeOperation(saved.id);
+        throw error;
+      }
       if (!data.methods.length && !data.qrMode && !data.activeQrId) throw problem('No hay medios de pago habilitados para este puesto.');
+      // Only the composer being left now is a return destination.
+      let origin = null;
+      if (!el('composer').hidden) {
+        if (dining) await leaveComposer();
+        else origin = await pauseDraft();
+        board();
+      } else if (saved && saved.version === data.version && saved.balanceMinor === data.balanceMinor &&
+                 saved?.form?.returnDraft?.scope === operationScope) {
+        origin = saved.form.returnDraft;
+      }
+      checkoutReturn = origin;
       checkout = data;
       qrIntent = null;
       const subject = data.type === 'DINE_IN' ? 'Mesa ' + data.tableNumber : data.type === 'DELIVERY' ? 'Envío' : 'Retiro';
@@ -1046,16 +1473,330 @@ export const cashierClient = String.raw`
       addPart(); addPart();
       el('cashReceived').value = '';
       el('qrNotice').textContent = data.qrMode === 'TEST' ? 'Mercado Pago · Modo de prueba: no mueve dinero.' : 'Mercado Pago · Modo real. Esperá la confirmación. Cerrar esta ventana no cancela el QR.';
+      el('checkoutPrintBill').hidden = data.type === 'DINE_IN' ? !state.diningRoom : !data.canPrintBill;
+      el('checkoutPrintBill').disabled = false;
+      el('returnToDraftWrap').hidden = !origin;
+      el('returnDraftLabel').textContent = origin
+        ? [origin.name || 'Pedido', '#' + origin.number, money(origin.totalMinor || 0), 'En espera'].join(' · ') : '';
+      el('returnToDraft').checked = saved?.form?.returnChecked !== false;
       renderQr(data.activeQrId ? { id: data.activeQrId, state: 'CREATING' } : null);
+      say('', '', 'checkoutNotice');
+      if (saved && saved.version === data.version && saved.balanceMinor === data.balanceMinor && !data.activeQrId)
+        restoreTender(saved.form);
+      else if (saved && !data.activeQrId) say('El pedido cambió. Revisá el saldo actualizado y volvé a elegir los medios de pago.', 'warn', 'checkoutNotice');
+      if (saved) removeOperation(saved.id);
       el('checkoutDialog').showModal();
+      renderOperations();
       if (data.activeQrId) await qrAction('CHECK');
     });
   }
+  function allowBillPrint(orderId, job) {
+    if (['QUEUED', 'RECOVERING'].includes(job?.status)) throw problem('La cuenta ya está en cola de impresión.');
+    if ((printHistory[orderId] || job?.status === 'PRINTED') &&
+        !confirm('Ya se solicitó una cuenta para este pedido. ¿Pedir otra copia?')) return false;
+    return true;
+  }
+  function printReceiptLabel(receipt) {
+    return receipt?.printJobId ? ' · Ref. ' + receipt.printJobId : '';
+  }
+  async function printTableBill(table, room) {
+    if (!room.canPrintBill || !table?.printOrderId)
+      throw problem('La cuenta ya no está disponible para impresión directa.');
+    if (!allowBillPrint(table.printOrderId, table.billJob)) return false;
+    const receipt = await command('TABLE_PRINT', { tableId: table.id, expectedOrderId: table.printOrderId,
+      expectedVersion: table.version, kind: 'CUSTOMER_BILL' }, null);
+    table.billJob = { status: 'QUEUED' };
+    return receipt;
+  }
+  async function printOrderBill(orderId, version) {
+    if (!allowBillPrint(orderId)) return false;
+    return command('ORDER_PRINT', { orderId, expectedVersion: version, kind: 'CUSTOMER_BILL' }, null);
+  }
+  el('checkoutPrintBill').onclick = () => {
+    if (!checkout || saving || pending || qrBusy || checkoutPrinting) return;
+    checkoutPrinting = true;
+    el('checkoutPrintBill').disabled = true;
+    say('', '', 'checkoutNotice');
+    const orderId = checkout.orderId;
+    const { type, version } = checkout;
+    void run(async () => {
+      if (type !== 'DINE_IN') {
+        if (!checkout.canPrintBill) throw problem('No tenés habilitada la impresión de cuentas.');
+        if (!(await printOrderBill(orderId, version))) return;
+        say('Solicitud de impresión enviada a caja. Revisá el resultado antes de pedir otra copia.', '', 'checkoutNotice');
+        return;
+      }
+      const room = await rpc('cashier.getTables');
+      const table = room.tables.find(t => t.printOrderId === orderId);
+      if (!(await printTableBill(table, room))) return;
+      say('Solicitud de impresión enviada a caja. Revisá el resultado antes de pedir otra copia.', '', 'checkoutNotice');
+    }).finally(() => {
+      checkoutPrinting = false;
+      el('checkoutPrintBill').disabled = false;
+      if (pending) say('Impresión sin verificar. Cerrá el cobro y verificá el último cambio antes de repetir.', 'warn', 'checkoutNotice');
+    });
+  };
+  let searchRoom = null, searchGeneration = 0, searchQueryRevision = 0;
+  let searchCheckout = null, searchFocus = null, searchSelection = null;
+  function markSearchActive(step = 0, from = null) {
+    // Tables may arrive after orders. Keep an explicit choice by ID rather
+    // than by row number, including paid rows that only offer printing.
+    const cards = Array.from(el('quickSearchResults').querySelectorAll('article'));
+    if (!cards.length) {
+      el('quickSearchSelection').textContent = '';
+      return;
+    }
+    const id = card => card.querySelector('[data-search-id]').dataset.searchId;
+    const current = Math.max(0, cards.findIndex(card => id(card) === (from || searchSelection)));
+    const active = cards[(current + step + cards.length) % cards.length];
+    for (const card of cards) card.removeAttribute('data-search-active');
+    active.setAttribute('data-search-active', 'true');
+    if (step) searchSelection = id(active);
+    if (searchSelection) active.scrollIntoView({ block: 'nearest' });
+    const primary = active.querySelector('[data-search-primary]');
+    const hint = !primary ? 'Sólo impresión' :
+      ['COLLECT','TABLE_COLLECT'].includes(primary.dataset.searchAction) ? 'Enter o F8 para abrir cobro' : 'Enter para abrir';
+    el('quickSearchSelection').textContent = '↑ ↓ Elegir · ' + hint + ' · ' + active.querySelector('strong').textContent;
+  }
+  function renderQuickSearch() {
+    const query = normalize(value('quickSearchInput')).trim().replace(/^m(?:esa)?\s*(\d+)$/, 'mesa $1');
+    const digits = query.replace(/\D/g, '');
+    const numeric = !!digits && /^[\d\s()+.-]+$/.test(query);
+    const match = text => !query || normalize(text || '').includes(query);
+    const rows = [];
+    const score = (kind, number, label) => {
+      const exactNumber = /^(?:(mesa|#)\s*)?(\d+)$/.exec(query);
+      if (exactNumber && Number(exactNumber[2]) === number &&
+          (!exactNumber[1] || (exactNumber[1] === 'mesa' ? kind === 'table' : kind === 'order'))) return 0;
+      if (query && normalize(label) === query) return 0;
+      return 1;
+    };
+    const result = (id, action, title, subtitle, button, printVersion, tablePrint = false) => {
+      const control = (kind, label, primary = false) => '<button class="secondary" ' + (primary ? 'data-search-primary ' : '') + 'data-search-action="' + kind +
+        '" data-search-id="' + esc(id) + '">' + label + '</button>';
+      return '<article class="order"><strong>' + esc(title) + '</strong><p class="muted">' + esc(subtitle) +
+        '</p><div class="actions">' + (action ? control(action, button, true) : '') +
+        (Number.isSafeInteger(printVersion) ? control('ORDER_PRINT', 'Imprimir cuenta') : '') +
+        (tablePrint ? control('TABLE_PRINT', 'Imprimir cuenta') : '') + '</div></article>';
+    };
+    for (const t of searchRoom?.tables || []) {
+      if (!selectable(t)) continue;
+      const waiter = searchRoom.waiters.find(w => w.id === t.waiterUserId);
+      if (!match(tableName(t) + ' ' + (waiter?.name || '')) && !(numeric && String(t.number).includes(digits))) continue;
+      const action = state.canCollect && t.chargeOrderId ? 'TABLE_COLLECT' : 'TABLE';
+      rows.push({ rank: score('table', t.number, tableName(t)),
+        html: result(t.id, action, tableName(t), waiter?.name || 'Salón', action === 'TABLE_COLLECT' ? 'Cobrar' : 'Abrir mesa',
+          null, !!searchRoom.canPrintBill && !!t.printOrderId && !['QUEUED', 'RECOVERING'].includes(t.billJob?.status)) });
+    }
+    for (const o of state.orders) {
+      if (!match('#' + o.number + ' ' + (o.customerNameSnapshot || '')) &&
+          !(numeric && (String(o.number).includes(digits) || (o.customerPhoneSnapshot || '').replace(/\D/g, '').includes(digits)))) continue;
+      const action = o.lifecycleStatus === 'CONFIRMED' && state.canCollect && o.balanceMinor > 0 ? 'COLLECT'
+        : o.lifecycleStatus === 'DRAFT' && o.intake.mine ? 'DRAFT' : null;
+      const printVersion = state.canPrintBill && o.lifecycleStatus === 'CONFIRMED' ? o.version : null;
+      if (!action && !Number.isSafeInteger(printVersion)) continue;
+      rows.push({ rank: query && normalize(o.customerNameSnapshot || '') === query ? 0 : score('order', o.number, '#' + o.number), html: result(o.id, action, 'Pedido #' + o.number,
+        [o.customerNameSnapshot || 'Sin nombre', o.type === 'DELIVERY' ? 'Envío' : 'Retiro'].join(' · '),
+        action === 'COLLECT' ? 'Cobrar' : 'Continuar', printVersion) });
+    }
+    el('quickSearchResults').innerHTML = rows.sort((a, b) => a.rank - b.rank).slice(0, 80).map(r => r.html).join('');
+    markSearchActive();
+    el('quickSearchHint').textContent = rows.length > 80 ? 'Mostrando 80 resultados. Afiná la búsqueda.'
+      : rows.length ? rows.length + ' resultado(s).' : 'No hay operaciones disponibles que coincidan.';
+  }
+  async function showQuickSearch() {
+    if (!state || saving || pending || qrBusy || checkoutPrinting || el('quickSearchDialog').open) return;
+    if (Array.from(document.querySelectorAll('dialog[open]')).some(d => d.id !== 'checkoutDialog')) return;
+    searchCheckout = el('checkoutDialog').open ? checkout : null;
+    searchFocus = document.activeElement;
+    searchSelection = null;
+    searchRoom = null;
+    const generation = ++searchGeneration;
+    el('quickSearchInput').value = '';
+    el('quickSearchDialog').showModal();
+    renderQuickSearch();
+    el('quickSearchInput').focus();
+    if (state.diningRoom) {
+      try {
+        const room = await rpc('cashier.getTables');
+        if (generation === searchGeneration && el('quickSearchDialog').open) {
+          searchRoom = room;
+          renderQuickSearch();
+        }
+      } catch {
+        if (generation === searchGeneration && el('quickSearchDialog').open)
+          el('quickSearchHint').textContent = 'No se pudieron consultar las mesas. Revisá la conexión.';
+      }
+    }
+  }
+  el('checkoutSearch').onmousedown = event => {
+    if (event.button === 0 && el('checkoutDialog').contains(document.activeElement)) event.preventDefault();
+  };
+  el('checkoutSearch').onclick = el('quickSearchOpen').onclick = showQuickSearch;
+  el('quickSearchInput').oninput = () => { searchQueryRevision++; searchSelection = null; renderQuickSearch(); };
+  el('quickSearchDialog').addEventListener('keydown', event => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const primary = event.target.closest('[data-search-primary]');
+    if (event.target !== el('quickSearchInput') && !primary) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      searchQueryRevision++;
+      markSearchActive(event.key === 'ArrowDown' ? 1 : -1, primary?.dataset.searchId);
+      if (primary) el('quickSearchInput').focus();
+    } else if (event.key === 'Enter' || event.key === 'F8') {
+      event.preventDefault();
+      const button = primary || el('quickSearchResults').querySelector('[data-search-active] [data-search-primary]');
+      if (!event.repeat && button && (event.key === 'Enter' || ['COLLECT','TABLE_COLLECT'].includes(button.dataset.searchAction)))
+        button.click();
+    }
+  });
+  el('quickSearchClose').onclick = () => el('quickSearchDialog').close();
+  el('quickSearchResults').onclick = (event) => {
+    const button = event.target.closest('[data-search-action]');
+    if (!button || saving || pending) return;
+    const action = button.dataset.searchAction, target = button.dataset.searchId;
+    if (action === 'ORDER_PRINT' || action === 'TABLE_PRINT') {
+      const order = byId(target);
+      const table = searchRoom?.tables.find(t => t.id === target);
+      if (action === 'ORDER_PRINT' && (!state.canPrintBill || !Number.isSafeInteger(order?.version))) return;
+      if (action === 'TABLE_PRINT' && (!searchRoom?.canPrintBill || !table?.printOrderId)) return;
+      const generation = searchGeneration, revision = searchQueryRevision;
+      const context = searchCheckout, focus = searchFocus, room = searchRoom;
+      void run(async () => {
+        try {
+          const receipt = action === 'TABLE_PRINT'
+            ? await printTableBill(table, room) : await printOrderBill(target, order.version);
+          if (!receipt) return;
+          const sameSearch = el('quickSearchDialog').open && generation === searchGeneration;
+          const unchanged = sameSearch && revision === searchQueryRevision;
+          if (unchanged && context && checkout === context && el('checkoutDialog').open) {
+            el('quickSearchDialog').close();
+            const label = action === 'TABLE_PRINT' ? 'Mesa ' + table.number : 'Pedido #' + order.number;
+            say('Solicitud de cuenta enviada · ' + label + printReceiptLabel(receipt), '', 'checkoutNotice');
+            if (focus?.isConnected) focus.focus({ preventScroll: true });
+          } else if (sameSearch) {
+            renderQuickSearch();
+            if (unchanged) el('quickSearchHint').textContent = 'Solicitud enviada a caja. Revisá el resultado antes de pedir otra copia.' + printReceiptLabel(receipt);
+          }
+        } catch (error) {
+          if (el('quickSearchDialog').open && generation === searchGeneration && revision === searchQueryRevision)
+            el('quickSearchHint').textContent = pending
+              ? 'Impresión sin verificar. Cerrá la búsqueda y verificá el último cambio.'
+              : 'No se pudo imprimir. Actualizá el pedido y revisá la caja.';
+          throw error;
+        }
+      });
+      return;
+    }
+    el('quickSearchDialog').close();
+    const targetOrder = action === 'TABLE_COLLECT'
+      ? searchRoom?.tables.find(t => t.id === target)?.chargeOrderId : action === 'COLLECT' ? target : null;
+    if (el('checkoutDialog').open) {
+      if (targetOrder === checkout?.orderId) return;
+      minimizeCheckout();
+      if (el('checkoutDialog').open) return;
+    }
+    if (action === 'COLLECT') return openCheckout(target);
+    if (action === 'TABLE_COLLECT') {
+      const table = searchRoom?.tables.find(t => t.id === target);
+      if (table?.chargeOrderId) return openCheckout(table.chargeOrderId);
+      return;
+    }
+    run(async () => {
+      if (!(await leaveComposer())) return;
+      if (action === 'DRAFT') {
+        await refresh();
+        const order = byId(target);
+        if (!order?.intake.mine || order.lifecycleStatus !== 'DRAFT') throw problem('El pedido cambió de responsable.');
+        board();
+        const updated = order.intake.state === 'WAITING'
+          ? await command('EDIT', { state: 'EDITING' }, order) : order;
+        open(updated);
+      } else if (action === 'TABLE') {
+        const room = await rpc('cashier.getTables');
+        const table = room.tables.find(t => t.id === target && selectable(t));
+        if (!table) throw problem('La mesa ya no está disponible.');
+        board();
+        activateDining(room);
+        el('table').value = table.id;
+        el('table').onchange();
+      }
+    });
+  };
+  document.addEventListener('keydown', async (event) => {
+    if (!state || event.defaultPrevented || event.repeat) return;
+    if (event.key === 'Escape' && el('quickSearchDialog').open) {
+      event.preventDefault();
+      el('quickSearchDialog').close();
+      return;
+    }
+    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      return showQuickSearch();
+    }
+    if (event.ctrlKey && event.key === 'Tab') {
+      if (qrBusy || saving || pending || checkoutPrinting || !operationViews().length) return;
+      if (Array.from(document.querySelectorAll('dialog[open]')).some(d => d.id !== 'checkoutDialog')) return;
+      event.preventDefault();
+      if (el('checkoutDialog').open) minimizeCheckout();
+      const buttons = Array.from(el('operationBar').querySelectorAll('[data-operation-id]'));
+      const index = buttons.findIndex(b => b.getAttribute('aria-current') === 'true' || b === document.activeElement);
+      const next = index === -1 ? (event.shiftKey ? buttons.at(-1) : buttons[0])
+        : buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length];
+      next?.click();
+      return;
+    }
+    if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !el('composer').hidden) {
+      event.preventDefault();
+      el('tabInbox').click();
+      return;
+    }
+    if (event.key === 'F7' && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        !event.shiftKey && !event.isComposing && !el('composer').hidden && !dining) {
+      event.preventDefault();
+      if (!saving && !qrBusy && !checkoutPrinting && !document.querySelector('dialog[open]') &&
+          !el('confirmPrint').hidden && !el('confirmPrint').disabled) el('confirmPrint').click();
+      return;
+    }
+    if (!['F2','F3','F4','F8'].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (saving || pending || qrBusy || checkoutPrinting ||
+        Array.from(document.querySelectorAll('dialog[open]')).some(d => d.id !== 'checkoutDialog')) return;
+    event.preventDefault();
+    if (el('checkoutDialog').open) {
+      if (event.key === 'F8') return;
+      minimizeCheckout();
+      if (el('checkoutDialog').open) return;
+    }
+    if (event.key === 'F8') {
+      if (!state.canCollect) return;
+      if (dining?.table?.chargeOrderId && !dining.items.length) return openCheckout(dining.table.chargeOrderId);
+      const target = document.activeElement?.closest('[data-order][data-action="COLLECT"]');
+      if (target) return openCheckout(target.dataset.order);
+      return showQuickSearch();
+    }
+    if (event.key === 'F2') {
+      if (state.diningRoom) el('tabTables').click();
+      return;
+    }
+    // The shortcuts start a separate order, never reprice the one in progress.
+    await startNewOrder(event.key === 'F4' ? 'DELIVERY' : 'TAKEAWAY');
+  });
   el('paymentMode').onchange = () => { el('cashReceived').value = ''; updateTender(); };
   el('paymentMethod').onchange = updateTender;
   el('cashReceived').oninput = updateTender;
   el('mixedParts').oninput = el('mixedParts').onchange = updateTender;
   el('mixedParts').onclick = e => {
+    const fill = e.target.closest('[data-complete-rest]');
+    if (fill) {
+      const row = fill.closest('.line'), rest = remainderFor(row);
+      if (rest) {
+        const input = row.querySelector('input');
+        input.value = (rest / 100).toFixed(2);
+        updateTender();
+        input.focus();
+      }
+      return;
+    }
     const b = e.target.closest('[data-remove-part]');
     if (b && parts().length > 2) { b.parentElement.remove(); updateTender(); }
   };
@@ -1063,9 +1804,20 @@ export const cashierClient = String.raw`
   el('qrStart').onclick = () => qrAction('START');
   el('qrCheck').onclick = () => qrAction('CHECK');
   el('qrCancel').onclick = () => { if (confirm('¿Cancelar este QR?')) qrAction('CANCEL'); };
-  el('checkoutDialog').onclose = () => { clearTimeout(qrTimer); checkout = null; qrIntent = null; };
-  el('checkoutDialog').addEventListener('cancel', e => { if (qrBusy) e.preventDefault(); });
-  el('cancelPayment').onclick = () => { if (!qrBusy) el('checkoutDialog').close(); };
+  el('checkoutDialog').onclose = () => {
+    if (el('checkoutDialog').open) return;
+    clearTimeout(qrTimer); checkout = null; qrIntent = null;
+    renderOperations();
+  };
+  el('checkoutDialog').addEventListener('cancel', e => { e.preventDefault(); minimizeCheckout(); });
+  el('minimizeCheckout').onclick = minimizeCheckout;
+  el('cancelPayment').onclick = () => {
+    if (qrBusy || checkoutPrinting || saving) return;
+    const form = checkoutSnapshot();
+    const hasInput = form.method || form.cash || form.parts.some(p => p.method || p.amount);
+    if (hasInput && !confirm('¿Cerrar y descartar los importes ingresados? Podés minimizar para conservarlos.')) return;
+    el('checkoutDialog').close();
+  };
   el('submitPayment').onclick = () => {
     if (!checkout || saving || pending || qrBusy || !el('checkoutDialog').open) return;
     updateTender();
@@ -1079,20 +1831,56 @@ export const cashierClient = String.raw`
       ...(mixed ? { parts: list } : { methodCode: code }),
       ...(cash ? { receivedMinor: received ?? (mixed ? list.find(p => p.methodCode === 'CASH').amountMinor : checkout.balanceMinor) } : {}),
     };
+    const returnDraft = checkoutReturn, autoReturn = el('returnToDraft').checked;
     el('checkoutDialog').close();
     run(async () => {
       say('Registrando el cobro en caja…');
-      finishCollection(await command('COLLECT', fields, null));
+      await finishCollection(await command('COLLECT', fields, null), returnDraft, autoReturn);
     });
   };
-  function finishCollection(receipt) {
+  async function resumeReturn(draft) {
+    if (!draft || draft.scope !== operationScope) throw problem('El pedido pertenece a otra sesión.');
+    if (!el('composer').hidden && current?.id !== draft.orderId) {
+      await leaveComposer();
+      board();
+    }
+    await refresh();
+    const order = byId(draft.orderId);
+    if (draft.scope !== operationScope || !order?.intake?.mine || order.lifecycleStatus !== 'DRAFT' ||
+        order.intake.state !== 'WAITING' || order.intake.revision !== draft.revision) {
+      throw problem('El borrador cambió de responsable o de versión. Revisalo en la bandeja.');
+    }
+    let updated;
+    resuming = true;
+    try { updated = await command('EDIT', { state: 'EDITING' }, order); }
+    finally { resuming = false; }
+    if (!updated?.intake?.mine || updated.lifecycleStatus !== 'DRAFT' || updated.intake.state !== 'EDITING')
+      throw problem('No se pudo verificar el retorno al pedido.');
+    board();
+    open(updated);
+  }
+  async function finishCollection(receipt, draft = null, autoReturn = true) {
     const payment = receipt.payment;
     const row = byId(receipt.orderId);
     if (row) row.balanceMinor = 0;
-    board();
+    removeOperation('checkout:' + receipt.orderId);
+    // Leave unrelated drafts intact. A settled table, on the other hand, must
+    // be read again before showing any action on it (especially "Cobrar").
+    if (el('composer').hidden || (dining?.table?.chargeOrderId === receipt.orderId && !dining.items.length)) board();
     renderBoard();
-    say('Cobro confirmado · Pedido #' + payment.number + ' · ' + money(payment.amountMinor) + ' · ' +
-      payment.method + (payment.changeMinor ? ' · Vuelto: ' + money(payment.changeMinor) : ''));
+    const confirmation = 'Cobro confirmado · Pedido #' + payment.number + ' · ' + money(payment.amountMinor) + ' · ' +
+      payment.method + (payment.changeMinor ? ' · Vuelto: ' + money(payment.changeMinor) : '');
+    say(confirmation);
+    if (autoReturn && draft && draft.scope === operationScope) {
+      try {
+        await resumeReturn(draft);
+        say(confirmation);
+      } catch (error) {
+        // Payment is final even if refreshing or reopening the draft failed.
+        say('Cobro confirmado · Pedido #' + payment.number + '. No se pudo volver al borrador. ' +
+          (error.local ? error.message : 'Revisalo desde la bandeja.'), 'warn');
+      }
+    }
   }
 
   let refundRows = [], refundNext = null, refundBusy = false;
@@ -1176,27 +1964,27 @@ export const cashierClient = String.raw`
     void refresh().catch(() => {});
   }
 
+  let repeatAddressIds = {};
   function repeatOptions(c, i) {
-    if (current || !c.orders.length) return '';
+    if (current || !c.orders?.length) return '';
     const address =
       c.orders.some((o) => o.type === 'DELIVERY') && c.addresses.length
-        ? '<label>Dirección para repetir el envío<select data-repeat-address="' +
-          i +
-          '">' +
-          (c.addresses.length > 1 ? '<option value="">Elegí una dirección</option>' : '') +
+        ? '<div class="muted">Dirección para repetir el envío</div><div class="choice-buttons">' +
           c.addresses
             .map(
-              (a) =>
-                '<option value="' +
+              (a, n) =>
+                '<button type="button" class="secondary" data-repeat-address="' + i +
+                '" data-address-id="' +
                 esc(a.id) +
-                '">' +
+                '" aria-pressed="' + String((repeatAddressIds[i] || c.addresses[0].id) === a.id) + '">' +
+                esc(a.label || 'Dirección') + ' · ' +
                 esc(a.address) +
                 ' · ' +
                 money(a.deliveryFeeMinor) +
-                '</option>',
+                '</button>',
             )
             .join('') +
-          '</select></label>'
+          '</div>'
         : '';
     return (
       address +
@@ -1229,96 +2017,154 @@ export const cashierClient = String.raw`
         .join('')
     );
   }
-  el('phone').onkeydown = (event) => {
-    if (event.key === 'Enter' && !event.repeat && !event.isComposing) {
+  function searchReady(query) {
+    const digits = query.replace(/\D/g, '');
+    return /^[\d\s()+.-]+$/.test(query) ? digits.length >= 4 : (query.match(/\p{L}/gu) || []).length >= 3;
+  }
+  function highlightCustomer(index) {
+    const buttons = [...el('customerResults').querySelectorAll('[data-choose]')];
+    customerIndex = Math.max(0, Math.min(index, buttons.length - 1));
+    buttons.forEach((button, i) => {
+      button.classList.toggle('active', i === customerIndex);
+      button.setAttribute('aria-selected', String(i === customerIndex));
+    });
+    if (buttons[customerIndex]) {
+      el('phone').setAttribute('aria-activedescendant', buttons[customerIndex].id);
+      buttons[customerIndex].scrollIntoView({ block: 'nearest' });
+    }
+  }
+  el('phone').addEventListener('input', () => {
+    clearTimeout(customerSearchTimer);
+    const version = ++customerSearchVersion;
+    const query = value('phone').slice(0, 64);
+    customerMatches = [];
+    repeatAddressIds = {};
+    customerIndex = -1;
+    el('phone').removeAttribute('aria-activedescendant');
+    el('phone').setAttribute('aria-expanded', 'false');
+    el('customerResults').textContent = '';
+    if (!searchReady(query)) {
+      if (query) el('customerResults').textContent = 'Escribí al menos 3 letras o 4 dígitos de teléfono.';
+      return;
+    }
+    el('customerResults').textContent = 'Buscando…';
+    customerSearchTimer = setTimeout(async () => {
+      try {
+        const { customers } = await rpc('cashier.getCustomers', { phone: query });
+        if (version !== customerSearchVersion || customerView !== 'search') return;
+        // Keep the keyboard order identical to the desktop selector.
+        customers.sort((a, b) => a.name.localeCompare(b.name, 'es-AR', { sensitivity: 'base' }));
+        if (customers.length && acceptCustomerVersion === version && document.activeElement === el('phone'))
+          return selectCustomer(customers[0]);
+        customerMatches = customers;
+        el('customerResults').innerHTML = customers.map((c, i) =>
+          '<article class="order"><button type="button" class="secondary customer-result" role="option" id="customerOption' + i +
+          '" aria-selected="false" data-choose="' + i + '"><strong>' + esc(c.name) + '</strong> · ' + esc(c.phone) +
+          '<span>' + esc(c.addresses?.[0]?.address || '') + '</span></button>' + repeatOptions(c, i) + '</article>'
+        ).join('') || '<p class="muted">Sin coincidencias. Podés completar un cliente nuevo.</p>';
+        el('phone').setAttribute('aria-expanded', String(!!customers.length));
+        if (customers.length) highlightCustomer(0);
+      } catch (error) {
+        if (error.status === 401 || error.code === 'session_revoked') return failure(error);
+        if (version === customerSearchVersion)
+          el('customerResults').textContent = 'No pudimos buscar clientes. Volvé a escribir para intentar de nuevo.';
+      }
+    }, 280);
+  });
+  el('phone').onkeydown = event => {
+    if (event.isComposing || event.repeat) return;
+    if (event.key === 'Escape' && value('phone')) {
       event.preventDefault();
-      el('findCustomer').click();
+      resetCustomerSearch();
+    } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && customerMatches.length) {
+      event.preventDefault();
+      highlightCustomer(event.key === 'ArrowDown' ? customerIndex + 1 : customerIndex < 0 ? customerMatches.length - 1 : customerIndex - 1);
+    } else if (event.key === 'Enter' && searchReady(value('phone'))) {
+      event.preventDefault();
+      if (customerMatches.length) selectCustomer(customerMatches[customerIndex < 0 ? 0 : customerIndex]);
+      else acceptCustomerVersion = customerSearchVersion;
     }
   };
-  el('findCustomer').onclick = () =>
+  el('customerResults').onclick = event => {
+    const b = event.target.closest('button');
+    if (!b) return;
+    if (b.dataset.choose !== undefined) {
+      const selected = customerMatches[Number(b.dataset.choose)];
+      if (selected) selectCustomer(selected);
+      return;
+    }
+    if (b.dataset.repeatAddress !== undefined) {
+      repeatAddressIds[b.dataset.repeatAddress] = b.dataset.addressId;
+      const group = b.parentElement;
+      for (const option of group.querySelectorAll('[data-repeat-address]'))
+        option.setAttribute('aria-pressed', String(option === b));
+      return;
+    }
+    if (b.dataset.repeat === undefined) return;
+    const c = customerMatches[Number(b.dataset.repeat)];
+    const source = c?.orders[Number(b.dataset.index)];
+    if (!source) return;
+    const type = source.type === 'DELIVERY' && c.addresses.length ? 'DELIVERY' : 'TAKEAWAY';
+    const addressId = repeatAddressIds[b.dataset.repeat] || c.addresses?.[0]?.id;
+    if (type === 'DELIVERY' && !addressId) {
+      say('Elegí la dirección del envío.', 'warn');
+      return;
+    }
+    const args = { sourceOrderId: source.id, customerId: c.id, type, channel: value('channel'),
+      customerAddressId: type === 'DELIVERY' ? addressId : null };
+    if (!confirm('¿Crear un borrador con los productos del pedido #' + source.number + ' y los precios actuales?')) return;
     run(async () => {
-      const phone = value('phone').replace(/\D/g, '');
-      if (phone.length < 4) throw problem('Ingresá al menos 4 dígitos.');
-      const { customers } = await rpc('cashier.getCustomers', { phone });
-      const results = el('customerResults');
-      results.innerHTML =
-        customers
-          .map(
-            (c, i) =>
-              '<article class="order"><strong>' +
-              esc(c.name) +
-              '</strong> · ' +
-              esc(c.phone) +
-              '<div class="actions"><button data-choose="' +
-              i +
-              '">Usar cliente</button></div>' +
-              repeatOptions(c, i) +
-              '</article>',
-          )
-          .join('') || '<p class="muted">Sin coincidencias. Podés completar los datos abajo.</p>';
-      if (!customers.length && !value('customerPhone')) {
-        el('customerPhone').value = value('phone');
-        changed();
-      }
-      results.onclick = (event) => {
-        const b = event.target.closest('button');
-        if (!b) return;
-        if (b.dataset.choose !== undefined) {
-          setLinkedCustomer(customers[Number(b.dataset.choose)]);
-          el('customerName').value = customer.name;
-          el('customerPhone').value = customer.phone;
-          el('address').innerHTML =
-            '<option value="">Ingresar dirección</option>' +
-            customer.addresses
-              .map((a) => '<option value="' + esc(a.id) + '">' + esc(a.address) + '</option>')
-              .join('');
-          el('deliveryAddress').value = '';
-          el('deliveryFee').value = '0';
-          results.textContent = '';
-          changed();
-          return;
-        }
-        const c = customers[Number(b.dataset.repeat)],
-          source = c.orders[Number(b.dataset.index)];
-        const type = source.type === 'DELIVERY' && c.addresses.length ? 'DELIVERY' : 'TAKEAWAY';
-        const select = results.querySelector('[data-repeat-address="' + b.dataset.repeat + '"]');
-        if (type === 'DELIVERY' && !select?.value) {
-          select?.focus();
-          say('Elegí la dirección del envío.', 'warn');
-          return;
-        }
-        const args = {
-          sourceOrderId: source.id,
-          customerId: c.id,
-          type,
-          channel: value('channel'),
-          customerAddressId: type === 'DELIVERY' ? select.value : null,
-        };
-        if (
-          !confirm(
-            '¿Crear un borrador con los productos del pedido #' + source.number + ' y los precios actuales?',
-          )
-        )
-          return;
-        run(async () => {
-          if (
-            current ||
-            value('customerName') ||
-            value('customerPhone') ||
-            value('notes') ||
-            value('deliveryAddress')
-          )
-            await persist();
-          const draft = await command('REPEAT', args, null);
-          open(draft);
-        });
-      };
+      if (current || value('customerName') || value('customerPhone') || value('notes') || value('deliveryAddress'))
+        await persist();
+      const draft = await command('REPEAT', args, null);
+      open(draft);
     });
-  el('address').onchange = () => {
-    const address = customer?.addresses?.find((a) => a.id === value('address'));
-    el('deliveryAddress').value = address?.address || '';
-    el('deliveryFee').value = (address?.deliveryFeeMinor || 0) / 100;
+  };
+  el('changeCustomer').onclick = () => {
+    resetCustomerSearch();
+    customerView = 'search';
+    renderCustomer();
+    el('phone').focus();
+  };
+  el('newCustomer').onclick = () => {
+    if (current?.customerId && customer) {
+      say('Este borrador tiene un cliente vinculado. Elegí otro cliente guardado.', 'warn', 'customerHint');
+      return;
+    }
+    if (customer) {
+      setLinkedCustomer(null);
+      el('customerName').value = '';
+      el('customerPhone').value = '';
+      setAddress(null);
+      changed();
+    }
+    const query = value('phone');
+    if (/^[\d\s()+.-]+$/.test(query) && !value('customerPhone')) el('customerPhone').value = query;
+    else if (query && !value('customerName')) el('customerName').value = query;
+    resetCustomerSearch();
+    customerView = 'manual';
+    renderCustomer();
+    el('customerName').focus();
     changed();
+  };
+  el('editCustomer').onclick = () => {
+    customerView = 'edit';
+    renderCustomer();
+    el(customer ? 'deliveryAddress' : 'customerName').focus();
+  };
+  el('finishCustomer').onclick = () => {
+    customerView = value('customerName') || value('customerPhone') ? 'selected' : 'search';
+    renderCustomer();
+  };
+  el('addressChoices').onclick = event => {
+    const b = event.target.closest('[data-customer-address]');
+    if (!b) return;
+    const address = customer?.addresses?.find(a => a.id === b.dataset.customerAddress);
+    setAddress(address);
+    changed();
+    if (!address) el('deliveryAddress').focus();
+    else Array.from(el('addressChoices').children).find(option =>
+      option.dataset.customerAddress === address.id)?.focus({ preventScroll: true });
   };
   async function loadMenu() {
     if (menuRequest) return menuRequest;
@@ -1326,6 +2172,10 @@ export const cashierClient = String.raw`
     menuRequest = (async () => {
       while (menuOffset != null) {
         const data = await rpc('cashier.getMenu', { offset: menuOffset });
+        if (!menuOffset) {
+          frequentRanks.clear();
+          (data.frequentProductIds || []).forEach((id, rank) => frequentRanks.set(id, rank));
+        }
         if (data.nextOffset != null && data.nextOffset <= menuOffset)
           throw problem('La carta cambió. Volvé a cargarla.');
         for (const p of data.products)
@@ -1365,7 +2215,11 @@ export const cashierClient = String.raw`
   }
   function renderProducts() {
     const q = normalize(value('search'));
-    const matches = menu.filter(p => price(p) != null && p.searchText.includes(q));
+    const matches = menu.filter(p => (!frequentOnly || frequentRanks.has(p.id)) &&
+      price(p) != null && p.searchText.includes(q));
+    if (frequentOnly) matches.sort((a, b) => frequentRanks.get(a.id) - frequentRanks.get(b.id));
+    el('allProducts').setAttribute('aria-pressed', String(!frequentOnly));
+    el('frequentProducts').setAttribute('aria-pressed', String(frequentOnly));
     el('menuStatus').hidden = menuOffset == null;
     el('menuStatus').textContent = !el('retryMenu').hidden ? 'No se pudo completar la carta.'
       : menu.length ? 'Cargando más productos…' : 'Cargando la carta…';
@@ -1380,7 +2234,8 @@ export const cashierClient = String.raw`
             (simpleProduct(p) ? '<button data-quick-add="' + i + '" aria-label="Sumar una unidad de ' + name + '">+1</button>'
               : '<button class="secondary" data-options="' + i + '" aria-label="Elegir opciones de ' + name + '">Elegir</button>') +
             '</div>';
-        }).join('') || (menuOffset == null ? '<p class="muted">Sin coincidencias.</p>' : '');
+        }).join('') || (menuOffset == null ? '<p class="muted">' + (frequentOnly && !q
+          ? 'Acá verás los productos más vendidos de los últimos 90 días.' : 'Sin coincidencias.') + '</p>' : '');
     el('more').hidden = matches.length <= shown;
     el('products').onclick = (event) => {
       const button = event.target.closest('button');
@@ -1394,8 +2249,12 @@ export const cashierClient = String.raw`
       if (matches.length === 1) chooseProduct(matches[0], true);
     };
   }
+  el('allProducts').onclick = el('frequentProducts').onclick = event => {
+    frequentOnly = event.currentTarget.id === 'frequentProducts';
+    el('search').oninput();
+  };
   el('search').oninput = () => {
-    shown = 10;
+    shown = frequentOnly ? 12 : 10;
     el('products').scrollTop = 0;
     renderProducts();
   };
@@ -1488,19 +2347,36 @@ export const cashierClient = String.raw`
       el('search').select();
     });
   }
+  function renderAmounts() {
+    const items = dining?.items || current?.items || [];
+    const total = dining ? items.reduce((sum, i) => sum + i.lineTotalMinor, 0) : current?.totalMinor || 0;
+    const delivery = !dining && value('type') === 'DELIVERY';
+    const fee = delivery ? Math.round(Number(value('deliveryFee')) * 100) : 0;
+    const updating = !dining && current && dirty &&
+      (current.type !== value('type') || (current.deliveryFeeMinor || 0) !== fee);
+    const units = items.reduce((n, i) => n + i.quantity, 0);
+    const amount = updating ? 'Actualizando…' : money(total);
+    el('total').textContent = amount;
+    el('goTicket').textContent = (dining ? 'Tanda' : 'Pedido') + (units ? ' (' + units + ')' : '') + ' · ' + amount;
+    el('deliverySummary').hidden = !delivery || (!items.length && !fee);
+    el('deliverySummary').innerHTML = delivery ? '<div class="row spread"><span>Envío' +
+      (value('deliveryAddress') ? ' · ' + esc(value('deliveryAddress')) : ' · Falta dirección') +
+      '</span><strong>' + (value('deliveryAddress') || fee ? money(fee) : '—') + '</strong></div>' : '';
+    el('mobileReview').hidden = !!dining || !items.length;
+    el('mobileItems').textContent = items.map(i => i.quantity + ' × ' + i.productNameSnapshot).join(' · ');
+    el('mobileFee').textContent = delivery ? 'Envío ' + (fee || value('deliveryAddress') ? money(fee) : 'pendiente') : '';
+  }
   function renderDraft() {
+    renderOperations();
     el('composeTitle').textContent = current ? 'Pedido #' + current.number : 'Nuevo pedido';
     el('tabNew').textContent = current ? '＋ Otro pedido' : 'Nuevo pedido';
     const items = dining?.items || current?.items || [];
-    const total = dining ? items.reduce((sum, i) => sum + i.lineTotalMinor, 0) : current?.totalMinor || 0;
     el('discard').hidden = dining ? !items.length : !current;
     el('discard').textContent = dining ? 'Descartar tanda' : 'Descartar pedido';
     el('ticketTitle').textContent = dining ? 'Tanda · Estimado' : 'Pedido';
     el('roundTarget').hidden = !dining;
     el('roundTarget').textContent = dining?.target || 'Revisá la mesa y el mozo antes de enviar.';
-    el('total').textContent = money(total);
-    const units = items.reduce((n, i) => n + i.quantity, 0);
-    el('goTicket').textContent = (dining ? 'Tanda' : 'Pedido') + (units ? ' (' + units + ')' : '') + ' · ' + money(total);
+    renderAmounts();
     el('goCustomer').textContent = dining?.table ? 'Mesa ' + dining.table.number : 'Cliente';
     el('confirmOnly').textContent = dining ? (dining.table?.orderId ? 'Agregar a la mesa' : 'Abrir mesa') : 'Confirmar pedido';
     el('confirmPrint').hidden = !!dining && !dining.room.canPrint;
@@ -1556,11 +2432,20 @@ export const cashierClient = String.raw`
   function confirmOrder(print) {
     run(async () => {
       if (dining) return confirmTable(print);
+      if (customer && customerView === 'search' && value('phone')) {
+        showCustomer('Elegí el cliente o borrá la búsqueda para conservar el actual.', 'phone');
+        return;
+      }
       const data = details();
-      if (!data.customerName || !data.customerPhone || (data.type === 'DELIVERY' && !data.deliveryAddress))
-        throw problem('Completá nombre, teléfono y, para envíos, dirección.');
-      if (data.scheduled && (!data.promisedAt || Date.parse(data.promisedAt) <= Date.now()))
-        throw problem('Elegí un horario futuro para el pedido programado.');
+      if (!data.customerName || !data.customerPhone || (data.type === 'DELIVERY' && !data.deliveryAddress)) {
+        showCustomer('Para confirmar, completá nombre, teléfono y, para envíos, dirección.',
+          !data.customerName ? 'customerName' : !data.customerPhone ? 'customerPhone' : 'deliveryAddress');
+        return;
+      }
+      if (data.scheduled && (!data.promisedAt || Date.parse(data.promisedAt) <= Date.now())) {
+        showCustomer('Elegí un horario futuro para el pedido programado.', 'promised');
+        return;
+      }
       await persist(true);
       const digits = data.customerPhone.replace(/\D/g, '');
       const same = state.orders.find(
@@ -1582,11 +2467,15 @@ export const cashierClient = String.raw`
     });
   }
   el('confirmOnly').onclick = () => confirmOrder(false);
+  el('mobileConfirm').onclick = () => el('confirmOnly').click();
   el('goMenu').onclick = () => {
     el('search').scrollIntoView({ block: 'center' });
     el('search').focus({ preventScroll: true });
   };
-  el('goCustomer').onclick = () => el(dining ? 'tablePanel' : 'composeTitle').scrollIntoView({ block: 'center' });
+  el('goCustomer').onclick = () => {
+    if (dining) el('tablePanel').scrollIntoView({ block: 'center' });
+    else showCustomer();
+  };
   el('goTicket').onclick = () => el('draft').scrollIntoView({ block: 'center' });
   el('confirmPrint').onclick = () => confirmOrder(true);
   el('discard').onclick = () => {

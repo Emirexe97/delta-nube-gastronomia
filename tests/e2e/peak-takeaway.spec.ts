@@ -133,6 +133,7 @@ test("mostrador en hora pico: prepago, stock, cobro mixto con vuelto y retiro", 
     await page
       .getByRole("button", { name: "F3 Para retirar", exact: true })
       .click();
+    await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
     const create = page.getByRole("dialog", {
       name: "Nuevo pedido para retirar",
       exact: true,

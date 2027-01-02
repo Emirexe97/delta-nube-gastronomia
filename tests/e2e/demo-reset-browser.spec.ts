@@ -173,13 +173,14 @@ test("Salón: entrar al pedido y cobrar no requiere desplazar la pantalla", asyn
 test("el alta mantiene las acciones visibles entre envío y retiro", async () => {
   await openDemoSection("Pedidos", 1366, 768);
   await page.getByRole("button", { name: /F4 Envío/ }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Nuevo envío", exact: true });
-  const shortcut = page.getByRole("button", { name: "Cargar productos primero" });
+  const shortcut = dialog.getByRole("button", { name: "Guardar y cargar productos" });
   await expect(dialog).toBeVisible();
   await expect(shortcut).toBeInViewport({ ratio: 1 });
   await page.setViewportSize({ width: 1100, height: 680 });
   await expect(shortcut).toBeInViewport({ ratio: 1 });
-  await dialog.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro" }).click();
   await expect(page.getByRole("dialog", { name: "Nuevo pedido para retirar" })).toBeVisible();
   await expect(shortcut).toBeInViewport({ ratio: 1 });
   await shortcut.click();

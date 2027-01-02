@@ -54,6 +54,7 @@ test("busca el mismo cliente con o sin tilde en Clientes y selector de pedido", 
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
   const order = page.getByRole("dialog", { name: "Nuevo envío" });
+  await order.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const selector = order.getByRole("combobox", { name: /Buscar cliente/ });
   for (const query of ["Hector", "HÉCTOR", "He\u0301ctor", "Héctor"]) {
     await selector.fill(query);

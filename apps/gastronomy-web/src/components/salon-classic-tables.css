@@ -228,7 +228,7 @@
   background: #fffaf7;
   border-bottom: 1px solid #d7dfe3;
 }
-.salon-classic-focus-footer div {
+.salon-classic-focus-footer > div:first-child {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -240,7 +240,7 @@
 .salon-classic-focus-footer div strong {
   font-size: 21px;
 }
-.salon-classic-focus-footer button {
+.salon-classic-focus-footer > button {
   display: flex;
   width: 100%;
   align-items: center;

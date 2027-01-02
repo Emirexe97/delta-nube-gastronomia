@@ -504,6 +504,11 @@ export const cashierHtml = String.raw`<!doctype html>
         justify-self: end;
         font-size: 14px;
       }
+      #mixedParts [data-complete-rest] {
+        grid-column: 1 / -1;
+        justify-self: start;
+        font-size: 14px;
+      }
       #mixedParts:not(:has(.line:nth-child(3))) [data-remove-part] {
         display: none;
       }
@@ -670,6 +675,155 @@ export const cashierHtml = String.raw`<!doctype html>
       #app input[type=search] { scroll-margin-block: 120px; }
       #tablePicker:not([hidden]) ~ #tableActions,
       #tablePicker:not([hidden]) ~ #tablePrintHint { display: none; }
+      .quick-tools { display: flex; margin: 0 0 10px; }
+      #quickSearchOpen { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
+      .operation-bar { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 12px; }
+      .operation-bar button {
+        display: grid; gap: 2px; flex: 0 0 auto; min-width: 155px; max-width: 220px;
+        padding: 7px 12px; text-align: left; line-height: 1.25; font-size: 14px;
+      }
+      .operation-bar button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .operation-bar button small { color: #42586b; font-size: 12px; font-weight: 550; }
+      .operation-bar button[aria-current="true"] { border-color: var(--dn-color-primary); background: #fff7ed; }
+      #checkoutOperations { scroll-snap-type: x proximity; }
+      #checkoutOperations button { flex: 1 0 calc(50% - 4px); min-width: 0; max-width: none; scroll-snap-align: start; }
+      .return-draft {
+        display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 8px 10px;
+        border: 1px solid #bfded5; border-radius: 9px; background: #edf7f4; color: #20584e;
+        cursor: pointer; font-size: 14px; font-weight: 600;
+      }
+      .return-draft input { width: 18px; min-height: 18px; margin: 0; padding: 0; flex: none; accent-color: #16675c; }
+      .return-draft small { display: block; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+      #quickSearchResults { max-height: 48dvh; overflow: auto; margin: 12px 0; }
+      #quickSearchResults .actions { margin-top: 8px; }
+      #quickSearchResults [data-search-active="true"] {
+        border-color: var(--dn-color-primary);
+        box-shadow: inset 3px 0 var(--dn-color-primary);
+      }
+      .choice-buttons {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .choice-buttons button {
+        background: var(--dn-color-surface-2);
+        color: var(--dn-color-text-body);
+        border: 1px solid var(--dn-color-border);
+        padding: 9px 6px;
+        min-width: 0;
+      }
+      .choice-buttons button[aria-pressed="true"] {
+        background: var(--dn-color-primary);
+        color: white;
+        border-color: var(--dn-color-primary);
+      }
+      #orderModePanel { padding: 13px 16px; }
+      #orderModePanel h2 { margin-bottom: 8px; }
+      #assignCustomer { width: 100%; margin-top: 12px; text-align: left; overflow-wrap: anywhere; }
+      #customerPanel { scroll-margin-top: 85px; }
+      #customerPanel .toolbar { align-items: start; }
+      #customerPanel .toolbar h2 { margin-bottom: 0; }
+      #customerPanel .toolbar button { padding: 8px 12px; }
+      select {
+        appearance: none;
+        padding-right: 34px;
+        background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+          linear-gradient(135deg, currentColor 50%, transparent 50%);
+        background-size: 6px 6px;
+        background-position: calc(100% - 17px) 50%, calc(100% - 11px) 50%;
+        background-repeat: no-repeat;
+      }
+      select:disabled { opacity: .65; }
+      @media (forced-colors: active) {
+        select { appearance: auto; background-image: none; }
+        .choice-buttons button[aria-pressed="true"] { border: 2px solid Highlight; }
+      }
+      .entry-column, .ticket-column { display: contents; }
+      #orderModePanel { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 9px 14px; }
+      #orderModePanel h2 { margin: 0; }
+      #orderModeButtons { flex: 0 1 300px; }
+      #menuPanel, #ticketPanel, #draft { scroll-margin-top: 76px; }
+      #menuFilters { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0 4px; }
+      #menuFilters button { flex-shrink: 0; padding: 7px 12px; font-size: 14px; min-height: 40px; }
+      #menuFilters [aria-pressed=true] { background: var(--dn-color-primary); color: white; }
+      #customerPanel { scroll-margin-top: 80px; display: flex; flex-direction: column; gap: 10px; }
+      #app:has(#composer:not([hidden])) #message { position: static; }
+      #customerPanel .toolbar { align-items: center; margin: 0; }
+      #customerPanel label { margin: 0 0 5px; }
+      #customerPanel #notes { min-height: 60px; }
+      #customerPanel button { padding: 8px 10px; font-size: 14px; }
+      #customerSearch { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+      #customerSearch label, #customerResults { grid-column: 1 / -1; }
+      #customerSearch label { margin: 0; }
+      #newCustomer { grid-column: 2; grid-row: 2; }
+      #customerResults { max-height: 245px; overflow-y: auto; }
+      #customerResults .order { border: none; padding: 0; margin: 0 0 4px; }
+      #customerResults .customer-result, #addressChoices button { text-align: left; width: 100%; overflow-wrap: anywhere; }
+      #customerResults .customer-result span, #addressChoices button span { display: block; font-weight: 500; margin-top: 3px; }
+      #customerResults .customer-result:is(:hover,.active), #addressChoices button[aria-pressed=true] {
+        background: #fff4e7; border-color: var(--dn-color-primary); color: #81320d;
+        box-shadow: inset 3px 0 var(--dn-color-primary);
+      }
+      #addressChoices { grid-template-columns: repeat(auto-fit, minmax(min(165px,100%),1fr)); }
+      #customerSummary { background: #eef7f5; border: 1px solid #b7d9d2; padding: 12px; border-radius: var(--dn-radius-control); }
+      #customerSummaryText { overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+      #customerSummaryText strong { font-size: 17px; }
+      #customerSummary .actions { margin-top: 8px; }
+      #customerSummary .actions button { background: white; }
+      #deliveryFields { display: grid; grid-template-columns: minmax(0,1fr) 130px; gap: 4px 10px; margin-top: 8px; }
+      #deliveryAddress { grid-column: 1; grid-row: 2; }
+      #deliveryFee { grid-row: 2; grid-column: 2; }
+      #deliverySummary { padding-top: 9px; color: var(--dn-color-text-body); font-size: 14px; overflow-wrap: anywhere; }
+      #deliverySummary .row { align-items: start; }
+      #deliverySummary strong { flex: none; }
+      .ticket-column #ticketActions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+      #ticketActions button { font-size: 14px; padding: 9px 8px; margin: 0; }
+      #ticketActions #discard { color: #a33322; }
+      .dining .ticket-column #ticketActions { display:flex; }
+      #mobileReview { display: none; }
+      #composer:not(.dining) #customerHint { margin: 0; }
+      @media (min-width: 900px) {
+        body:has(#app:not([hidden])) header { padding-block: 6px; }
+        main:has(#app:not([hidden])) { padding-block: 10px 22px; }
+        .work-tools { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+        .work-tools .quick-tools { margin: 0; flex: 1; }
+        .work-tools .tabs { margin: 0; flex: 1.2; }
+        .work-tools .operation-bar { padding: 0; max-width: 28%; }
+        .work-tools button { min-height: 42px; padding-block: 8px; font-size: 14px; }
+        #composer:not(.dining) {
+          grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+          grid-template-rows: auto 1fr;
+        }
+        #composer:not(.dining) #orderModePanel { grid-column: 1 / -1; grid-row: 1; }
+        #composer:not(.dining) .entry-column { display: flex; flex-direction: column; min-width: 0; }
+        #composer:not(.dining) #customerPanel { order: -1; }
+        #composer:not(.dining) #channelButtons { grid-template-columns: repeat(4, minmax(0,1fr)); }
+        #composer:not(.dining) .ticket-column {
+          position: sticky; top: 68px; display: flex; flex-direction: column;
+          max-height: calc(100dvh - 80px); overflow-y: auto; padding-bottom: 4px;
+        }
+        #composer:not(.dining) #ticketPanel { display: flex; flex-direction: column; min-height: min(185px,45dvh); }
+        #composer:not(.dining) #draft { overflow-y: auto; min-height: 48px; }
+        #composer:not(.dining) #ticketActions { flex-shrink: 0; }
+        #composer:not(.dining) #products { max-height: max(285px, 100dvh - 395px); }
+      }
+      @media (max-width: 899px) {
+        #app:has(#composer:not([hidden])) .quick-tools { margin-bottom: 6px; }
+        #app:has(#composer:not([hidden])) .tabs { margin-bottom: 9px; }
+        #composer:not(.dining) .jump { flex-wrap: wrap; }
+        #composer:not(.dining) #mobileReview { flex: 1 0 100%; display:flex; gap: 8px; align-items: center; justify-content: space-between; }
+        #mobileReview span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; font-size: 13px; }
+        #mobileReview #mobileFee { flex: none; font-weight: 650; }
+        #mobileReview button { flex: none; padding: 5px 10px; min-height: 38px; }
+        main:has(#mobileReview:not([hidden])) { padding-bottom: calc(132px + env(safe-area-inset-bottom)); }
+        #composer :is(input,textarea,button) { scroll-margin-bottom: 128px; }
+        #orderModePanel { gap: 8px; }
+        #orderModePanel h2 { font-size: 15px; flex-shrink: 0; }
+        #menuPanel .toolbar .muted { font-size: 12px; }
+        #customerPanel .toolbar button { max-width: 45%; }
+        #deliveryFields { grid-template-columns: minmax(0,1fr); }
+        #deliveryFee { grid-row: 4; grid-column: 1; }
+      }
     </style>
   </head>
   <body>
@@ -710,10 +864,16 @@ export const cashierHtml = String.raw`<!doctype html>
       </section>
 
       <section id="app" hidden>
+        <div class="work-tools">
+        <div class="quick-tools">
+          <button id="quickSearchOpen" class="secondary">Buscar mesa, pedido o cliente <small>Ctrl K</small></button>
+        </div>
+        <nav id="operationBar" class="operation-bar" aria-label="Operaciones guardadas" hidden></nav>
         <div class="tabs">
           <button id="tabInbox" class="secondary active">Bandeja</button>
           <button id="tabNew" class="secondary">Nuevo pedido</button>
           <button id="tabTables" class="secondary" hidden>Mesas</button>
+        </div>
         </div>
         <div id="message" class="status" role="status" aria-live="polite" hidden></div>
         <button id="recover" hidden>Verificar último cambio</button>
@@ -740,10 +900,26 @@ export const cashierHtml = String.raw`<!doctype html>
 
         <section id="composer" hidden>
           <nav aria-label="Ir a" class="jump">
+            <div id="mobileReview" hidden>
+              <span id="mobileItems"></span>
+              <span id="mobileFee"></span>
+              <button type="button" id="mobileConfirm" class="secondary">Confirmar</button>
+            </div>
+            <button id="goMenu" class="secondary">Productos</button>
             <button id="goCustomer" class="secondary">Cliente</button>
-            <button id="goMenu" class="secondary">Carta</button>
             <button id="goTicket">Pedido</button>
           </nav>
+          <div class="card" id="orderModePanel">
+            <h2 id="composeTitle">Nuevo pedido</h2>
+            <div id="orderModeButtons" class="choice-buttons" role="group" aria-label="Modalidad">
+              <button type="button" data-order-type="TAKEAWAY" aria-pressed="true">Retiro</button>
+              <button type="button" data-order-type="DELIVERY" aria-pressed="false">Envío</button>
+            </div>
+            <select id="type" hidden aria-label="Modalidad">
+              <option value="TAKEAWAY">Retiro</option>
+              <option value="DELIVERY">Envío</option>
+            </select>
+          </div>
           <div class="card" id="tablePanel" hidden>
             <div class="toolbar">
               <p class="eyebrow">Salón · Mesas</p>
@@ -774,37 +950,57 @@ export const cashierHtml = String.raw`<!doctype html>
             </div>
             <p id="tablePrintHint" class="muted" role="status" hidden></p>
           </div>
-          <div class="card" id="customerPanel">
-            <p class="eyebrow">Toma de pedido</p>
-            <h2 id="composeTitle">Nuevo pedido</h2>
-            <div class="grid">
-              <div>
-                <label for="type">Modalidad</label>
-                <select id="type">
-                  <option value="TAKEAWAY">Retiro</option>
-                  <option value="DELIVERY">Envío</option>
-                </select>
-              </div>
-              <div>
-                <label for="channel">Canal de ingreso</label>
-                <select id="channel">
+          <div class="entry-column">
+          <div class="card" id="menuPanel">
+            <div class="toolbar">
+              <h2>Productos</h2>
+              <span class="muted">Tocá el nombre para personalizar</span>
+            </div>
+            <input id="search" type="search" aria-label="Buscar producto" placeholder="Nombre, código o categoría" />
+            <div id="menuFilters" role="group" aria-label="Filtrar productos">
+              <button type="button" class="secondary" id="allProducts" aria-pressed="true">Todos</button>
+              <button type="button" class="secondary" id="frequentProducts" aria-pressed="false" title="Los más vendidos en los últimos 90 días"><span aria-hidden="true">★ </span>Frecuentes</button>
+            </div>
+            <p id="menuStatus" class="muted" role="status" hidden></p>
+            <button id="retryMenu" class="secondary" hidden>Reintentar carga</button>
+            <div id="products"></div>
+            <button id="more" class="secondary" hidden>Ver más productos</button>
+          </div>
+          <div class="card" id="customerPanel" hidden>
+            <div class="toolbar">
+              <div><p class="eyebrow">Datos del pedido</p><h2>Cliente y entrega</h2></div>
+              <button id="closeCustomer" type="button" class="secondary">Volver a productos</button>
+            </div>
+            <p id="customerHint" class="status" role="status" hidden></p>
+            <div>
+                <label>Canal de ingreso</label>
+                <div id="channelButtons" class="choice-buttons" role="group" aria-label="Canal de ingreso">
+                  <button type="button" data-channel="PHONE">Teléfono</button>
+                  <button type="button" data-channel="WHATSAPP">WhatsApp</button>
+                  <button type="button" data-channel="COUNTER">Mostrador</button>
+                  <button type="button" data-channel="MOBILE">Móvil</button>
+                </div>
+                <select id="channel" hidden aria-label="Canal de ingreso">
                   <option value="PHONE">Teléfono</option>
                   <option value="WHATSAPP">WhatsApp</option>
                   <option value="COUNTER">Mostrador</option>
                   <option value="MOBILE">Móvil</option>
                 </select>
+            </div>
+            <div id="customerSearch">
+              <label for="phone">Buscar cliente</label>
+              <input id="phone" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" maxlength="64" autocomplete="off" placeholder="Nombre, teléfono o dirección" aria-controls="customerResults" />
+              <div id="customerResults" role="listbox" aria-label="Clientes encontrados" aria-live="polite"></div>
+              <button id="newCustomer" type="button" class="secondary">Nuevo cliente</button>
+            </div>
+            <div id="customerSummary" hidden>
+              <div id="customerSummaryText"></div>
+              <div class="actions">
+                <button id="changeCustomer" type="button" class="secondary">Cambiar cliente</button>
+                <button id="editCustomer" type="button" class="secondary">Editar datos</button>
               </div>
             </div>
-            <label for="phone">Buscar cliente por teléfono</label>
-            <div class="row">
-              <input id="phone" inputmode="tel" autocomplete="tel" placeholder="Al menos 4 dígitos" />
-              <button id="findCustomer" class="secondary">Buscar</button>
-            </div>
-            <div id="customerResults"></div>
-            <p class="muted" id="linkedCustomer" hidden>
-              Cliente vinculado. Para cambiarlo, buscá otro teléfono y elegí «Usar cliente».
-            </p>
-            <div class="grid">
+            <div id="customerFields" class="grid">
               <div>
                 <label for="customerName">Nombre</label>
                 <input id="customerName" autocomplete="name" />
@@ -814,45 +1010,39 @@ export const cashierHtml = String.raw`<!doctype html>
                 <input id="customerPhone" inputmode="tel" />
               </div>
             </div>
+            <button id="finishCustomer" type="button" class="secondary" hidden>Listo</button>
             <div id="addressWrap" hidden>
-              <label for="address">Dirección guardada</label>
-              <select id="address">
+              <label id="addressChoicesLabel" hidden>Direcciones guardadas</label>
+              <div id="addressChoices" role="group" aria-labelledby="addressChoicesLabel" class="choice-buttons" hidden></div>
+              <select id="address" hidden aria-label="Dirección guardada">
                 <option value="">Ingresar dirección</option>
               </select>
+              <div id="deliveryFields">
               <label for="deliveryAddress">Dirección de entrega</label>
               <input id="deliveryAddress" autocomplete="street-address" placeholder="Calle, número, localidad" />
               <label for="deliveryFee">Costo de envío</label>
               <input id="deliveryFee" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
-            </div>
-            <div class="grid">
-              <div>
-                <label for="promised">Horario prometido</label>
-                <input id="promised" type="datetime-local" />
               </div>
-              <div>
-                <label for="scheduled">Tipo de horario</label>
-                <select id="scheduled">
+            </div>
+            <div>
+                <label>Horario</label>
+                <div id="scheduleButtons" class="choice-buttons" role="group" aria-label="Tipo de horario">
+                  <button type="button" data-scheduled="false">Lo antes posible</button>
+                  <button type="button" data-scheduled="true">Programado</button>
+                </div>
+                <select id="scheduled" hidden aria-label="Tipo de horario">
                   <option value="false">Lo antes posible</option>
                   <option value="true">Programado</option>
                 </select>
-              </div>
+                <label for="promised">Horario prometido</label>
+                <input id="promised" type="datetime-local" />
             </div>
             <label for="notes">Nota general</label>
             <textarea id="notes" maxlength="1000" placeholder="Aclaraciones para el equipo"></textarea>
-            <button type="button" class="secondary" id="saveDraft">Guardar y volver a la bandeja</button>
           </div>
 
-          <div class="card" id="menuPanel">
-            <div class="toolbar">
-              <h2>Carta</h2>
-              <span class="muted">Tocá el nombre para personalizar</span>
-            </div>
-            <input id="search" type="search" aria-label="Buscar producto" placeholder="Nombre, código o categoría" />
-            <p id="menuStatus" class="muted" role="status" hidden></p>
-            <button id="retryMenu" class="secondary" hidden>Reintentar carga</button>
-            <div id="products"></div>
-            <button id="more" class="secondary" hidden>Ver más productos</button>
           </div>
+          <div class="ticket-column">
           <div class="card" id="ticketPanel">
             <div class="row spread">
               <h2 id="ticketTitle">Pedido</h2>
@@ -860,11 +1050,15 @@ export const cashierHtml = String.raw`<!doctype html>
             </div>
             <p id="roundTarget" class="muted" hidden></p>
             <div id="draft" class="muted">Todavía no agregaste productos.</div>
+            <div id="deliverySummary" hidden></div>
+            <button id="assignCustomer" type="button" class="secondary" aria-controls="customerPanel" aria-expanded="false">Agregar cliente</button>
           </div>
           <div class="actions" id="ticketActions">
             <button id="confirmOnly" type="button">Confirmar pedido</button>
-            <button id="confirmPrint" type="button" class="secondary">Confirmar e imprimir comanda</button>
+            <button id="confirmPrint" type="button" class="secondary" aria-keyshortcuts="F7" title="Confirmar e imprimir comanda (F7)">Confirmar e imprimir comanda</button>
+            <button id="saveDraft" type="button" class="secondary">Pausar pedido</button>
             <button id="discard" type="button" class="secondary" hidden>Descartar pedido</button>
+          </div>
           </div>
         </section>
       </section>
@@ -881,8 +1075,13 @@ export const cashierHtml = String.raw`<!doctype html>
       </div>
     </dialog>
     <dialog id="checkoutDialog" aria-labelledby="checkoutTitle">
-      <p class="eyebrow">Cobro · Caja compartida</p>
+      <div class="row spread">
+        <p class="eyebrow">Cobro · Caja compartida</p>
+        <button id="checkoutSearch" class="secondary" type="button">Buscar mesa o pedido</button>
+      </div>
       <h2 id="checkoutTitle"></h2>
+      <nav id="checkoutOperations" class="operation-bar" aria-label="Operaciones abiertas"></nav>
+      <p id="checkoutNotice" class="status" role="status" hidden></p>
       <div id="checkoutItems" class="muted"></div>
       <p class="muted" id="checkoutPaid"></p>
       <div class="row spread"><strong>Saldo a cobrar</strong><strong id="checkoutBalance"></strong></div>
@@ -915,10 +1114,26 @@ export const cashierHtml = String.raw`<!doctype html>
           <button id="qrCancel" class="secondary" hidden>Cancelar QR</button>
         </div>
       </section>
+      <label id="returnToDraftWrap" class="return-draft" hidden>
+        <input id="returnToDraft" aria-label="Volver al pedido después de cobrar" type="checkbox" checked />
+        <span>Volver al pedido después de cobrar <small id="returnDraftLabel"></small></span>
+      </label>
       <div class="actions">
+        <button id="checkoutPrintBill" class="secondary" hidden>Imprimir cuenta</button>
+        <button id="minimizeCheckout" class="secondary">Minimizar cobro</button>
         <button id="cancelPayment" class="secondary">Cerrar</button>
         <button id="submitPayment" disabled>Confirmar cobro</button>
       </div>
+    </dialog>
+    <dialog id="quickSearchDialog" aria-labelledby="quickSearchTitle">
+      <p class="eyebrow">Acceso rápido</p>
+      <h2 id="quickSearchTitle">Buscar en caja</h2>
+      <label for="quickSearchInput">Mesa, pedido o cliente</label>
+      <input id="quickSearchInput" type="search" placeholder="m5, #12, nombre o teléfono" autocomplete="off" />
+      <p id="quickSearchSelection" class="muted" aria-live="polite"></p>
+      <div id="quickSearchResults" class="orders" aria-live="polite"></div>
+      <p id="quickSearchHint" class="muted" role="status"></p>
+      <button id="quickSearchClose" class="secondary">Cerrar</button>
     </dialog>
     <dialog id="refundDialog" aria-labelledby="refundTitle">
       <p class="eyebrow">Caja compartida</p>

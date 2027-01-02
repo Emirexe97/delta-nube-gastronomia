@@ -148,6 +148,7 @@ test("retoma carga de mesa y pedido de envío al alternar secciones", async () =
   await expect(sidebar).toHaveCSS("width", expandedWidth);
   await page.keyboard.press("F4");
   const delivery = page.getByRole("dialog", { name: "Nuevo envío" });
+  await delivery.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   await expect(delivery).not.toHaveAttribute("aria-modal", "true");
   await delivery
     .getByLabel("Nombre del cliente *", { exact: true })
@@ -260,6 +261,7 @@ test("el editor de pedido conserva búsqueda y teclado solo opera en la sección
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press("F3");
   const create = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
+  await create.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   await create
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Editor retenido E2E");

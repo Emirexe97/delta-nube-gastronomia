@@ -95,18 +95,20 @@ for (const existing of [false, true]) {
         await expect(mobile.locator("#cashierName")).toContainText("Cajera QA", { timeout: 15000 });
         await mobile.locator("#tabNew").click();
         const customer = existing ? "Envío QA" : "Retiro QA";
+        if (existing) await mobile.locator('[data-order-type="DELIVERY"]').click();
+        await expect(mobile.locator("#customerPanel")).toBeHidden();
+        await mobile.locator("#search").fill("Milanesa móvil QA");
+        await mobile.getByRole("button", { name: "Personalizar Milanesa móvil QA" }).click({ timeout: 15000 });
+        await mobile.locator("#addItem").click();
+        await expect(mobile.locator("#draft .line")).toHaveCount(1, { timeout: 15000 });
+        await mobile.locator("#assignCustomer").click();
         if (existing) {
-          await mobile.locator("#type").selectOption("DELIVERY");
-          await mobile.locator("#channel").selectOption("WHATSAPP");
+          await mobile.locator('[data-channel="WHATSAPP"]').click();
           await mobile.locator("#deliveryAddress").fill("Calle de prueba 42");
           await mobile.locator("#deliveryFee").fill("50");
         }
         await mobile.locator("#customerName").fill(customer);
         await mobile.locator("#customerPhone").fill("1155550101");
-        await mobile.locator("#search").fill("Milanesa móvil QA");
-        await mobile.getByRole("button", { name: "Agregar Milanesa móvil QA" }).click({ timeout: 15000 });
-        await mobile.locator("#addItem").click();
-        await expect(mobile.locator("#draft .line")).toHaveCount(1, { timeout: 15000 });
         await mobile.locator("#confirmOnly").click();
         await expect(mobile.locator("#inbox")).toBeVisible({ timeout: 15000 });
         const snapshot = await page.evaluate(() => window.gastronomy.bootstrap());

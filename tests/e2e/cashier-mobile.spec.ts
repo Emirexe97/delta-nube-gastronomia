@@ -91,16 +91,19 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
         modifiers: [],
         nextOffset: null,
       };
-    if (method === "cashier.getCustomers")
+    if (method === "cashier.getCustomers") {
+      const query = String(params.phone).toLowerCase();
       return {
-        customers: [
+        customers: ["rita", "1122334455", "calle 1", "calle 2"].some(
+          (field) => field.includes(query),
+        ) ? [
           {
             id: "customer-1",
             name: "Rita",
             phone: "1122334455",
             addresses: [
-              { id: "home", address: "Calle 1", deliveryFeeMinor: 0 },
-              { id: "office", address: "Calle 2", deliveryFeeMinor: 1500 },
+              { id: "home", label: "Casa", isDefault: true, address: "Calle 1", deliveryFeeMinor: 0 },
+              { id: "office", label: "Trabajo", isDefault: false, address: "Calle 2", deliveryFeeMinor: 1500 },
             ],
             orders: [
               {
@@ -112,8 +115,9 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
               },
             ],
           },
-        ],
+        ] : [],
       };
+    }
     if (method !== "cashier.command")
       throw new Error(`Unexpected RPC: ${method}`);
     const { action } = params;
@@ -151,6 +155,7 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
     order.type = params.type || order.type;
     order.intake.channel = params.channel || order.intake.channel;
     if (action === "DETAILS") {
+      order.customerId = params.customerId ?? null;
       order.customerNameSnapshot =
         params.customerName ?? order.customerNameSnapshot;
       order.customerPhoneSnapshot =
@@ -184,6 +189,7 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
       order.customerPhoneSnapshot = "1122334455";
       order.deliveryAddressSnapshot =
         params.customerAddressId === "office" ? "Calle 2" : "Calle 1";
+      order.deliveryFeeMinor = params.customerAddressId === "office" ? 1500 : 0;
     } else if (action === "DISCARD") return { orderId: order.id };
     order.intake.revision++;
     order.intake.updatedAt = new Date().toISOString();
@@ -248,14 +254,27 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
 
     await page.locator("#tabNew").click();
     await expect(page.locator("#composer")).toBeVisible();
-    // A blank form is local. Typing starts a debounced, non-blocking save.
+    // A blank form is local; start with a product, then assign the customer.
     expect(
       calls.filter(
         (c) => c.method === "cashier.command" && c.params.action === "CREATE",
       ),
     ).toHaveLength(0);
+    await expect(page.locator("#customerPanel")).toBeHidden();
+    await page.locator("#search").fill("Pizza muzza");
+    await page.locator('[data-product="0"]').click();
+    await page.locator("#addItem").click();
+    await expect(page.locator("#draft")).toContainText("Pizza muzza e2e");
+    await page.locator("#confirmOnly").click();
+    await expect(page.locator("#customerPanel")).toBeVisible();
+    await expect(page.locator("#customerHint")).toBeVisible();
+    expect(calls.filter(c => c.params.action === "CONFIRM")).toHaveLength(0);
+    await page.locator("#closeCustomer").click();
+    await expect(page.locator("#customerPanel")).toBeHidden();
+    await page.locator("#assignCustomer").click();
     await page.locator("#customerName").fill("Cliente Móvil E2E");
     await page.locator("#customerPhone").fill("11 5555");
+    await expect(page.locator("#draft")).toContainText("Pizza muzza e2e");
     await expect
       .poll(() => calls.some((c) => c.params.action === "DETAILS"), {
         timeout: 7500,
@@ -264,8 +283,6 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
     await expect(page.locator("#customerPhone")).toBeFocused();
     await page.locator("#customerPhone").pressSequentially(" 0101");
     finishDetails();
-    await page.locator('[data-product="0"]').click();
-    await page.locator("#addItem").click();
     await expect(page.locator("#draft")).toContainText("Pizza muzza e2e");
     await expect
       .poll(
@@ -285,18 +302,21 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
       )
       .toBe(1);
 
-    await page.locator("#tabInbox").click();
-    await page.getByRole("button", { name: "En espera", exact: true }).click();
+    await page.locator("#saveDraft").click();
     await expect(page.locator("#orders .pill")).toHaveText("En espera");
     // Simulate a mobile browser soft refresh before confirmation. Server-side draft ownership
     // and details must restore the exact customer without replaying CREATE or ADD.
     await page.reload();
     await expect(page.locator("#app")).toBeVisible();
-    await page.getByRole("button", { name: "Continuar" }).click();
+    await page.getByRole("button", { name: "Retomar pedido", exact: true }).click();
+    if (await page.locator("#customerPanel").isHidden()) await page.locator("#assignCustomer").click();
+    if (await page.locator("#customerName").isHidden())
+      await page.locator("#editCustomer").click();
     await expect(page.locator("#customerName")).toHaveValue(
       "Cliente Móvil E2E",
     );
     await expect(page.locator("#customerPhone")).toHaveValue("11 5555 0101");
+    await expect(page.locator("#draft")).toContainText("Pizza muzza e2e");
     expect
       .soft(
         calls
@@ -339,23 +359,55 @@ test("Modo Cajero: vincula por QR, guarda borrador, confirma una vez y recupera 
       ),
     ).toHaveLength(1);
     await page.locator("#tabNew").click();
-    await page.locator("#type").selectOption("DELIVERY");
-    await page.locator("#channel").selectOption("WHATSAPP");
+    await page.locator('[data-order-type="DELIVERY"]').click();
+    await page.locator("#assignCustomer").click();
+    await page.locator('[data-channel="WHATSAPP"]').click();
     await page.locator("#tabInbox").click();
     await expect(page.locator("#orders")).toBeVisible();
     expect
       .soft(calls.filter((c) => c.params.action === "CREATE"))
       .toHaveLength(1);
     await page.locator("#tabNew").click();
-    await page.locator("#phone").fill("22334455");
-    await page.locator("#findCustomer").click();
-    await page.locator("[data-repeat-address]").selectOption("office");
+    await page.locator('[data-order-type="DELIVERY"]').click();
+    await page.locator("#assignCustomer").click();
+    await expect(page.getByRole("button", { name: "Buscar", exact: true })).toHaveCount(0);
+    for (const query of ["Rita", "1122334455", "Calle 2"]) {
+      await page.locator("#phone").fill(query);
+      await expect(page.locator("[data-choose]")).toContainText("Rita");
+      await expect.poll(() => calls.some(c => c.method === "cashier.getCustomers" && c.params.phone === query)).toBe(true);
+    }
+    await expect(page.locator("[data-repeat]")).toBeVisible();
+    await page.locator('[data-repeat-address][data-address-id="office"]').click();
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Repetir envío #74" }).click();
+    await expect(page.locator("#customerName")).toHaveValue("Rita");
+    if (await page.locator("#customerPanel").isHidden()) await page.locator("#assignCustomer").click();
     await expect(page.locator("#deliveryAddress")).toHaveValue("Calle 2");
+    await expect(page.locator("#deliveryFee")).toHaveValue("15");
     await expect(page.locator("#customerName")).not.toBeEditable();
     await expect(page.locator("#customerPhone")).not.toBeEditable();
-    await expect(page.locator("#linkedCustomer")).toBeVisible();
+    await expect(page.locator("#customerSummary")).toContainText("Rita");
+    await page.locator('[data-order-type="TAKEAWAY"]').click();
+    await expect(page.locator("#addressWrap")).toBeHidden();
+    await page.locator('[data-order-type="DELIVERY"]').click();
+    await expect(page.locator("#customerSummary")).toContainText("Calle 2");
+    await expect(page.locator('#addressChoices [data-customer-address="office"]')).toHaveAttribute("aria-pressed", "true");
+    await page.locator("#changeCustomer").click();
+    await page.locator("#phone").fill("Rita");
+    await expect(page.locator("[data-choose]")).toContainText("Rita");
+    await page.locator("#phone").press("ArrowDown");
+    await page.locator("#phone").press("Enter");
+    await expect(page.locator("#customerSummary")).toContainText("Calle 1");
+    await expect(page.locator("#customerFields")).toBeHidden();
+    await expect(page.locator("#addressChoices")).toContainText("Casa");
+    await page.locator('#addressChoices [data-customer-address="office"]').click();
+    await expect(page.locator("#customerSummary")).toContainText("Calle 2");
+    await expect(page.locator("#customerSummary")).toContainText(/\$\s*15/);
+    // Enter can arrive before the debounced lookup has reached the POS.
+    await page.locator("#changeCustomer").click();
+    await page.locator("#phone").fill("Rita");
+    await page.locator("#phone").press("Enter");
+    await expect(page.locator("#customerSummary")).toContainText("Calle 1");
     expect(
       calls.find((c) => c.params.action === "REPEAT")?.params,
     ).toMatchObject({
@@ -457,7 +509,8 @@ test("Verificar último cambio conserva los datos del alta y lo escrito durante 
   });
   await page.goto("http://127.0.0.1:43211/cashier");
   await page.locator("#tabNew").click();
-  await page.locator("#type").selectOption("DELIVERY");
+  await page.locator('[data-order-type="DELIVERY"]').click();
+  await page.locator("#assignCustomer").click();
   await page.locator("#customerName").fill("Inés");
   await page.locator("#customerPhone").fill("1122");
   await page.locator("#deliveryAddress").fill("Mitre 25");
@@ -467,6 +520,9 @@ test("Verificar último cambio conserva los datos del alta y lo escrito durante 
   await expect(page.locator("#recover")).toBeVisible();
   await page.reload();
   await page.locator("#recover").click();
+  if (await page.locator("#customerPanel").isHidden()) await page.locator("#assignCustomer").click();
+  if (await page.locator("#customerName").isHidden())
+    await page.locator("#editCustomer").click();
   await expect(page.locator("#customerName")).toHaveValue("Inés");
   await expect(page.locator("#customerPhone")).toHaveValue("1122");
   await expect(page.locator("#deliveryAddress")).toHaveValue("Mitre 25");

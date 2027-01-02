@@ -129,6 +129,8 @@ test("atajos F3/F4 abren el alta correcta y cancelar conserva la caja", async ()
     await page.keyboard.press(key);
     const dialog = page.getByRole("dialog", { name: new RegExp(title) });
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
+    expect((await page.evaluate(() => window.gastronomy.bootstrap())).orders).toEqual(before.orders);
     await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText("Delta Nube", { exact: true })).toBeVisible();
@@ -261,7 +263,7 @@ test("la lista de despacho filtra y busca; foco, historial y acceso al editor co
   ).toBeVisible();
 });
 
-test("Enter abre una fila y un atajo no reemplaza una edición abierta", async () => {
+test("Enter abre una fila y F4 permite volver al retiro sin perder lo escrito", async () => {
   const fixture = await seedOrders();
   await page.reload();
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
@@ -282,10 +284,18 @@ test("Enter abre una fila y un atajo no reemplaza una edición abierta", async (
   await page.keyboard.press("F3");
   const entry = page.getByRole("dialog", { name: /Nuevo pedido para retirar/ });
   await expect(entry).toBeVisible();
+  await entry.getByRole("button", { name: "Agregar cliente", exact: true }).click();
+  const name = entry.getByLabel("Nombre del cliente *", { exact: true });
+  await name.fill("Retiro de Lara");
   await page.keyboard.press("F4");
+  const delivery = page.getByRole("dialog", { name: /Nuevo envío/ });
+  await expect(delivery).toBeVisible();
+  await delivery.getByRole("button", { name: "Agregar cliente", exact: true }).click();
+  await delivery.getByLabel("Nombre del cliente *", { exact: true }).fill("Envío de Luis");
+  await delivery.getByRole("button", { name: /Retiro de Lara/ }).click();
   await expect(entry).toBeVisible();
-  await expect(page.getByRole("dialog", { name: /Nuevo envío/ })).toHaveCount(
-    0,
-  );
-  await entry.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(name).toHaveValue("Retiro de Lara");
+  await page.keyboard.press("Control+Tab");
+  await expect(delivery).toBeVisible();
+  await expect(delivery.getByLabel("Nombre del cliente *", { exact: true })).toHaveValue("Envío de Luis");
 });

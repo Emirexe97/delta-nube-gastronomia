@@ -1,4 +1,5 @@
 import { ArrowUpRight } from "@phosphor-icons/react";
+import { FocusedOrderActions } from "./operation-desk";
 import type { OrderDto, OrderOperationalStatus } from "@gastronomy/contracts";
 import {
   formatMoney,
@@ -98,6 +99,7 @@ export function DispatchOrderPreview({
         >
           Abrir pedido <ArrowUpRight size={15} aria-hidden="true" />
         </button>
+        <FocusedOrderActions order={order} />
         <dl>
           <div>
             <dt>Ingresó</dt>

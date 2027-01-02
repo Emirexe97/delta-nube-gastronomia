@@ -57,10 +57,12 @@ import { isDemoMode } from "../demo/install-demo";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
 import "./order-entry-workspace.css";
 import { PaymentModal } from "./payment-modal";
+import { OperationBar, orderLabel, useDesk, type Operation } from "./operation-desk";
 import { TablePaymentSplit } from "./table-payment-split";
 import { TablePaymentHistory } from "./table-payment-history";
 import { FiscalOrderReview } from "./fiscal-preview";
-import { NewOrderModal } from "./order-details-form";
+import { NewOrderModal, OrderModeButtons, type OrderDetailsState } from "./order-details-form";
+import { prepareCatalogStart, type CatalogStart } from "./catalog-start";
 import { ComboOrderModal } from "./combo-order-modal";
 import { OrderItemPriceModal } from "./order-item-price-modal";
 import { canAddTableRound, accountPaymentMinor, calculateHalfAndHalfBase, canCombineHalves, getKitchenAdditions, guardOrderAction, hasKitchenCorrections, kitchenItems, resolveHalfAndHalfGroup } from "@gastronomy/domain";
@@ -68,7 +70,7 @@ import { KitchenChangesPreview } from "./kitchen-changes-preview";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import { DraftIntakeTabs } from "../pages/draft-intake-tabs";
 import type { IntakeChannel, IntakeFormSnapshot, IntakeOrder } from "../pages/draft-intake";
-import { buildProductSearchIndex, searchProductIndex } from "./order-editor-search";
+import { buildProductSearchIndex, frequentProductIndex, searchProductIndex } from "./order-editor-search";
 import { DiningGuestsEditor } from "./dining-guests";
 import {
   formatMoney,
@@ -83,9 +85,12 @@ import {
   typeLabels,
 } from "../lib";
 
+const FREQUENT_CATEGORY = "$frequent";
+
 export function OrderEditor({
   data: bootstrapData,
   orderId,
+  starting,
   initialPrintJobId,
   fallbackOrder,
   onClose,
@@ -96,6 +101,7 @@ export function OrderEditor({
   onSelectDraft,
   onCreateDraft,
   onWaitToggleDraft,
+  onPauseDraft,
   onReleaseDraft,
   canCreateDraft = false,
   draftSnapshot,
@@ -104,9 +110,14 @@ export function OrderEditor({
   onIntakeChannelChange,
   intakeReadOnly = false,
   intakeError = "",
+  deskPage,
+  onSuspend,
 }: {
+  deskPage?: Operation["page"];
+  onSuspend?(): void;
   data: BootstrapDto;
   orderId: string | null;
+  starting?: CatalogStart;
   initialPrintJobId?: string | null;
   fallbackOrder?: OrderDto | null;
   onClose(): void;
@@ -117,6 +128,7 @@ export function OrderEditor({
   onSelectDraft?(id: string): void;
   onCreateDraft?(type: "TAKEAWAY" | "DELIVERY"): void;
   onWaitToggleDraft?(order: IntakeOrder): void;
+  onPauseDraft?(): Promise<OrderDto>;
   onReleaseDraft?(order: IntakeOrder): void;
   canCreateDraft?: boolean;
   draftSnapshot?: IntakeFormSnapshot | null;
@@ -127,6 +139,11 @@ export function OrderEditor({
   intakeError?: string;
 }) {
   const workspaceActive = useWorkspaceActive();
+  const desk = useDesk();
+  const [resume] = useState(() => deskPage && orderId ? desk?.parked.find(t => t.id === orderId) : undefined);
+  useEffect(() => {
+    if (resume) desk?.forget(resume.id);
+  }, [resume]);
   const license = useLicenseStatus();
   const canEdit = license.data?.canOperate === true;
   const canFinish = canEdit || (license.data?.state === "EXPIRED" && Boolean(bootstrapData.cashSession));
@@ -170,6 +187,17 @@ export function OrderEditor({
         current.fetchStatus === "idle" && current.data.cashSession?.id === bootstrapData.cashSession.id)
       bootstrapOrder = current.data.orders.find(o => o.id === orderId && o.type === "TAKEAWAY" && o.lifecycleStatus === "DRAFT");
   }
+  const initialDelay = bootstrapData.settings.quickDelayMinutes[2] ?? 40;
+  const catalogStart = useMemo(() => starting
+    ? prepareCatalogStart(starting.task, bootstrapData.cashSession?.id ?? "", initialDelay)
+    : null, [starting?.task.id, starting?.task.newType, bootstrapData.cashSession?.id, initialDelay]);
+  // Even on a failed first item, keep the real draft and show the error. A
+  // retry must never create another order or target the local preview ID.
+  function finishStart(error: unknown) {
+    if (catalogStart?.draftId && starting) {
+      starting.onCreated(catalogStart.draftId, error ? humanError(error) : undefined);
+    }
+  }
   const historicalOrder = useQuery({
     queryKey: [...bootstrapKey, "historical-editor", orderId],
     queryFn: async () => {
@@ -178,25 +206,25 @@ export function OrderEditor({
       const detail = await window.gastronomy.getDeliveryProjection({ orderId: order.id });
       return { order: detail.order, ledger: detail.deliveryLedger };
     },
-    enabled: Boolean(orderId) && !bootstrapOrder,
+    enabled: Boolean(orderId) && !bootstrapOrder && !starting,
   });
   const data = useMemo(() => {
     const ledger = !bootstrapOrder && historicalOrder.data?.ledger;
     return ledger ? { ...bootstrapData, deliveryLedger: [...bootstrapData.deliveryLedger.filter(row => row.orderId !== orderId), ...ledger] } : bootstrapData;
   }, [bootstrapData, bootstrapOrder, historicalOrder.data, orderId]);
   const order =
-    bootstrapOrder ?? historicalOrder.data?.order ??
+    catalogStart?.preview ?? bootstrapOrder ?? historicalOrder.data?.order ??
     (fallbackOrder?.id === orderId && fallbackOrder?.type !== "DELIVERY" ? fallbackOrder : undefined);
   const [{ search, activeProductIndex }, setCatalogSearch] = useState({
-    search: "",
+    search: starting?.task.search ?? resume?.search ?? "",
     activeProductIndex: 0,
   });
   const setSearch = (value: string) => setCatalogSearch({ search: value, activeProductIndex: 0 });
-  const [categoryId, setCategoryId] = useState<string | null>(null);
+  const [categoryId, setCategoryId] = useState<string | null>(starting?.task.categoryId ?? resume?.categoryId ?? null);
   const [completeOnPay, setCompleteOnPay] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(Boolean(draftSnapshot));
-  const [detailsState, setDetailsState] = useState({ dirty: false, pending: false });
+  const [detailsState, setDetailsState] = useState<OrderDetailsState>({ dirty: false, pending: false });
   useEffect(() => {
     setDetailsOpen(Boolean(draftSnapshot));
     setDetailsState({ dirty: false, pending: false });
@@ -207,6 +235,8 @@ export function OrderEditor({
     window.requestAnimationFrame(() => searchRef.current?.focus());
   };
   const [payOpen, setPayOpen] = useState(false);
+  const [checkingPayment, setCheckingPayment] = useState(Boolean(resume?.payment || resume?.pay));
+  const [restoredPayment, setRestoredPayment] = useState(resume?.payment);
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitRefundOpen, setSplitRefundOpen] = useState(false);
   useEffect(() => { setSplitOpen(false); setSplitRefundOpen(false); }, [orderId]);
@@ -317,9 +347,14 @@ export function OrderEditor({
     () => buildProductSearchIndex(data.products),
     [data.products],
   );
+  const frequent = categoryId === FREQUENT_CATEGORY;
+  const catalogIndex = useMemo(
+    () => frequent ? frequentProductIndex(productSearchIndex, data.frequentProductIds) : productSearchIndex,
+    [frequent, productSearchIndex, data.frequentProductIds],
+  );
   const products = useMemo(
-    () => searchProductIndex(productSearchIndex, search, categoryId),
-    [productSearchIndex, search, categoryId],
+    () => searchProductIndex(catalogIndex, search, frequent ? null : categoryId),
+    [catalogIndex, search, frequent, categoryId],
   );
   const variantsByParent = useMemo(
     () => new Map(productSearchIndex.filter(entry => entry.variants.length)
@@ -329,7 +364,7 @@ export function OrderEditor({
 
   useEffect(() => {
     setCatalogSearch((current) => ({ ...current, activeProductIndex: 0 }));
-  }, [categoryId, orderId]);
+  }, [categoryId]);
 
   useEffect(() => {
     const el = document.getElementById(
@@ -340,7 +375,7 @@ export function OrderEditor({
 
   const addItem = useOrderEntryMutation(
     (input: Parameters<typeof window.gastronomy.addOrderItem>[0]) =>
-      window.gastronomy.addOrderItem(input),
+      catalogStart ? catalogStart.add(input, item => window.gastronomy.addOrderItem(item)) : window.gastronomy.addOrderItem(input),
     {
       secondRound: true,
       onSuccess: (_saved, variables) => {
@@ -354,15 +389,17 @@ export function OrderEditor({
         window.setTimeout(() => searchRef.current?.focus(), 50);
       },
       onError: (value) => setError(humanError(value)),
-      onSettled: () => {
+      onSettled: (_saved, error) => {
         addItemLockRef.current = false;
+        finishStart(error);
       },
     },
   );
-  const addCombo = useOrderEntryMutation((input: Parameters<typeof window.gastronomy.addComboItem>[0]) => window.gastronomy.addComboItem(input), {
+  const addCombo = useOrderEntryMutation((input: Parameters<typeof window.gastronomy.addComboItem>[0]) =>
+    catalogStart ? catalogStart.add(input, combo => window.gastronomy.addComboItem(combo)) : window.gastronomy.addComboItem(input), {
     onSuccess: () => { setComboProduct(null); setComboAddError(null); setSearch(""); window.setTimeout(() => searchRef.current?.focus(), 50); },
     onError: (value) => { const message = humanError(value); setComboAddError(message); setError(message); },
-    onSettled: () => { addComboLockRef.current = false; },
+    onSettled: (_saved, error) => { addComboLockRef.current = false; finishStart(error); },
   });
   const productPrice = (product: ProductDto) => {
     if (!order) return null;
@@ -617,6 +654,36 @@ export function OrderEditor({
     ["FAILED", "QUEUED", "RECOVERING"].includes(job.status));
   const pendingKitchen = pendingFor("KITCHEN_ORDER");
   const pendingBill = pendingFor("CUSTOMER_BILL");
+  useEffect(() => {
+    if (!checkingPayment || !order || (!canFinish && license.isLoading)) return;
+    let active = true;
+    const draft = resume?.payment;
+    // Re-read only this order. An edit, partial payment or close on another
+    // terminal must not turn the old allocation into a new payment.
+    void window.gastronomy.getOrder({ orderId: order.id }).then(fresh => {
+      if (!active) return;
+      const changed = fresh.version !== order.version || fresh.paidMinor !== order.paidMinor ||
+        fresh.totalMinor !== order.totalMinor || fresh.operationalStatus !== order.operationalStatus ||
+        (draft && (fresh.version !== draft.version || fresh.totalMinor !== draft.total || fresh.paidMinor !== draft.paid));
+      if (changed || fresh.paymentStatus === "PAID" || !guardOrderAction(fresh, "PAY").allowed ||
+          !canCollectPayments || !canFinish || !data.cashSession) {
+        setRestoredPayment(undefined);
+        setError(fresh.paymentStatus === "PAID" ? "El pedido ya está cobrado. No se registró otro pago." :
+          "El pedido cambió o ya no se puede cobrar. Revisá el saldo antes de volver a cobrar.");
+        void queryClient.invalidateQueries({ queryKey: bootstrapKey });
+        return;
+      }
+      setCompleteOnPay(draft?.complete ?? false);
+      setPayOpen(true);
+    }).catch(error => {
+      if (active) {
+        setRestoredPayment(undefined);
+        setError("No se pudo verificar el cobro. " + humanError(error));
+      }
+    }).finally(() => { if (active) setCheckingPayment(false); });
+    return () => { active = false; };
+  }, [checkingPayment, order?.id, order?.version, order?.paidMinor, order?.totalMinor, order?.operationalStatus,
+    canCollectPayments, canFinish, license.isLoading, data.cashSession?.id, queryClient, resume]);
   const pendingFocus = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!initialPrintJobId) return;
@@ -778,7 +845,8 @@ export function OrderEditor({
   // Expiration freezes the ticket contents, not the last payment and delivery.
   const hasSplitHistory = order.type === "DINE_IN" && order.payments.some(payment => payment.split);
   const paidTable = order.type === "DINE_IN" && order.paidMinor > 0;
-  const locked = closed || !canEdit || intakeReadOnly || (paidTable && !canAddTableRound(order));
+  const locked = closed || !canEdit || intakeReadOnly || (paidTable && !canAddTableRound(order)) ||
+    Boolean(starting && (!data.cashSession || !hasPermission("orders.create")));
   const itemLocked = locked || paidTable;
   const isDraft = order.lifecycleStatus === "DRAFT";
   const canReviewInvoice = canCollectPayments && data.fiscalPreviewEnabled && order.version !== undefined &&
@@ -806,6 +874,7 @@ export function OrderEditor({
     });
   };
   const editorBusy =
+    checkingPayment ||
     addItem.isPending ||
     addCombo.isPending ||
     updateItemQuantity.isPending ||
@@ -836,6 +905,31 @@ export function OrderEditor({
         : order.type === "DINE_IN"
           ? "Cerrar mesa"
           : "Entregar";
+  const deskTask: Operation | undefined = starting ? { ...starting.task, search, categoryId } : deskPage && !closed && !intakeReadOnly ? {
+    id: order.id, page: deskPage, label: orderLabel(order), search, categoryId, intakeDraft: !!onPauseDraft,
+  } : undefined;
+  const suspend = onSuspend ?? onClose;
+  const needsCustomer = order.type !== "DINE_IN" && (
+    !order.customerNameSnapshot?.trim() || !order.customerPhoneSnapshot?.trim() ||
+    (order.type === "DELIVERY" && !order.deliveryAddressSnapshot?.trim())
+  );
+  const preview = detailsOpen && isDraft && detailsState.preview?.feeMinor !== order.deliveryFeeMinor
+    ? detailsState.preview : undefined;
+  const displayedTotal = preview?.totalMinor ?? order.totalMinor;
+  const intakeTabs = draftTabs.length > 0 && onSelectDraft && onCreateDraft ? (
+    <DraftIntakeTabs
+      disabled={editorBusy || detailsState.pending || !canCreateDraft}
+      compact
+      orders={draftTabs}
+      selectedId={order.id}
+      now={draftNow}
+      canCreate={canCreateDraft}
+      onSelect={onSelectDraft}
+      onNew={onCreateDraft}
+      onWaitToggle={onWaitToggleDraft}
+      onRelease={onReleaseDraft}
+    />
+  ) : null;
   return (
     <OperationDialog
       area="Pedidos"
@@ -845,7 +939,8 @@ export function OrderEditor({
       onClose={onClose}
       closeDisabled={editorBusy || (detailsOpen && detailsState.pending)}
       confirmClose={detailsOpen && detailsState.dirty}
-      title={`Pedido #${order.number} · ${typeLabels[order.type]}`}
+      title={starting ? (order.type === "TAKEAWAY" ? "Nuevo pedido para retirar" : "Nuevo envío") :
+        `Pedido #${order.number} · ${typeLabels[order.type]}`}
       description={
         order.tableNumber
           ? `Mesa ${order.tableNumber}`
@@ -854,20 +949,17 @@ export function OrderEditor({
             "Carga rápida"
       }
     >
-      {draftTabs.length > 0 && onSelectDraft && onCreateDraft ? (
-        <DraftIntakeTabs
-          disabled={editorBusy || detailsState.pending || !canCreateDraft}
-          compact
-          orders={draftTabs}
-          selectedId={order.id}
-          now={draftNow}
-          canCreate={canCreateDraft}
-          onSelect={onSelectDraft}
-          onNew={onCreateDraft}
-          onWaitToggle={onWaitToggleDraft}
-          onRelease={onReleaseDraft}
-        />
-      ) : null}
+      {desk && deskTask && !payOpen ? <OperationBar showCreate={!intakeTabs}
+        drafts={intakeTabs ? { tabs: intakeTabs, orders: draftTabs } : undefined} entry={{
+        task: deskTask, leave: suspend, pause: onPauseDraft,
+        disabled: editorBusy || detailsState.pending || (detailsOpen && !onDraftSnapshot),
+        collect: () => {
+          if (canCollectPayments && canFinish && !detailsOpen && guardOrderAction(order, "PAY").allowed) {
+            setCompleteOnPay(false);
+            setPayOpen(true);
+          }
+        },
+      }} /> : intakeTabs}
       {intakeError && <p className="intake-duplicate-warning" role="alert">{intakeError}</p>}
       {intakeReadOnly ? (
         <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
@@ -906,16 +998,21 @@ export function OrderEditor({
         ) : null}
         <section aria-label="Catálogo del pedido" hidden={detailsOpen} className={cn("oe-catalog min-h-0 min-w-0 flex-col", detailsOpen ? "hidden" : "flex")}>
           <div className="oe-band">
-            {showDiningGuests ? (
+            {starting ? (
+              <OrderModeButtons value={order.type} disabled={editorBusy || locked} onChange={type => {
+                starting.onMode(type);
+                searchRef.current?.focus();
+              }} />
+            ) : showDiningGuests ? (
               <DiningGuestsEditor key={order.id} orderId={order.id} guests={order.diningGuests} />
             ) : (
               <h3>Catálogo de productos</h3>
             )}
             {order.type !== "DINE_IN" && order.paidMinor === 0 && !locked ? (
               <div className="oe-customer">
-                {!order.customerNameSnapshot && <span>Cliente pendiente</span>}
-                <Button type="button" variant="secondary" disabled={editorBusy} onClick={() => setDetailsOpen(true)}>
-                  Cliente y envío
+                <Button type="button" variant={needsCustomer ? "primary" : "secondary"} disabled={editorBusy}
+                  onClick={() => starting ? starting.onDetails() : setDetailsOpen(true)}>
+                  {order.customerNameSnapshot?.trim() || order.customerPhoneSnapshot?.trim() ? "Cliente y envío" : "Agregar cliente"}
                 </Button>
               </div>
             ) : null}
@@ -1011,6 +1108,18 @@ export function OrderEditor({
             >
               Todos
             </button>
+            <button
+              type="button" aria-pressed={frequent}
+              title="Los más vendidos en los últimos 90 días"
+              onClick={() => setCategoryId(FREQUENT_CATEGORY)}
+              className={cn(
+                "min-h-10 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold",
+                frequent ? "border-brand-600 bg-brand-50 text-brand-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-brand-200 hover:text-brand-700",
+              )}
+            >
+              <span aria-hidden="true">★ </span>Frecuentes
+            </button>
             {data.categories
               .filter((category) => category.active)
               .map((category) => (
@@ -1079,7 +1188,9 @@ export function OrderEditor({
               <div role="status" className="oe-empty">
                 <MagnifyingGlass size={24} aria-hidden="true" />
                 <strong>No hay productos para esta selección</strong>
-                <span>{search.trim() ? "Probá con otro nombre o código." : "Elegí otra categoría para seguir buscando."}</span>
+                <span>{search.trim() ? "Probá con otro nombre o código." : frequent
+                  ? "Acá verás los productos más vendidos de los últimos 90 días."
+                  : "Elegí otra categoría para seguir buscando."}</span>
                 {(search.trim() || categoryId) && (
                   <Button type="button" variant="secondary" onClick={() => { setSearch(""); setCategoryId(null); searchRef.current?.focus(); }}>
                     Mostrar todos los productos
@@ -1257,14 +1368,14 @@ export function OrderEditor({
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-slate-600">
-                {order.items.length === 1 ? "1 ítem" : `${order.items.length} ítems`} · Guardado
+                {starting ? "Elegí el primer producto" : `${order.items.length === 1 ? "1 ítem" : order.items.length + " ítems"} · Guardado`}
               </p>
             </div>
             <div className="flex flex-col items-end gap-1">
               <span className="text-xs font-bold text-slate-600">
                 {paymentStatusLabels[order.paymentStatus]}
               </span>
-              {order.type === "DELIVERY" && !closed && canFinish ? (
+              {!starting && order.type === "DELIVERY" && !closed && canFinish ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1281,7 +1392,7 @@ export function OrderEditor({
             </div>
           </header>
           <div ref={orderItemsRef} className="order-editor-items min-h-0 flex-1 overflow-y-auto p-3">
-            {isDraft && !itemLocked && data.settings.stockEnabled && (
+            {!starting && isDraft && !itemLocked && data.settings.stockEnabled && (
               <StockAlternatives mode="local" data={data} draft={order} busy={editorBusy || orderPrintBusy}
                 onSearch={(product) => {
                   setCategoryId(product.categoryId);
@@ -1490,7 +1601,7 @@ export function OrderEditor({
                     Agregá productos al pedido
                   </p>
                   <p className="text-xs text-slate-600">
-                    Escribí para buscar · Enter selecciona
+                    {starting && !order.customerNameSnapshot ? "Podés agregar el cliente después." : "Escribí para buscar · Enter selecciona"}
                   </p>
                 </div>
               </div>
@@ -1566,8 +1677,14 @@ export function OrderEditor({
           <footer className="oe-footer">
             <div className="oe-totals">
               <div>
+                {order.type === "DELIVERY" && (
+                  <div className="oe-breakdown" aria-label="Desglose del envío">
+                    <span>Productos <b>{formatMoney(order.subtotalMinor)}</b></span>
+                    <span>Envío <b>{formatMoney(preview?.feeMinor ?? order.deliveryFeeMinor)}</b></span>
+                  </div>
+                )}
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  Total
+                  {preview ? "Total estimado" : "Total"}
                 </p>
                 {order.discountMinor > 0 ? (
                   <p className="text-xs font-bold text-emerald-700">
@@ -1585,7 +1702,7 @@ export function OrderEditor({
                   </p>
                 ) : null}
                 <p className="text-2xl font-extrabold tracking-tight">
-                  {formatMoney(order.totalMinor)}
+                  {formatMoney(displayedTotal)}
                 </p>
               </div>
               <p className="oe-balance">
@@ -1598,10 +1715,12 @@ export function OrderEditor({
                     <br />
                   </>
                 ) : null}
-                <strong>Saldo{" "}{formatMoney(Math.max(0, order.totalMinor - order.paidMinor))}</strong>
+                <strong>Saldo{" "}{formatMoney(Math.max(0, displayedTotal - order.paidMinor))}</strong>
               </p>
             </div>
-            <div className="order-action-grid grid grid-cols-2 gap-2">
+            {starting ? (
+              <Button type="button" variant="secondary" className="w-full" disabled={editorBusy} onClick={onClose}>Cancelar</Button>
+            ) : <div className="order-action-grid grid grid-cols-2 gap-2">
               {isDraft && (
                 <Button
                   disabled={locked || !canConfirm.allowed || confirm.isPending || orderPrintBusy}
@@ -1632,7 +1751,9 @@ export function OrderEditor({
               </Button>
               {isDraft ? (
                 <>
-                  {!canConfirm.allowed && canConfirm.reason ? (
+                  {detailsOpen ? (
+                    <p className="col-span-2 text-xs text-slate-600" role="status">Guardá los datos para confirmar el pedido.</p>
+                  ) : !canConfirm.allowed && canConfirm.reason ? (
                     <p className="col-span-2 text-xs text-slate-600" role="status">{canConfirm.reason}</p>
                   ) : null}
                   <Button
@@ -1761,7 +1882,7 @@ export function OrderEditor({
                   ) : null}
                 </>
               )}
-            </div>
+            </div>}
             {hasSplitHistory && <TablePaymentHistory key={order.id} order={order}
               canRefund={canCollectPayments && canEdit && Boolean(data.cashSession)}
               onRequestRegularRefund={() => setRefundOpen(true)} onRefundDialog={setSplitRefundOpen} />}
@@ -1915,6 +2036,8 @@ export function OrderEditor({
       />
       {halfOpen && canOpenHalf && <HalfAndHalfModal
         order={order}
+        catalogStart={catalogStart}
+        onSettled={finishStart}
         products={categoryHalves.length && (!halfFirstId || categoryHalves.some(({ id }) => id === halfFirstId)) ? categoryHalves : availableHalves}
         firstProductId={halfFirstId}
         onClose={() => {
@@ -1993,10 +2116,14 @@ export function OrderEditor({
       <TablePaymentSplit open={splitOpen && canCollectPayments && canFinish} order={order} data={data} onClose={() => setSplitOpen(false)} />
       <PaymentModal
         open={payOpen && canCollectPayments}
+        task={deskTask}
+        onSuspend={suspend}
+        draft={restoredPayment}
         order={order}
         data={data}
         onClose={() => {
           setPayOpen(false);
+          setRestoredPayment(undefined);
           if (completeOnPay) {
             onClose();
           }
@@ -3417,11 +3544,15 @@ type HalfAndHalfOption = ProductDto & {
 
 function HalfAndHalfModal({
   order,
+  catalogStart,
+  onSettled,
   products,
   firstProductId,
   onClose,
 }: {
   order: OrderDto;
+  catalogStart: ReturnType<typeof prepareCatalogStart> | null;
+  onSettled(error: unknown): void;
   products: HalfAndHalfOption[];
   firstProductId: string | null;
   onClose(): void;
@@ -3442,9 +3573,11 @@ function HalfAndHalfModal({
 
   const mutation = useApiMutation(
     (input: Parameters<typeof window.gastronomy.addHalfAndHalfItem>[0]) =>
-      window.gastronomy.addHalfAndHalfItem(input),
+      catalogStart ? catalogStart.add(input, halves => window.gastronomy.addHalfAndHalfItem(halves))
+        : window.gastronomy.addHalfAndHalfItem(input),
     {
       onSuccess: onClose,
+      onSettled: (_saved, error) => onSettled(error),
       onError: (value) => {
         submitting.current = false;
         setError(humanError(value));

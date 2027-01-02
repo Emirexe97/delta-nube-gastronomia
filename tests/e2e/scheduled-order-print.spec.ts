@@ -91,6 +91,7 @@ test("Fecha y hora sobrevive a refresco del negocio y sale exacta y destacada en
   });
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.getByRole("button", { name: "F3 Para retirar" }).click();
+  await page.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const form = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await form
     .getByLabel("Nombre del cliente *", { exact: true })

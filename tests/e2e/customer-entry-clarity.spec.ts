@@ -74,6 +74,7 @@ async function openOrder(type: "DELIVERY" | "TAKEAWAY" = "DELIVERY") {
     name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar",
   });
   await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   return dialog;
 }
 
@@ -195,9 +196,7 @@ test("Tab no selecciona ni envía; navegación con flechas y Enter selecciona ex
   await expect(
     dialog.getByRole("combobox", { name: /Buscar cliente/ }),
   ).toHaveCount(0);
-  await expect(
-    dialog.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(selected.name);
+  await expect(dialog.getByText(selected.name, { exact: true })).toBeVisible();
   await capture("explicit-customer-selection", {
     selectedCustomerId: selected.id,
     tabDidNotSelect: true,
@@ -221,6 +220,9 @@ test("tarjeta seleccionada permite editar snapshot local sin modificar ficha per
   await expect(
     dialog.getByRole("button", { name: "Cambiar cliente" }),
   ).toBeVisible();
+  await expect(dialog.getByLabel("Nombre del cliente *", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel("Teléfono *", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Editar datos" }).click();
   await dialog
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Nombre sólo para este pedido");
@@ -260,15 +262,15 @@ test("otra dirección vacía mantiene dirección y vínculo entre TAKEAWAY y DEL
   const query = dialog.getByRole("combobox", { name: /Buscar cliente/ });
   await query.fill(customer.name);
   await dialog.getByRole("option", { name: new RegExp(customer.name) }).click();
-  const saved = dialog.getByRole("combobox", { name: /^Dirección guardada/ });
-  await expect(saved.locator("option")).toHaveCount(
-    customer.addresses.length + 1,
-  );
-  await saved.selectOption(customer.addresses[1]!.id);
+  const saved = dialog.getByRole("group", { name: "Dirección guardada" });
+  await expect(saved.getByRole("button")).toHaveCount(customer.addresses.length + 1);
+  await saved.getByRole("button", { name: /Trabajo/ }).click();
+  await expect(dialog.getByRole("textbox", { name: "Costo de envío" })).toHaveValue("25");
+  await saved.getByRole("button", { name: "Otra dirección" }).click();
   const address = dialog.getByLabel("Dirección *", { exact: true });
   await address.fill("Calle personalizada 99");
-  await expect(saved).toHaveValue("");
-  await dialog.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await expect(saved.getByRole("button", { name: "Otra dirección" })).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(takeaway.getByLabel("Dirección *", { exact: true })).toHaveCount(
     0,
@@ -276,12 +278,12 @@ test("otra dirección vacía mantiene dirección y vínculo entre TAKEAWAY y DEL
   await expect(
     takeaway.getByRole("button", { name: "Cambiar cliente" }),
   ).toBeVisible();
-  await takeaway.getByLabel("Modalidad del pedido").selectOption("DELIVERY");
+  await takeaway.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Envío", exact: true }).click();
   const reopened = page.getByRole("dialog", { name: "Nuevo envío" });
   await expect(reopened.getByLabel("Dirección *", { exact: true })).toHaveValue(
     "Calle personalizada 99",
   );
-  await expect(reopened.getByRole("combobox", { name: /^Dirección guardada/ })).toHaveValue("");
+  await expect(reopened.getByRole("button", { name: "Otra dirección" })).toHaveAttribute("aria-pressed", "true");
   await capture("custom-address-modality-recovery", {
     addressId: null,
     address: "Calle personalizada 99",
@@ -414,7 +416,7 @@ test("retirar no exige validar un costo de envío oculto al guardar la ficha", a
     .fill("Cliente retiro");
   await dialog.getByLabel("Teléfono *", { exact: true }).fill("11 4455-6677");
   await dialog.getByRole("textbox", { name: "Costo de envío", exact: true }).fill("importe inválido");
-  await dialog.getByLabel("Modalidad del pedido").selectOption("TAKEAWAY");
+  await dialog.getByRole("group", { name: "Modalidad del pedido" }).getByRole("button", { name: "Retiro", exact: true }).click();
   const takeaway = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await takeaway
     .getByRole("button", { name: "Crear cliente", exact: true })
@@ -481,9 +483,7 @@ test("Tab durante búsqueda pendiente no selecciona y reenfocar recupera la mism
     .toBe(1);
   await app.evaluate(() => (globalThis as any).__searchReleases.shift()());
   await dialog.getByRole("option", { name: new RegExp(customer.name) }).click();
-  await expect(
-    dialog.getByLabel("Nombre del cliente *", { exact: true }),
-  ).toHaveValue(customer.name);
+  await expect(dialog.getByText(customer.name, { exact: true })).toBeVisible();
 });
 
 test("una ficha tardía recupera direcciones sin sobrescribir los datos editados del pedido", async () => {
@@ -511,19 +511,19 @@ test("una ficha tardía recupera direcciones sin sobrescribir los datos editados
   await expect
     .poll(() => app.evaluate(() => typeof (globalThis as any).__profileRelease))
     .toBe("function");
+  await dialog.getByRole("button", { name: "Editar datos" }).click();
   await dialog
     .getByLabel("Nombre del cliente *", { exact: true })
     .fill("Nombre editado");
   await dialog.getByLabel("Teléfono *", { exact: true }).fill("11 1234-9090");
+  await dialog.getByRole("button", { name: "Otra dirección" }).click();
   await dialog
     .getByLabel("Dirección *", { exact: true })
     .fill("Dirección propia 123");
   await dialog.getByRole("textbox", { name: "Costo de envío", exact: true }).fill("37,5");
   await app.evaluate(() => (globalThis as any).__profileRelease());
-  await expect(
-    dialog.getByRole("combobox", { name: /^Dirección guardada/ }).locator("option"),
-  ).toContainText(["Ficha recuperada"]);
-  await expect(dialog.getByRole("combobox", { name: /^Dirección guardada/ })).toHaveValue("");
+  await expect(dialog.getByRole("button", { name: /Ficha recuperada/ })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Otra dirección" })).toHaveAttribute("aria-pressed", "true");
   await expect(
     dialog.getByLabel("Nombre del cliente *", { exact: true }),
   ).toHaveValue("Nombre editado");

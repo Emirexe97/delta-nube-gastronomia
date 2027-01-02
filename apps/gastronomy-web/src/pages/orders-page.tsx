@@ -25,7 +25,6 @@ import type {
   BootstrapDto,
   CustomerDto,
   OrderDto,
-  OrderType,
   UpdateOrderIntakeInput,
 } from "@gastronomy/contracts";
 import {
@@ -41,6 +40,8 @@ import { Button, HelpTip, useWorkspaceActive, confirmPosAction } from "@gastrono
 import { NewOrderModal } from "../components/order-details-form";
 export { NewOrderModal } from "../components/order-details-form";
 import { OrderEditor } from "../components/order-editor";
+import { newEntry, useDesk, useOperationTarget, type Operation } from "../components/operation-desk";
+import { usePreviewIntent } from "../hooks/use-preview-intent";
 import { CashierDeskPanel } from "../components/cashier-desk-panel";
 import { WebOrdersInbox } from "./web-orders-inbox";
 import { useWebInbox } from "./use-web-inbox";
@@ -53,6 +54,7 @@ import { DraftIntakeTabs } from "./draft-intake-tabs";
 import { isIntakeDraft, sortIntakeDrafts, type IntakeOrder, type IntakeFormSnapshot } from "./draft-intake";
 
 export function OrdersPage({ data }: { data: BootstrapDto }) {
+  const desk = useDesk();
   const license = useLicenseStatus();
   const canStartSales = license.data?.canOperate === true;
   const active = useWorkspaceActive();
@@ -107,10 +109,26 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
   const canSeeDocuments = data.fiscalHistoryAvailable && data.currentUser.permissions.includes("fiscal.history")
     && typeof window !== "undefined" && typeof window.gastronomy?.fiscalHistory === "function";
   const [restoreOrderId, setRestoreOrderId] = useState<string | null>(null);
-  const [newType, setNewType] = useState<OrderType | null>(null);
-  const [initialCustomer, setInitialCustomer] = useState<CustomerDto | null>(
-    null,
-  );
+  const [entry, setEntry] = useState<Operation | null>(null);
+  const [showEntryDetails, setShowEntryDetails] = useState(false);
+  const newType = entry?.newType;
+  const firstDraft = useRef<{ id: string; key: string } | null>(null);
+  function beginEntry(type: "TAKEAWAY" | "DELIVERY", customer?: CustomerDto) {
+    setShowEntryDetails(false);
+    setEntry({ ...newEntry(type), initialCustomer: customer });
+  }
+  useOperationTarget("/pedidos", task => {
+    setOrdersTab("POS");
+    setPrintTarget(null);
+    setIntakeError("");
+    if (task.newType) {
+      setEntry(task);
+      setShowEntryDetails(Boolean(task.form));
+    } else {
+      setEntry(null);
+      setSelectedOrder(task.id);
+    }
+  });
   const [editingDraftOrderId, setEditingDraftOrderId] = useState<string | null>(
     null,
   );
@@ -141,12 +159,9 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     else if (customerId && orderType && !hasPendingEntry)
       void window.gastronomy
         .getCustomerProfile({ customerId, page: 1, pageSize: 1 })
-        .then((profile) => {
-          setInitialCustomer(profile.customer);
-          setNewType(orderType);
-        })
-        .catch(() => setNewType(orderType));
-    else if (orderType && !hasPendingEntry) setNewType(orderType);
+        .then((profile) => beginEntry(orderType, profile.customer))
+        .catch(() => beginEntry(orderType));
+    else if (orderType && !hasPendingEntry) beginEntry(orderType);
     else if (showWeb && canReviewWeb && !hasPendingEntry && !focusSearch) {
       setWebTarget(null);
       setOrdersTab("WEB");
@@ -197,7 +212,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     if (selectedOrder) draftSnapshots.current.set(selectedOrder, snapshot);
   }, [selectedOrder]);
   const transition = async (order: IntakeOrder, action: UpdateOrderIntakeInput["action"], state?: "WAITING" | "EDITING") => {
-    const snapshot = (action === "EDIT" || action === "RELEASE") && activeSnapshots.get(order.id);
+    const snapshot = (action === "RELEASE" || (action === "EDIT" && state === "WAITING")) && activeSnapshots.get(order.id);
     let fields: UpdateOrderIntakeInput["fields"];
     if (snapshot) {
       const delivery = snapshot.selectedType === "DELIVERY";
@@ -218,7 +233,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         promisedAt: snapshot.timingChanged && validDate ? date.toISOString() : order.promisedAt,
       };
     }
-    await intakeMutation.mutateAsync({
+    return intakeMutation.mutateAsync({
       orderId: order.id, revision: order.intake?.revision ?? 0, action, state,
       fields,
       channel: snapshot ? snapshot.channel : undefined,
@@ -242,6 +257,10 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     const order = intakeDrafts.find(draft => draft.id === id);
     if (!order) return;
     const owner = order.intake?.owner ?? "DESKTOP";
+    if (desk && owner === "DESKTOP") {
+      desk.openOrder(id, false);
+      return;
+    }
     if (owner === "MOBILE" && !await confirmPosAction({
       title: "Tomar carga en esta caja",
       description: (order.intake?.ownerName || "Otra persona") + " está cargando este pedido desde el móvil. Si lo tomás, la edición en ese teléfono quedará bloqueada.",
@@ -251,10 +270,19 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     if (owner !== "DESKTOP" || order.intake?.state === "WAITING")
       await transition(order, owner === "FREE" ? "CLAIM" : owner === "MOBILE" ? "TAKEOVER" : "EDIT", "EDITING");
     setSelectedOrder(id);
-    setNewType(null);
+    setEntry(null);
   });
-  const toggleIntake = (order: IntakeOrder) => void changeDraft(() =>
-    transition(order, "EDIT", order.intake?.state === "WAITING" ? "EDITING" : "WAITING"));
+  const toggleIntake = (order: IntakeOrder) => {
+    if (desk && order.intake?.state !== "WAITING") {
+      desk.switchTo(null);
+      return;
+    }
+    void changeDraft(async () => {
+      const pause = order.intake?.state !== "WAITING";
+      await transition(order, "EDIT", pause ? "WAITING" : "EDITING");
+      if (pause) setSelectedOrder(null);
+    });
+  };
   const openPending = (task: PendingTask) => {
     if (task.category === "WEB") return openWeb(task.id);
     if (task.category === "DRAFT") return void openIntakeDraft(task.id);
@@ -283,11 +311,15 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
     setFilter(value);
     setHistoryChoice(null);
   };
-  const startNewDraft = (type: OrderType) => void changeDraft(async () => {
+  const startNewDraft = (type: "TAKEAWAY" | "DELIVERY") => void changeDraft(async () => {
     if (!canCreate) return;
+    if (desk && currentDraft) {
+      desk.switchTo(newEntry(type));
+      return;
+    }
     await pauseCurrent();
     setSelectedOrder(null);
-    setNewType(type);
+    beginEntry(type);
   });
   const extra = [
     ["TAKEAWAY", "Para retirar"],
@@ -318,7 +350,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               type="button"
               aria-label="F3 Para retirar"
               aria-keyshortcuts="F3"
-              onClick={() => setNewType("TAKEAWAY")}
+              onClick={() => beginEntry("TAKEAWAY")}
               disabled={!data.cashSession || !canStartSales}
             >
               <ShoppingBag size={17} /> Para retirar <kbd>F3</kbd>
@@ -328,7 +360,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               aria-label="F4 Envío: Nuevo envío"
               aria-keyshortcuts="F4"
               className="primary"
-              onClick={() => setNewType("DELIVERY")}
+              onClick={() => beginEntry("DELIVERY")}
               disabled={!data.cashSession || !canStartSales}
             >
               <Motorcycle size={17} /> Nuevo envío <kbd>F4</kbd>
@@ -524,7 +556,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
                     {!counts.open && !query && filter === "ALL" && (
                       <Button
                         variant="secondary"
-                        onClick={() => setNewType("TAKEAWAY")}
+                        onClick={() => beginEntry("TAKEAWAY")}
                         disabled={!data.cashSession || !canStartSales}
                       >
                         <Plus size={15} />
@@ -598,18 +630,23 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
       {canSeeDocuments && documentsOpen && (
         <FiscalHistory key={data.currentUser.id} permissions={data.currentUser.permissions} onClose={() => setDocumentsOpen(false)} />
       )}
+      <span hidden data-desk-page="/pedidos" />
       <NewOrderModal
-        open={Boolean(newType || editingDraftOrder)}
+        key={"details:" + (entry?.id ?? "new")}
+        operationId={entry?.id}
+        allowMinimize
+        initialSnapshot={entry?.form}
+        open={Boolean((newType && showEntryDetails) || editingDraftOrder)}
         type={editingDraftOrder?.type ?? newType ?? "TAKEAWAY"}
         data={data}
         editingOrder={editingDraftOrder ?? null}
-        initialCustomer={initialCustomer}
+        initialCustomer={entry?.initialCustomer ?? null}
         onClose={() => {
-          setNewType(null);
+          setEntry(null);
           setEditingDraftOrderId(null);
-          setInitialCustomer(null);
         }}
         onSaved={(order, channel = "COUNTER", pause = false) => {
+          setEntry(null);
           if (isIntakeDraft(order) && (pause || channel !== (order.intake?.channel ?? "COUNTER"))) {
             const intake = (order as IntakeOrder).intake;
             void intakeMutation.mutateAsync({
@@ -620,23 +657,43 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
               channel,
             }).catch(error => setIntakeError(humanError(error)));
           }
-          setNewType(null);
           setEditingDraftOrderId(null);
-          setInitialCustomer(null);
           setSelectedOrder(pause ? null : order.id);
         }}
       />
       <OrderEditor
         data={data}
-        orderId={selectedOrder}
+        deskPage="/pedidos"
+        onSuspend={() => {
+          setEntry(null);
+          setSelectedOrder(null);
+          setPrintTarget(null);
+          setIntakeError("");
+        }}
+        orderId={selectedOrder ?? (!showEntryDetails ? entry?.id ?? null : null)}
+        starting={entry && newType && !showEntryDetails ? {
+          task: { ...entry, newType },
+          onMode: type => setEntry({ ...entry, newType: type, label: type === "DELIVERY" ? "Nuevo envío" : "Nuevo retiro" }),
+          onDetails: () => setShowEntryDetails(true),
+          onCreated: (id, error) => {
+            // Retain the mounted catalog, category and in-progress search on the first add.
+            firstDraft.current = { id, key: entry.id };
+            setEntry(null);
+            setSelectedOrder(id);
+            setIntakeError(error ?? "");
+          },
+        } : undefined}
         initialPrintJobId={printTarget}
-        key={selectedOrder ?? "closed"}
+        key={selectedOrder && firstDraft.current?.id === selectedOrder
+          ? firstDraft.current.key : selectedOrder ?? entry?.id ?? "closed"}
         draftTabs={currentDraft ? intakeDrafts : []}
         intakeError={intakeError}
         draftNow={now}
         onSelectDraft={(id) => void openIntakeDraft(id)}
         onCreateDraft={startNewDraft}
         onWaitToggleDraft={toggleIntake}
+        onPauseDraft={currentDraft && (currentDraft.intake?.owner ?? "DESKTOP") === "DESKTOP"
+          ? () => transition(currentDraft, "EDIT", "WAITING") : undefined}
         onReleaseDraft={releaseIntake}
         canCreateDraft={canCreate}
         intakeReadOnly={!!currentDraft?.intake && currentDraft.intake.owner !== "DESKTOP"}
@@ -655,6 +712,7 @@ export function OrdersPage({ data }: { data: BootstrapDto }) {
         }}
         onClose={() => {
           const id = selectedOrder;
+          setEntry(null);
           setPrintTarget(null);
           if (id) activeSnapshots.delete(id);
           setIntakeError("");
@@ -922,6 +980,7 @@ function VirtualOrderRow({
   }, [order.id, onMeasure]);
   const timing = promisedTiming(order.promisedAt, now);
   const state = dispatchOrderStatus(order);
+  const preview = usePreviewIntent();
   const terminal =
     order.operationalStatus === "DELIVERED" ||
     order.operationalStatus === "CANCELLED";
@@ -932,10 +991,11 @@ function VirtualOrderRow({
       data-preview={previewed || undefined}
       aria-rowindex={rowIndex}
       tabIndex={focused ? 0 : -1}
-      onFocus={onFocus}
+      onFocus={() => { preview.cancel(); onFocus(); }}
       onPointerMove={() => {
-        if (!previewed) onPreview?.(order.id);
+        if (!previewed) preview.hover(() => onPreview?.(order.id));
       }}
+      onPointerLeave={preview.cancel}
       onClick={() => onSelect(order.id)}
       onKeyDown={(e) => onKeyDown(e, order.id)}
     >

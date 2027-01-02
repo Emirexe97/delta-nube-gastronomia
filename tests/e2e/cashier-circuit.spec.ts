@@ -130,6 +130,8 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
     await mobile.locator("#pairSubmit").click();
     await expect(mobile.locator("#app")).toBeVisible({ timeout: 15000 });
     await pos.keyboard.press("F3");
+    await expect(pos.getByLabel("Buscar productos por código, nombre o categoría")).toBeVisible();
+    await pos.getByRole("button", { name: "Agregar cliente", exact: true }).click();
     const initial = pos.getByRole("dialog", {
       name: "Nuevo pedido para retirar",
     });
@@ -137,13 +139,12 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       .getByLabel("Nombre del cliente *", { exact: true })
       .fill("Cristina");
     await initial
-      .getByRole("button", { name: "Dejar en espera", exact: true })
+      .getByRole("button", { name: "Pausar pedido", exact: true })
       .click();
     await expect(pos.getByRole("tab", { name: /Cristina/ })).toBeVisible();
     await pos.getByRole("tab", { name: /Cristina/ }).click();
-    const productsFirst = () =>
-      pos.getByRole("button", { name: "Cargar productos primero" }).click();
     const editor = pos.getByRole("dialog", { name: /Pedido #/ });
+    await expect(editor.getByLabel("Buscar productos por código, nombre o categoría")).toBeVisible();
     await editor
       .locator('[id^="order-editor-product-"]')
       .filter({ hasText: "Gaseosa 1,5 L" })
@@ -159,12 +160,16 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       .getByLabel("Nombre del cliente *", { exact: true })
       .fill("Inés");
     await editor.getByLabel("Teléfono *", { exact: true }).fill("1122");
-    await editor.getByLabel("Canal de ingreso").selectOption("WHATSAPP");
+    await editor.getByRole("group", { name: "Canal de ingreso" })
+      .getByRole("button", { name: "WhatsApp" }).click();
     await editor
       .locator(".intake-actions")
       .getByRole("button", { name: "Envío", exact: true })
       .click();
-    await productsFirst();
+    const delivery = pos.getByRole("dialog", { name: "Nuevo envío", exact: true });
+    await expect(delivery.getByLabel("Buscar productos por código, nombre o categoría")).toBeVisible();
+    await delivery.locator('[id^="order-editor-product-"]').filter({ hasText: "Gaseosa 1,5 L" }).first().click();
+    await expect(editor.getByLabel("Cantidad de Gaseosa 1,5 L")).toHaveValue("1");
     await expect(editor.getByRole("tab")).toHaveCount(2);
     await pos.screenshot({ path: info.outputPath("simultaneos.png") });
     await editor.getByRole("tab", { name: /Inés.*WhatsApp/ }).click();
@@ -181,6 +186,9 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
     await mobile
       .getByRole("button", { name: "Tomar pedido" })
       .click({ timeout: 12000 });
+    await mobile.locator("#assignCustomer").click();
+    await expect(mobile.locator("#customerSummary")).toContainText("Inés");
+    await mobile.locator("#editCustomer").click();
     await expect(mobile.locator("#customerName")).toHaveValue("Inés", {
       timeout: 12000,
     });
@@ -606,7 +614,9 @@ test("Cajero: traspaso, mesas y cobros desde dos puestos con un único turno", a
       expect(paid.payments[0]!.operatorName).toBe("Caja auxiliar");
       expect(await app!.evaluate(({ app }) =>
         (app as unknown as { qrProbe: { count: number } }).qrProbe.count)).toBe(2);
-      await mobile.locator("#cancelPayment").click();
+      await expect(mobile.locator("#checkoutDialog")).toBeHidden();
+      await expect(mobile.locator("#message")).toContainText("Cobro confirmado · Pedido #" + order.number);
+      await expect(mobile.locator("#message")).toContainText("Mercado Pago");
     });
   } finally {
     if (app) {

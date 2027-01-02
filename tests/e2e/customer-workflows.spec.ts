@@ -143,6 +143,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   await page.getByRole("link", { name: "Pedidos" }).click();
   await page.getByRole("button", { name: /F4 Envío/ }).click();
   const newOrder = page.getByRole("dialog", { name: "Nuevo envío" });
+  await newOrder.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const search = newOrder.getByRole("combobox", { name: /Buscar cliente/ });
 
   await search.fill("Ana Selección QA");
@@ -157,9 +158,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   await expect(
     newOrder.getByRole("combobox", { name: /Buscar cliente/ }),
   ).toHaveCount(0);
-  await expect(newOrder.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    "11 4444-1000",
-  );
+  await expect(newOrder.getByText("11 4444-1000", { exact: true })).toBeVisible();
 
   await newOrder.getByRole("button", { name: "Cambiar cliente" }).click();
   await search.fill("Mariana Selección QA");
@@ -168,19 +167,10 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   );
   await newOrder.getByRole("option", { name: /Mariana Selección QA/ }).click();
   await expect(newOrder).toBeVisible();
-  await expect(newOrder.getByLabel("Teléfono *", { exact: true })).toHaveValue(
-    "11 5555-2000",
-  );
-  await expect(newOrder.getByLabel("Dirección *", { exact: true })).toHaveValue(
-    "Mitre 200",
-  );
+  await expect(newOrder.getByText("11 5555-2000", { exact: true })).toBeVisible();
+  await expect(newOrder.getByRole("button", { name: /Mitre 200/ })).toHaveAttribute("aria-pressed", "true");
   await newOrder.getByRole("button", { name: "Crear pedido" }).click();
-  await expect(
-    page
-      .getByRole("dialog", { name: /Pedido #\d+ · Envío/ })
-      .getByRole("paragraph")
-      .filter({ hasText: /^Mariana Selección QA$/ }),
-  ).toBeVisible();
+  await expect(page.getByTestId("modal-overlay").getByRole("tab", { name: /Mariana Selección QA, Envío/ })).toBeVisible();
   await page
     .getByRole("dialog", { name: /Pedido #\d+ · Envío/ })
     .getByRole("button", { name: "Cerrar" })
@@ -197,10 +187,7 @@ test("valida la ficha y evita reutilizar un cliente anterior durante autocomplet
   });
   await advancedProfile.getByRole("button", { name: "Nuevo pedido" }).click();
   const prefilledOrder = page.getByRole("dialog", { name: "Nuevo envío" });
-  await expect(
-    prefilledOrder.getByLabel("Teléfono *", { exact: true }),
-  ).toHaveValue("11 5555-2000");
-  await expect(
-    prefilledOrder.getByLabel("Dirección *", { exact: true }),
-  ).toHaveValue("Mitre 200");
+  await prefilledOrder.getByRole("button", { name: "Cliente y envío", exact: true }).click();
+  await expect(prefilledOrder.getByText("11 5555-2000", { exact: true })).toBeVisible();
+  await expect(prefilledOrder.getByRole("button", { name: /Mitre 200/ })).toHaveAttribute("aria-pressed", "true");
 });

@@ -7,16 +7,16 @@ const normalize = (value: string) =>
 export function rankCustomerSuggestions(results: CustomerDto[], query: string) {
   const normalized = normalize(query);
   const digits = query.replace(/\D/g, "");
-  const hasLetters = /[a-záéíóúñ]/i.test(query);
+  const hasLetters = /\p{L}/u.test(query);
+  const terms = normalized.split(/\s+/).filter(Boolean);
   return results
     .filter((customer) => {
-      if (!hasLetters && digits)
-        return customer.phone.replace(/\D/g, "").includes(digits);
-      const text = normalize(
-        `${customer.name} ${customer.phone} ${customer.addresses.map((address) =>
-          `${address.address} ${address.notes ?? ""}`).join(" ")}`,
-      );
-      return text.includes(normalized);
+      const phone = customer.phone.replace(/\D/g, "");
+      const text = normalize(`${customer.name} ${customer.phone} ${customer.addresses.map((address) =>
+        `${address.label} ${address.address} ${address.notes ?? ""}`).join(" ")}`);
+      if (!hasLetters && digits && phone.includes(digits)) return true;
+      return terms.every((term) => text.includes(term) ||
+        (/^\d+$/.test(term) && phone.includes(term)));
     })
     .sort((left, right) =>
       left.name.localeCompare(right.name, "es-AR", { sensitivity: "base" }),

@@ -19,6 +19,8 @@ import {
 import { bootstrapKey } from "../api";
 import { useWorkspaceActive } from "@gastronomy/ui";
 import { useQuery } from "@tanstack/react-query";
+import { FocusedOrderActions } from "./operation-desk";
+import { usePreviewIntent } from "../hooks/use-preview-intent";
 import "./salon-classic-tables.css";
 import { SalonCollectionInfo, SalonStateBadge, salonTableState, salonTableDescription } from "./salon-collection";
 
@@ -54,6 +56,7 @@ export function SalonClassicTables({
 }: SalonClassicTablesProps) {
   const workspaceActive = useWorkspaceActive();
   const [focusedTableId, setFocusedTableId] = useState<string | null>(null);
+  const preview = usePreviewIntent();
 
   // The first occupied table is the logical fallback; pointer/keyboard focus only overrides it.
   const focusedTable =
@@ -92,8 +95,9 @@ export function SalonClassicTables({
                 key={table.id}
                 data-state={salonTableState(table)}
                 className={`salon-classic-card${isOccupied ? " is-occupied" : ""}${isFocused ? " is-focused" : ""}`}
-                onMouseEnter={() => setFocusedTableId(table.id)}
-                onFocus={() => setFocusedTableId(table.id)}
+                onPointerMove={() => { if (!isFocused) preview.hover(() => setFocusedTableId(table.id)); }}
+                onPointerLeave={preview.cancel}
+                onFocus={() => { preview.cancel(); setFocusedTableId(table.id); }}
               >
                 <button
                   type="button"
@@ -201,6 +205,7 @@ export function SalonClassicTables({
                   </>
                 )}
               </button>
+              {bootstrapOrder && <FocusedOrderActions order={bootstrapOrder} />}
             </footer>
             <div className="salon-classic-focus-details">
               <div>

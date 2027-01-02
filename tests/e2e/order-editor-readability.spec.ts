@@ -307,7 +307,7 @@ test("editor real: campos, filtros, notas, footer y atajos legibles sin mutar da
   await expect(editor).toBeVisible();
   const observations = [];
   await settle();
-  const saved = editor.getByText(/línea\(s\) · Guardado/);
+  const saved = editor.getByText(/\d+ ítems? · Guardado/);
   await expect(saved).toBeVisible();
   observations.push(await readable(saved, "saved state"));
   const paymentStatus = editor
@@ -718,6 +718,11 @@ test("Cobrar: saldo y enlace Restar seña mantienen contraste en superficie oscu
   });
   await page.keyboard.press("Escape");
   await expect(payment).toBeHidden();
+  await expect(editor).toBeHidden();
+  await page.getByRole("navigation", { name: "Operaciones abiertas" })
+    .getByRole("button", { name: /Cliente editor legible.*Por cobrar/ }).click();
+  await expect(payment).toBeVisible();
+  await payment.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(editor).toBeVisible();
   expect(await snapshot()).toEqual(baseline);
   await assertReadability(observations);
@@ -735,6 +740,8 @@ test("Nueva orden: ayuda y modos rápido/programado legibles; cancelar conserva 
   await page.keyboard.press("F3");
   const create = page.getByRole("dialog", { name: "Nuevo pedido para retirar" });
   await expect(create).toBeVisible();
+  await expect(create.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
+  await create.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   await settle();
   const observations = [];
   const customerQuery = create.getByPlaceholder("Ej.: Ana o 11 4444");
@@ -845,7 +852,7 @@ test("Nueva orden: ayuda y modos rápido/programado legibles; cancelar conserva 
   observations.push(
     await readable(
       create.getByRole("button", {
-        name: "Cargar productos primero",
+        name: "Guardar y cargar productos",
         exact: true,
       }),
       "new order load-products action",

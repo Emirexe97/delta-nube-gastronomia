@@ -31,8 +31,10 @@ async function startDraft(type: "TAKEAWAY" | "DELIVERY" = "TAKEAWAY") {
   await page.getByRole("link", { name: "Pedidos", exact: true }).click();
   await page.keyboard.press(type === "DELIVERY" ? "F4" : "F3");
   const create = page.getByRole("dialog", { name: type === "DELIVERY" ? "Nuevo envío" : "Nuevo pedido para retirar" });
-  await create.getByRole("button", { name: "Cargar productos primero", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: new RegExp(type === "DELIVERY" ? "Pedido #\\d+ · Envío" : "Pedido #\\d+ · Para retirar") });
+  await expect(create.getByPlaceholder(/Código, nombre, categoría/)).toBeFocused();
+  const editor = page.getByRole("dialog", { name: type === "DELIVERY"
+    ? /^(Nuevo envío|Pedido #\d+ · Envío)$/
+    : /^(Nuevo pedido para retirar|Pedido #\d+ · Para retirar)$/ });
   await expect(editor).toBeVisible();
   return editor;
 }
@@ -48,7 +50,7 @@ async function addProduct(editor: ReturnType<typeof page.getByRole>, query = "GA
 }
 
 async function fillInlineCustomer(editor: ReturnType<typeof page.getByRole>, name: string) {
-  await editor.getByRole("button", { name: "Cliente y envío", exact: true }).click();
+  await editor.getByRole("button", { name: "Agregar cliente", exact: true }).click();
   const panel = editor.getByRole("region", { name: "Datos del cliente y envío" });
   await expect(panel).toBeVisible();
   await panel.getByLabel("Nombre del cliente *", { exact: true }).fill(name);

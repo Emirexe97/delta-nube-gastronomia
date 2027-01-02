@@ -1,0 +1,21 @@
+.quick-ops { display: grid; gap: .8rem; min-width: 0; }
+.quick-ops-search { display: flex; align-items: center; gap: .65rem; border: 1px solid #b5c7ce; border-radius: .65rem; padding: .65rem .8rem; color: #37596a; background: white; }
+.quick-ops-search:focus-within { outline: 2px solid #247b8d; outline-offset: 2px; }
+.quick-ops-search input { border: 0; outline: 0; min-width: 0; width: 100%; font: inherit; color: #193844; background: transparent; }
+.quick-ops-count { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .25rem .75rem; color: #526975; font-size: .83rem; font-weight: 650; }
+.quick-ops-list .quick-ops-row[aria-selected="true"] { background: #e9f6f5; border-color: #267373; box-shadow: inset 3px 0 #267373; }
+.focus-order-actions:not(:empty) { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.focus-order-actions .dn-button { flex: 1 0 auto; gap: 5px; padding-inline: 8px; }
+.dispatch-detail .focus-order-actions:not(:empty) { margin: -6px 0 14px; }
+.quick-ops-list { display: grid; gap: .5rem; max-height: min(56vh, 520px); overflow: auto; padding: .15rem .2rem .3rem; }
+.quick-ops-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; border: 1px solid #d4dfe2; border-radius: .65rem; padding: .8rem; background: #f8fbfb; }
+.quick-ops-info { display: grid; gap: .18rem; min-width: 0; color: #213c49; overflow-wrap: anywhere; }
+.quick-ops-info strong { font-size: 1rem; }
+.quick-ops-info span, .quick-ops-info small { font-size: .8rem; color: #526975; }
+.quick-ops-info .quick-ops-pending, .quick-ops-pending { display: block; color: #83530c; font-weight: 650; }
+.quick-ops-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; }
+.quick-ops-empty { text-align: center; padding: 1.5rem .5rem; color: #526975; }
+.quick-ops-error, .quick-ops-feedback { padding: .55rem .7rem; border-radius: .45rem; font-size: .85rem; }
+.quick-ops-error { color: #842929; background: #fff0ef; }
+.quick-ops-feedback { color: #15584a; background: #e8f6ef; }
+@media (max-width: 640px) { .quick-ops-row { align-items: stretch; flex-direction: column; } .quick-ops-actions { justify-content: flex-start; } }

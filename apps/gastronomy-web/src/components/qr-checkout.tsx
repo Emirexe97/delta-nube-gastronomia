@@ -12,6 +12,7 @@ type Props = {
   mode: BootstrapDto["qrMode"];
   open: boolean;
   disabled: boolean;
+  onWriting?(value: boolean): void;
   onClose(): void;
   children: ReactNode;
 };
@@ -20,7 +21,7 @@ export function QrCheckout(props: Props) {
     return <>{props.children}</>;
   return <QrSession key={props.order.id} {...props} />;
 }
-function QrSession({ mode, order, disabled, children, onClose }: Props) {
+function QrSession({ mode, order, disabled, children, onClose, onWriting }: Props) {
   const test = mode === "TEST";
   const client = useQueryClient();
   const [intent, setIntent] = useState<QrIntent | null>();
@@ -42,6 +43,8 @@ function QrSession({ mode, order, disabled, children, onClose }: Props) {
   async function run(action: "load" | "start" | "check" | "cancel") {
     if (lock.current) return;
     lock.current = true;
+    const writing = action === "start" || action === "cancel";
+    if (writing) onWriting?.(true);
     setBusy(true);
     try {
       const target = { orderId: order.id, intentId: intent?.id ?? "" };
@@ -98,6 +101,7 @@ function QrSession({ mode, order, disabled, children, onClose }: Props) {
         }
       }
     } finally {
+      if (writing) onWriting?.(false);
       lock.current = false;
       setBusy(false);
     }

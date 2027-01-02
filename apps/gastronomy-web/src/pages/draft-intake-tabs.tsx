@@ -73,7 +73,7 @@ export function DraftIntakeTabs({
       className={compact ? "intake-tray is-compact" : "intake-tray"}
       aria-label="Pedidos en carga"
     >
-      {!compact && <h3>En carga · {drafts.length}</h3>}
+      {!compact && <h3>Borradores · {drafts.length}</h3>}
       <div className="intake-line">
         <div
           ref={strip}
@@ -99,16 +99,16 @@ export function DraftIntakeTabs({
                     ? "Tomar pedido disponible"
                     : owner === "MOBILE"
                       ? "Tomar carga de " + ownerName
-                      : "Continuar pedido"
+                      : "Retomar pedido"
                 }
                 tabIndex={
                   selectedId === order.id ||
-                  (!selectedId && order === drafts[0])
+                  (!selected && order === drafts[0])
                     ? 0
                     : -1
                 }
                 aria-selected={selectedId === order.id}
-                aria-label={`${intakeTitle(order)}, ${typeLabels[order.type]}, ${channelLabel(intakeChannel(order))}, ${elapsedLabel(order.createdAt, now)}`}
+                aria-label={`${intakeTitle(order)}, ${typeLabels[order.type]}, ${channelLabel(intakeChannel(order))}, ${owner === "FREE" ? "Disponible" : state === "WAITING" ? "En espera" : "En carga"}, ${formatMoney(order.totalMinor)}, ${elapsedLabel(order.createdAt, now)}`}
                 className="intake-tab"
                 data-overdue={overdue || undefined}
                 onKeyDown={onTabKeyDown}
@@ -138,9 +138,8 @@ export function DraftIntakeTabs({
                   <span className="intake-owner" data-owner={owner}>
                     {owner === "FREE"
                       ? "Disponible · Tomar"
-                      : (state === "WAITING" ? "Esperando" : "Cargando") +
-                        " · " +
-                        ownerName}
+                      : (state === "WAITING" ? "En espera" : "En carga") +
+                        (compact && owner === "DESKTOP" ? "" : " · " + ownerName)}
                   </span>
                   <span className="intake-total">
                     {formatMoney(order.totalMinor)}
@@ -154,6 +153,7 @@ export function DraftIntakeTabs({
           <div className="intake-actions">
             <button
               type="button"
+              title="Nuevo retiro (F3)"
               disabled={!canCreate || disabled}
               onClick={() => onNew("TAKEAWAY")}
             >
@@ -161,6 +161,7 @@ export function DraftIntakeTabs({
             </button>
             <button
               type="button"
+              title="Nuevo envío (F4)"
               disabled={!canCreate || disabled}
               onClick={() => onNew("DELIVERY")}
             >
@@ -169,15 +170,15 @@ export function DraftIntakeTabs({
             {selected &&
               (selected.intake?.owner ?? "DESKTOP") === "DESKTOP" && (
                 <>
-                  <button
+                  {onWaitToggle && <button
                     type="button"
                     disabled={disabled}
                     onClick={() => onWaitToggle?.(selected)}
                   >
                     {selected.intake?.state === "WAITING"
-                      ? "Retomar carga"
-                      : "Dejar esperando"}
-                  </button>
+                      ? "Retomar pedido"
+                      : "Pausar pedido"}
+                  </button>}
                   <button
                     type="button"
                     disabled={disabled}

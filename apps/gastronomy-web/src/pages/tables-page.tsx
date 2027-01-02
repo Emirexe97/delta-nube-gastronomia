@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useOperationTarget } from "../components/operation-desk";
 import type {
   BootstrapDto,
   OrderDto,
@@ -147,6 +148,11 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
   }, [view]);
   const [selectedOrderSnapshot, setSelectedOrderSnapshot] =
     useState<OrderDto | null>(null);
+  useOperationTarget("/salon", task => {
+    setSalonTab("TABLES");
+    setSelectedOrderSnapshot(null);
+    setSelectedOrderId(task.id);
+  });
   const [openingTable, setOpeningTable] = useState<RestaurantTableDto | null>(
     null,
   );
@@ -547,7 +553,10 @@ export function TablesPage({ data }: { data: BootstrapDto }) {
         </form>
       </OperationDialog>
 
+      <span hidden data-desk-page="/salon" />
       <OrderEditor
+        key={selectedOrderId ?? "closed"}
+        deskPage="/salon"
         data={data}
         orderId={selectedOrderId}
         fallbackOrder={selectedOrderSnapshot}

@@ -74,6 +74,25 @@ export function buildProductSearchIndex(
     .filter((entry): entry is ProductSearchIndexEntry => entry !== null);
 }
 
+/** A sold variant opens its existing product card, not a second, unconfigured SKU. */
+export function frequentProductIndex(
+  index: readonly ProductSearchIndexEntry[],
+  ids: readonly string[] = [],
+): ProductSearchIndexEntry[] {
+  if (!ids.length) return [];
+  const ranks = new Map(ids.map((id, rank) => [id, rank]));
+  const result: ProductSearchIndexEntry[] = [];
+  for (const entry of index) {
+    if (!entry.product.active) continue;
+    let rank = ranks.get(entry.product.id) ?? Infinity;
+    for (const variant of entry.variants) {
+      rank = Math.min(rank, ranks.get(variant.product.id) ?? Infinity);
+    }
+    if (rank !== Infinity) result.push({ ...entry, index: rank });
+  }
+  return result.sort((a, b) => a.index - b.index);
+}
+
 /** Search preserving rankProducts/order-editor ranking semantics. */
 export function searchProductIndex(
   index: readonly ProductSearchIndexEntry[],

@@ -173,3 +173,100 @@
     display: none;
   }
 }
+
+.oe-breakdown {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 5px;
+  font-size: 12px;
+  color: var(--oe-muted);
+}
+.oe-breakdown span {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.oe-breakdown b { color: var(--oe-ink); }
+
+/* On a terminal the operation strip replaces the large decorative heading.
+   The dialog heading remains its accessible name and the close control stays visible. */
+@media (min-width: 900px) {
+  .op-dialog:has(> div > .op-content > .desk-bar):has(.order-editor-layout) {
+    position: relative;
+  }
+  .op-dialog:has(> div > .op-content > .desk-bar):has(.order-editor-layout) > header {
+    position: absolute;
+    top: 5px;
+    right: 8px;
+    z-index: 3;
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+  .op-dialog:has(> div > .op-content > .desk-bar):has(.order-editor-layout) > header > div > div {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .op-dialog:has(> div > .op-content > .desk-bar):has(.order-editor-layout) > header > div > button {
+    width: 32px;
+    height: 32px;
+    background: white;
+  }
+  .op-dialog:has(> div > .op-content > .desk-bar):has(.order-editor-layout) > div > .op-content {
+    padding-top: 4px;
+    gap: 6px;
+  }
+  .op-dialog:has(.order-editor-layout) .op-content > .desk-bar {
+    margin: 0 37px 0 0;
+  }
+  .op-dialog:has(> div > .op-content > .desk-bar) .op-content > .order-editor-layout {
+    height: clamp(350px, calc(94dvh - 62px), 740px);
+  }
+  .op-dialog:has(.order-editor-layout) .oe-ticket {
+    overflow: hidden;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-ticket > .order-editor-items {
+    min-height: 70px;
+    flex: 1 1 70px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-footer {
+    flex: 0 0 auto;
+    max-height: 52%;
+    min-height: 0;
+    padding: 7px 9px;
+    overflow-y: auto;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-totals {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 6px 9px;
+    margin-bottom: 6px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-receipt-head {
+    flex-shrink: 0;
+    padding: 6px 9px;
+  }
+  .op-dialog:has(.order-editor-layout) .order-action-grid {
+    gap: 5px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-catalog,
+  .op-dialog:has(.order-editor-layout) .oe-details {
+    padding: 9px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-band {
+    margin: -9px -9px 6px;
+    padding: 4px 8px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-categories {
+    margin-top: 5px;
+  }
+  .op-dialog:has(.order-editor-layout) .oe-categories > button {
+    min-height: 40px;
+    padding-block: 3px;
+  }
+}

@@ -3,6 +3,7 @@ import type { BootstrapDto, CreateOrderInput, CustomerDto, OrderDto, OrderType, 
 import { ShoppingBag } from "@phosphor-icons/react";
 import { Button, confirmPosAction, Field, Input, Select, Textarea, cn } from "@gastronomy/ui";
 import { OperationDialog, OperationFooter } from "./operation-dialog";
+import { OperationBar } from "./operation-desk";
 import { bootstrapKey, useApiMutation } from "../api";
 import { addTakeawayDraftToCache } from "../takeaway-draft-cache";
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,10 +11,30 @@ import { OrderCustomerSelector } from "./order-customer-selector";
 import { formatMoney, humanError, parseMoneyInput, typeLabels } from "../lib";
 import { useLicenseStatus } from "../hooks/use-license-status";
 import type { IntakeChannel, IntakeFormSnapshot } from "../pages/draft-intake";
+import "./order-details-form.css";
 function toLocalDateTimeInput(date: Date) {
   return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000)
     .toISOString()
     .slice(0, 16);
+}
+
+export function OrderModeButtons({ value, onChange, disabled }: {
+  value: OrderType;
+  onChange(type: "TAKEAWAY" | "DELIVERY"): void;
+  disabled?: boolean;
+}) {
+  return <div className="order-details-segments" role="group" aria-label="Modalidad del pedido">
+    {([["TAKEAWAY", "Retiro"], ["DELIVERY", "Envío"]] as const).map(([type, label]) => (
+      <button key={type} type="button" disabled={disabled} aria-pressed={value === type}
+        onClick={() => onChange(type)}>{label}</button>
+    ))}
+  </div>;
+}
+
+export interface OrderDetailsState {
+  dirty: boolean;
+  pending: boolean;
+  preview?: { feeMinor: number; totalMinor: number };
 }
 
 export function NewOrderModal({
@@ -29,6 +50,8 @@ export function NewOrderModal({
   initialSnapshot,
   onDraftSnapshot,
   onIntakeChannelChange,
+  operationId,
+  allowMinimize,
 }: {
   open: boolean;
   type: OrderType;
@@ -38,11 +61,14 @@ export function NewOrderModal({
   onClose(): void;
   onSaved(order: OrderDto, channel?: IntakeChannel, pause?: boolean): void;
   inline?: boolean;
-  onFormStateChange?(state: { dirty: boolean; pending: boolean }): void;
+  onFormStateChange?(state: OrderDetailsState): void;
   initialSnapshot?: IntakeFormSnapshot | null;
   onDraftSnapshot?(snapshot: IntakeFormSnapshot): void;
   onIntakeChannelChange?(channel: IntakeChannel): void;
+  operationId?: string;
+  allowMinimize?: boolean;
 }) {
+  const [localId, setLocalId] = useState(() => "new:" + crypto.randomUUID());
   const [selectedType, setSelectedType] = useState<OrderType>(type);
   const [channel, setChannel] = useState<IntakeChannel>("COUNTER");
   const [reason, setReason] = useState("");
@@ -69,6 +95,7 @@ export function NewOrderModal({
   const [scheduledAt, setScheduledAt] = useState("");
   const [fee, setFee] = useState("0");
   const initialForm = useRef<string | null>(null);
+  const interactionBaseline = useRef<string | null>(null);
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [hydratedOrderId, setHydratedOrderId] = useState<string | null>(null);
@@ -142,7 +169,8 @@ export function NewOrderModal({
     if (open && sessionKey && initializedSession.current !== sessionKey) {
       initializedSession.current = sessionKey;
       snapshotEdited.current = false;
-      setHydratedOrderId(editingOrder?.id ?? null);
+      interactionBaseline.current = null;
+      setHydratedOrderId(sessionKey);
       const snapshot = initialSnapshotRef.current;
       setSelectedType(snapshot?.selectedType ?? editingOrder?.type ?? type);
       setChannel(snapshot?.channel ?? editingOrder?.intake?.channel ?? "COUNTER");
@@ -191,7 +219,9 @@ export function NewOrderModal({
         ).replace(".", ",")));
       initialForm.current = null;
     } else if (!open) {
+      if (initializedSession.current === "new") setLocalId("new:" + crypto.randomUUID());
       initializedSession.current = null;
+      setHydratedOrderId(null);
     }
   }, [editingOrder?.id, initialCustomer?.id, open, type]);
 
@@ -382,14 +412,22 @@ export function NewOrderModal({
     driverCashRemitted,
     refundAmounts,
   });
-  if (open && initialForm.current === null) initialForm.current = currentForm;
-  const hasChanges = Boolean(
-    initialForm.current && initialForm.current !== currentForm,
-  );
+  // Take the baseline after defaults (including the initial time) are loaded.
+  // Desk registration can render once between opening and hydration.
+  if (open && hydratedOrderId === (editingOrder?.id ?? "new") && initialForm.current === null)
+    initialForm.current = currentForm;
+  const baseline = interactionBaseline.current ?? initialForm.current;
+  const hasChanges = Boolean(baseline && baseline !== currentForm);
   hasChangesRef.current = hasChanges;
   useEffect(() => {
-    onFormStateChange?.({ dirty: hasChanges, pending: mutation.isPending || pendingRef.current });
-  }, [hasChanges, mutation.isPending, onFormStateChange]);
+    // A switch of modality can reprice every line. Only preview a fee for the same price list.
+    onFormStateChange?.({
+      dirty: hasChanges,
+      pending: mutation.isPending || pendingRef.current,
+      preview: !paidTypeChanged && feeValid && selectedType === "DELIVERY"
+        ? { feeMinor: newFeeMinor, totalMinor: previewTotalMinor } : undefined,
+    });
+  }, [hasChanges, mutation.isPending, onFormStateChange, paidTypeChanged, selectedType, feeValid, newFeeMinor, previewTotalMinor]);
   useEffect(() => {
     if (!open || !editingOrder || !onDraftSnapshot || hydratedOrderId !== editingOrder.id) return;
     // After typing and undoing, replace the previous snapshot with the restored fields.
@@ -423,48 +461,41 @@ export function NewOrderModal({
   const form = (
       <form
         ref={formRef}
+        onChangeCapture={() => {
+          // Capture the pre-edit snapshot even when the inline panel opened
+          // while the draft was still being hydrated.
+          if (interactionBaseline.current === null) interactionBaseline.current = currentForm;
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (timingValid) submit();
         }}
-        className="grid gap-4"
+        className="order-details-form grid gap-4"
       >
         <fieldset disabled={mutation.isPending} className="m-0 grid min-w-0 gap-4 border-0 p-0">
-        <Field label="Modalidad del pedido">
-          <Select
-            value={selectedType}
-            onChange={(event) =>
-              setSelectedType(event.target.value as OrderType)
-            }
-          >
-            <option value="TAKEAWAY">Para retirar</option>
-            <option value="DELIVERY">Envío</option>
-          </Select>
-          <p className="mt-1 text-xs text-slate-600">
-            Cambiar la modalidad conserva los datos ingresados y la fecha/hora.
-          </p>
-        </Field>
-        <Field label="Canal de ingreso">
-          <Select
-            value={channel}
-            onChange={(event) => {
-              const next = event.target.value as IntakeChannel;
-              setChannel(next);
-              if (editingOrder) onIntakeChannelChange?.(next);
-            }}
-          >
-            <option value="COUNTER">Mostrador</option>
-            <option value="PHONE">Teléfono</option>
-            <option value="WHATSAPP">WhatsApp</option>
-            <option value="MOBILE">Móvil</option>
-          </Select>
-        </Field>
+        <div className="order-details-options">
+        <div className="order-details-choice">
+          <span className="order-details-label" aria-hidden="true">Modalidad del pedido</span>
+          <OrderModeButtons value={selectedType} onChange={setSelectedType} />
+        </div>
+        <div className="order-details-choice" role="group" aria-label="Canal de ingreso">
+          <span className="order-details-label" aria-hidden="true">Canal de ingreso</span>
+          <div className="order-details-segments">
+            {([["COUNTER", "Mostrador"], ["PHONE", "Teléfono"], ["WHATSAPP", "WhatsApp"], ["MOBILE", "Móvil"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={channel === value} onClick={() => {
+                setChannel(value);
+                if (editingOrder) onIntakeChannelChange?.(value);
+              }}>{label}</button>
+            ))}
+          </div>
+        </div>
+        </div>
         {!editingOrder ? (
           <div className="text-xs text-slate-600">
-            Podés comenzar por los productos y completar estos datos al
-            confirmar.
+            Podés comenzar por los productos y completar el cliente antes de confirmar.
           </div>
         ) : null}
+        <div className="order-details-customer">
         <OrderCustomerSelector
           open={open}
           type={selectedType}
@@ -481,6 +512,7 @@ export function NewOrderModal({
           setCustomerAddressId={setCustomerAddressId}
           setDeliveryFee={setFee}
         />
+        </div>
         {selectedType === "DELIVERY" ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <Field
@@ -825,11 +857,11 @@ export function NewOrderModal({
           {mutation.isPending ? "Guardando…" : inline ? "Guardar datos" : editingOrder ? "Guardar y volver al pedido" : "Crear pedido"}
         </Button>
         {!editingOrder && <>
-          <Button type="button" variant="secondary" disabled={cannotStart} onClick={() => startPartial(false)}>
-            <ShoppingBag size={16} /> Cargar productos primero
+          <Button type="button" variant="secondary" disabled={cannotStart || !hasChanges} onClick={() => startPartial(false)}>
+            <ShoppingBag size={16} /> Guardar y cargar productos
           </Button>
           <Button type="button" variant="secondary" disabled={cannotStart || !hasChanges} onClick={() => startPartial(true)}>
-            Dejar en espera
+            Pausar pedido
           </Button>
         </>}
       </>
@@ -838,8 +870,6 @@ export function NewOrderModal({
 
   if (inline) return open ? (
     <section role="region" aria-label="Datos del cliente y envío">
-      <h3 className="mb-1 text-sm font-bold">Cliente y envío</h3>
-      <p className="mb-4 text-xs text-slate-600">El pedido y sus productos se conservan. Guardá los datos para seguir cargando o confirmar.</p>
       {form}
     </section>
   ) : null;
@@ -857,6 +887,17 @@ export function NewOrderModal({
       description={editingOrder ? `Pedido #${editingOrder.number} · los productos cargados se conservan${editingOrder.printedAt ? " · reimprimí la comanda para reflejar los cambios" : ""}` : "Datos del cliente y de la entrega"}
       width={760}
     >
+      {allowMinimize && !editingOrder && <OperationBar entry={{
+        disabled: mutation.isPending,
+        leave: onClose,
+        task: {
+          id: operationId ?? localId, page: "/pedidos",
+          newType: selectedType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY",
+          label: [selectedType === "DELIVERY" ? "Envío" : "Retiro", name || phone || "Nuevo"].join(" · "),
+          form: { channel, selectedType: selectedType === "DELIVERY" ? "DELIVERY" : "TAKEAWAY", customerId,
+            customerAddressId, name, phone, address, driverUserId, delay, scheduleMode, timingChanged, scheduledAt, fee, notes },
+        },
+      }} />}
       {form}
     </OperationDialog>
   );

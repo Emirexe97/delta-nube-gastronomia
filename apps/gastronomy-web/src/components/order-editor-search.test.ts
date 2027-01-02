@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProductDto } from "@gastronomy/contracts";
 import {
   buildProductSearchIndex,
+  frequentProductIndex,
   searchProductIndex,
 } from "./order-editor-search";
 
@@ -29,6 +30,20 @@ const product = (
   }) as ProductDto;
 
 describe("order editor product search index", () => {
+  it("muestra los más vendidos sin duplicar variantes ni reordenar Todos", () => {
+    const index = buildProductSearchIndex([
+      product("agua", "Agua", "AG"),
+      product("pizza", "Muzzarella", "MUZ"),
+      product("grande", "Grande", "G", { parentProductId: "pizza" }),
+      product("inactivo", "Anterior", "X", { active: false }),
+    ]);
+    const frequent = frequentProductIndex(index, ["inactivo", "grande", "agua", "pizza", "falta"]);
+    expect(searchProductIndex(frequent, "").map(p => p.id)).toEqual(["pizza", "agua"]);
+    expect(searchProductIndex(frequent, "grande").map(p => p.id)).toEqual(["pizza"]);
+    expect(searchProductIndex(index, "").map(p => p.id)).toEqual(["agua", "pizza"]);
+    expect(frequentProductIndex(index, undefined)).toEqual([]);
+  });
+
   it("searches active variants and treats orphans as base products", () => {
     const products = [
       product("base-1", "Pizza Muzzarella", "P01"),
