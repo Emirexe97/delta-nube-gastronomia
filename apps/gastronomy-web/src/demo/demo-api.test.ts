@@ -21,6 +21,17 @@ class MemoryStorage implements DemoStorage {
 }
 
 describe("API de demostración", () => {
+  it("Frecuentes cuenta unidades confirmadas y no los borradores", async () => {
+    const api = createDemoApi(new MemoryStorage());
+    const { products, frequentProductIds } = await api.bootstrap();
+    const product = products.find(p => p.active && !p.parentProductId && !p.comboDefinition && !frequentProductIds?.includes(p.id))!;
+    const order = await api.createOrder({ type: "TAKEAWAY", customerName: "Ana", customerPhone: "1155500186" });
+    await api.addOrderItem({ orderId: order.id, productId: product.id, quantity: 30 });
+    expect((await api.bootstrap()).frequentProductIds).toEqual(frequentProductIds);
+    await api.confirmOrder({ orderId: order.id });
+    expect((await api.bootstrap()).frequentProductIds?.[0]).toBe(product.id);
+  });
+
   it("reabre un pedido y deshace el cobro como anulación contable, no devolución", async () => {
     const storage = new MemoryStorage();
     const api = createDemoApi(storage);
@@ -30,9 +41,11 @@ describe("API de demostración", () => {
     const populated = await api.addOrderItem({ orderId: draft.id, productId: product.id });
     await api.confirmOrder({ orderId: draft.id });
     const paid = await api.payOrder({ orderId: draft.id, payments: [{ methodCode: "CASH", amountMinor: populated.totalMinor, receivedMinor: populated.totalMinor }] });
-    await api.updateOrderStatus({ orderId: paid.id, status: "DELIVERED" });
+    const delivered = await api.updateOrderStatus({ orderId: paid.id, status: "DELIVERED" });
     const stateBefore = await api.bootstrap();
-    const result = await api.reopenOrder({ orderId: paid.id, expectedVersion: paid.version ?? 0, undoPayment: true, reason: "Error de cierre", authorizerPin: "1234", idempotencyKey: "reopen-demo-test" });
+    const reopen = { orderId: paid.id, undoPayment: true, reason: "Error de cierre", authorizerPin: "1234", idempotencyKey: "reopen-demo-test" };
+    await expect(api.reopenOrder({ ...reopen, expectedVersion: paid.version! })).rejects.toThrow(/pedido cambió/);
+    const result = await api.reopenOrder({ ...reopen, expectedVersion: delivered.version! });
     const after = await api.bootstrap();
     const stored = JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!);
     expect(result.operationalStatus).toBe("IN_PREPARATION");
@@ -530,8 +543,9 @@ describe("API de demostración", () => {
       const input = { orderId, reason: "Venta duplicada", authorizerPin: "1234" };
       expect((await profile()).metrics.outstandingMinor).toBe(totalMinor);
       if (delivered) {
-        await api.updateOrderStatus({ orderId, status: "DELIVERED" });
-        await api.reopenOrder({ ...input, undoPayment: true, expectedVersion: paid.version ?? 0 });
+        const closed = await api.updateOrderStatus({ orderId, status: "DELIVERED" });
+        expect(closed.version).toBeGreaterThan(paid.version!);
+        await api.reopenOrder({ ...input, undoPayment: true, expectedVersion: closed.version! });
         expect((await profile()).metrics.outstandingMinor).toBe(0);
       }
       const cancelled = await api.cancelOrder(input);

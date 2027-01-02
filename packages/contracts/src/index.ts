@@ -449,6 +449,7 @@ export interface ModifierDto {
 export interface CustomerAddressDto {
   id: Id;
   label: string;
+  isDefault?: boolean;
   address: string;
   notes: string | null;
   deliveryFeeMinor: MoneyMinor;
@@ -1142,6 +1143,8 @@ export interface AuditEntryDto {
 }
 
 export interface BootstrapDto {
+  /** Top 12 active products by units in confirmed, non-cancelled orders over the last 90 days. */
+  frequentProductIds?: Id[];
   /** Absent when the optional desktop QR integration is off. */
   qrMode?: "TEST" | "LIVE";
   fiscalPreviewEnabled?: boolean;
@@ -1481,6 +1484,8 @@ export interface ChangeOutput {
 }
 
 export interface PayOrderInput extends IdempotentRequest {
+  /** Revision shown when the operator opened the payment dialog. */
+  expectedOrderVersion?: number;
   /** Only on confirmed DINE_IN orders. Never accepted by completeOrder. */
   split?: TableSplitRequest;
   orderId: Id;

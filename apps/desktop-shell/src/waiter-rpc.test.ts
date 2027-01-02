@@ -100,11 +100,12 @@ test("heartbeat accepts only bounded reports and delegates session validation", 
   }
 });
 
-test("cajero despacha cada documento de mesa una sola vez según el recibo del POS", () => {
+test("cajero despacha cada documento de mesa o pedido una sola vez según el recibo del POS", () => {
   const jobs: string[] = [];
-  for (const kind of ["KITCHEN_ORDER", "CUSTOMER_BILL"]) {
+  for (const [action, kind] of [["TABLE_PRINT", "KITCHEN_ORDER"], ["TABLE_PRINT", "CUSTOMER_BILL"], ["ORDER_PRINT", "CUSTOMER_BILL"]] as const) {
     const rpc = { ...request([]), method: "cashier.command", params: {
-      action: "TABLE_PRINT", requestId: "p".repeat(16), tableId: "table-1", expectedOrderId: "order-1",
+      action, requestId: "p".repeat(16),
+      ...(action === "TABLE_PRINT" ? { tableId: "table-1", expectedOrderId: "order-1" } : { orderId: "order-1" }),
       expectedVersion: 3, kind,
     } };
     let created = true;
@@ -118,7 +119,7 @@ test("cajero despacha cada documento de mesa una sola vez según el recibo del P
     created = false;
     send();
   }
-  assert.deepEqual(jobs, ["job-1:KITCHEN_ORDER", "job-1:CUSTOMER_BILL"]);
+  assert.deepEqual(jobs, ["job-1:KITCHEN_ORDER", "job-1:CUSTOMER_BILL", "job-1:CUSTOMER_BILL"]);
 });
 
 test("individual receipt RPC checks IDs, dispatches once and hides internal payment errors", () => {

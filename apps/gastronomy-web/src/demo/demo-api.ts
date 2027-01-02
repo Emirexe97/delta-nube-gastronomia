@@ -1532,6 +1532,27 @@ export function resetDemoData(storage: DemoStorage = window.localStorage) {
   storage.removeItem(DEMO_STORAGE_KEY);
 }
 
+// Match the native 90-day ranking before bootstrap narrows orders to the active shift.
+function demoFrequentProducts(data: BootstrapDto): string[] {
+  const since = Date.now() - 90 * 86_400_000;
+  const active = new Set(data.products.filter(p => p.active).map(p => p.id));
+  const units = new Map<string, number>();
+  const count = (id: string | null, quantity: number) => {
+    if (id && active.has(id)) units.set(id, (units.get(id) ?? 0) + quantity);
+  };
+  for (const order of data.orders) {
+    if (order.lifecycleStatus !== "CONFIRMED" || order.operationalStatus === "CANCELLED" ||
+        Date.parse(order.createdAt) < since) continue;
+    for (const item of order.items) {
+      if (item.halves.length) {
+        for (const half of item.halves) count(half.productId, item.quantity / 2);
+      } else count(item.productId, item.quantity);
+    }
+  }
+  return [...units].sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .slice(0, 12).map(([id]) => id);
+}
+
 export function createDemoApi(
   storage: DemoStorage = window.localStorage,
 ): DesktopApi {
@@ -2039,7 +2060,8 @@ export function createDemoApi(
 
     async bootstrap(options?: { deliveryScope?: "OPERATIONAL" }) {
       save();
-      const data = output({ ...state.data, products: state.data.products.map(product =>
+      const data = output({ ...state.data, frequentProductIds: demoFrequentProducts(state.data),
+        products: state.data.products.map(product =>
         product.imageDataUrl ? { ...product, imageDataUrl: null, hasImage: true } : product) });
       data.orders = data.cashSession
         ? data.orders.filter(
@@ -2975,6 +2997,8 @@ export function createDemoApi(
           state.data.settings.deliveryFeeBelongsToDriver ?? true;
       order.lifecycleStatus = "CONFIRMED";
       order.operationalStatus = "IN_PREPARATION";
+      order.version = (order.version ?? 0) + 1;
+      order.updatedAt = now();
       if (order.type === "DINE_IN" && order.items.length > 0) {
         order.servicePendingSince ??= now();
         order.servedAt = null;
@@ -3531,6 +3555,8 @@ export function createDemoApi(
           "El repartidor no existe, está inactivo o no tiene el rol de repartidor.",
         );
       order.operationalStatus = input.status;
+      order.version = (order.version ?? 0) + 1;
+      order.updatedAt = now();
       trackDemoRelease(state.diningVisits, order.id, !["CANCELLED","DELIVERED"].includes(input.status), now());
       if (
         input.status === "DELIVERED" &&
@@ -3628,6 +3654,7 @@ export function createDemoApi(
         ledger.driverName = order.driverName ?? ledger.driverName;
       }
       order.updatedAt = now();
+      order.version = (order.version ?? 0) + 1;
       audit(
         state,
         "ORDER",
@@ -3738,6 +3765,10 @@ export function createDemoApi(
       const before = clone(state);
       try {
         const order = orderById(input.orderId);
+        if (input.expectedOrderVersion !== undefined &&
+            (!Number.isSafeInteger(input.expectedOrderVersion) || input.expectedOrderVersion < 0 ||
+              (order.version ?? 0) !== input.expectedOrderVersion))
+          throw new Error("El pedido cambió. Volvé a abrir el cobro antes de continuar.");
         assertOrderAction(order, "PAY");
         const splitReceipt = input.split ? validateTableSplitPayment(order, input) : undefined;
         if (splitReceipt) {
@@ -4197,13 +4228,17 @@ export function createDemoApi(
         const before = clone(state);
         try {
           let order = orderById(input.orderId);
-          let paymentInput = input;
+          if (input.expectedOrderVersion !== undefined &&
+              (!Number.isSafeInteger(input.expectedOrderVersion) || input.expectedOrderVersion < 0 ||
+                (order.version ?? 0) !== input.expectedOrderVersion))
+            throw new Error("El pedido cambió. Volvé a abrir el cobro antes de continuar.");
+          let paymentInput = { ...input, expectedOrderVersion: undefined };
           if (input.driverUserId && (order.type !== "DELIVERY" || !state.data.users.some((user) => user.id === input.driverUserId && user.active && user.roleCode === "DELIVERY_DRIVER")))
             throw new Error("El repartidor no existe o está inactivo.");
           if (input.driverUserId && input.driverUserId !== order.driverUserId)
             order = await this.assignDeliveryDriver({ orderId: order.id, driverUserId: input.driverUserId });
           if (order.type === "DELIVERY" && order.paymentStatus !== "PAID")
-            paymentInput = { ...input, collectedByDriver: input.collectedByDriver === true };
+            paymentInput = { ...paymentInput, collectedByDriver: input.collectedByDriver === true };
           if (order.lifecycleStatus === "DRAFT")
             order = await this.confirmOrder({ orderId: order.id });
           if (order.paymentStatus !== "PAID")

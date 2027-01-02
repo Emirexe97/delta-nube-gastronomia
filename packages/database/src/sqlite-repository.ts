@@ -438,6 +438,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   private lastSigner?: { id: string; roster: string };
   private mobileActorId?: string;
   private activeCashierHash: string | null = null;
+  private frequentProductsCache?: { expiresAt: number; ids: string[] };
 
   private get actorUserId() { return this.operator?.id ?? this.adminUserId; }
 
@@ -1283,7 +1284,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         revision: 0, updatedAt: String(row.updated_at),
       };
       const summary = {
-        id, number: Number(row.shift_number ?? row.number), type: String(row.type),
+        id, number: Number(row.shift_number ?? row.number), type: String(row.type), version: Number(row.version),
         operationalStatus: String(row.operational_status), lifecycleStatus: String(row.lifecycle_status),
         ...(session.canCollect ? { balanceMinor: Math.max(0, Number(row.total_minor) - Number(row.paid_minor)) } : {}),
         customerNameSnapshot: row.customer_name_snapshot as string | null,
@@ -1308,6 +1309,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       expiresAt: null, validUntil: "CASH_CLOSE" as const, cashSessionId: session.cashSessionId,
       cashier: { id: session.userId, name: session.name }, orders,
       canCollect: !!session.canCollect,
+      canPrintBill: this.cashierHasPermission(session.userId, "orders.reprint") &&
+        isDirectKitchenPrinterConfigured(this.getSettings().printing.bill),
       diningRoom: this.getSettings().modules.diningRoom,
       nextOffset: rows.length > orders.length ? offset + orders.length : null,
     };
@@ -1383,6 +1386,24 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     return { orderId, printJobId: jobId, printKind: kind };
   }
 
+  private submitCashierOrderPrint(shift: string, userId: string, input: Record<string, unknown>) {
+    if (Object.keys(input).some(key => !["action", "requestId", "orderId", "expectedVersion", "kind"].includes(key)) ||
+        typeof input.orderId !== "string" || !input.orderId || input.orderId.length > 128 ||
+        !Number.isSafeInteger(input.expectedVersion) || input.kind !== "CUSTOMER_BILL")
+      throw new Error("Revisá los datos de impresión de la cuenta.");
+    if (!this.cashierHasPermission(userId, "orders.reprint"))
+      throw new Error("No tenés permiso para imprimir cuentas.");
+    if (!isDirectKitchenPrinterConfigured(this.getSettings().printing.bill))
+      throw new Error("Configurá una impresora directa de cuentas en la caja principal.");
+    const order = this.getOrder(input.orderId);
+    if (order.cashSessionCreatedId !== shift || order.type === "DINE_IN" ||
+        order.lifecycleStatus !== "CONFIRMED" || ["DELIVERED", "CANCELLED"].includes(order.operationalStatus) ||
+        order.version !== input.expectedVersion)
+      throw new Error("El pedido cambió o ya no está disponible para imprimir en este turno.");
+    const { jobId } = this.queuePrint(order.id, "CUSTOMER_BILL", "FULL");
+    return { orderId: order.id, printJobId: jobId, printKind: "CUSTOMER_BILL" as const };
+  }
+
   // Never put a dining order into the transferable takeaway/delivery inbox.
   // Check the exact table snapshot inside the same transaction as all lines.
   private submitCashierTableBatch(shift: string, input: Record<string, unknown>) {
@@ -1417,6 +1438,36 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     return { orderId, printJobId };
   }
 
+  /** Rolling 90-day window. A half-and-half contributes half a unit per half;
+   * never join halves into the ordinary line aggregate (that would multiply sales).
+   * Only confirmed, non-cancelled orders and currently active products count. */
+  private frequentProductIds(): string[] {
+    const now = Date.now();
+    if (this.frequentProductsCache && this.frequentProductsCache.expiresAt > now)
+      return [...this.frequentProductsCache.ids];
+    const since = new Date(now - 90 * 24 * 60 * 60 * 1000).toISOString();
+    const rows = this.db.prepare(`WITH eligible AS (
+        SELECT id FROM orders
+        WHERE created_at >= ? AND lifecycle_status = 'CONFIRMED'
+          AND operational_status <> 'CANCELLED'
+      ), units AS (
+        SELECT i.product_id, i.quantity * 2 AS half_units
+        FROM eligible e JOIN order_items i ON i.order_id = e.id
+        WHERE i.product_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM order_item_halves h WHERE h.order_item_id = i.id)
+        UNION ALL
+        SELECT h.product_id, i.quantity AS half_units
+        FROM eligible e JOIN order_items i ON i.order_id = e.id
+        JOIN order_item_halves h ON h.order_item_id = i.id
+      )
+      SELECT u.product_id FROM units u JOIN products p ON p.id = u.product_id
+      WHERE p.active = 1 GROUP BY u.product_id
+      ORDER BY SUM(u.half_units) DESC, u.product_id ASC LIMIT 12`).all(since) as Row[];
+    const ids = rows.map(row => String(row.product_id));
+    this.frequentProductsCache = { expiresAt: now + 60_000, ids };
+    return [...ids];
+  }
+
   getCashierMenu(token: string, offset: number) {
     this.requireCashierSession(token);
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Página de productos inválida.");
@@ -1449,7 +1500,8 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       if (products.length && bytes > 420 * 1024) break;
       products.push(product);
     }
-    return { products, modifiers, nextOffset: rows.length > products.length ? offset + products.length : null };
+    return { products, modifiers, ...(offset === 0 ? { frequentProductIds: this.frequentProductIds() } : {}),
+      nextOffset: rows.length > products.length ? offset + products.length : null };
   }
 
   getCashierCustomers(token: string, phone: string) {
@@ -1469,7 +1521,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
   }
 
   getCashierCheckout(token: string, orderId: string) {
-    return this.cashierCheckout(this.requireCashierPayments(token).cashSessionId, orderId);
+    const session = this.requireCashierPayments(token);
+    return { ...this.cashierCheckout(session.cashSessionId, orderId),
+      canPrintBill: this.cashierHasPermission(session.userId, "orders.reprint") &&
+        isDirectKitchenPrinterConfigured(this.getSettings().printing.bill) };
   }
 
   // A provider round trip can outlive the foreground operator or the browser
@@ -1579,6 +1634,11 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
         }
         if (input.action === "TABLE_PRINT") {
           const result = this.submitCashierTablePrint(session.cashSessionId, session.userId, input);
+          created = true;
+          return result;
+        }
+        if (input.action === "ORDER_PRINT") {
+          const result = this.submitCashierOrderPrint(session.cashSessionId, session.userId, input);
           created = true;
           return result;
         }
@@ -2578,6 +2638,11 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     payload: unknown,
     operatorId?: string,
   ) {
+    // Recompute on the next read after a sale/cancellation or line edit. The
+    // one-minute TTL also bounds staleness for writes from another connection.
+    if ((aggregateType === "Order" && ["OrderConfirmed", "OrderCancelled", "OrderUpdated", "ComboAdded"].includes(eventType)) ||
+        aggregateType === "Product")
+      this.frequentProductsCache = undefined;
     const relatedSessionId = aggregateType === "CashSession" ? aggregateId : this.getOpenCashSessionRow()?.id;
     this.db
       .prepare(
@@ -2638,6 +2703,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       cashSession: register,
       categories: this.listCategories(),
       products: this.listProducts(),
+      frequentProductIds: this.frequentProductIds(),
       modifiers: this.listModifiers(),
       tableSectors: this.listTableSectors(),
       floorPlanShapes: this.listFloorPlanShapes(),
@@ -6541,6 +6607,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
               .get(input.orderId) as Row | undefined,
             "El pedido no existe.",
           );
+          if (input.expectedOrderVersion !== undefined &&
+              (!Number.isSafeInteger(input.expectedOrderVersion) || input.expectedOrderVersion < 0 ||
+                Number(order.version) !== input.expectedOrderVersion))
+            throw new Error("El pedido cambió. Volvé a abrir el cobro antes de continuar.");
           const splitReceipt = input.split ? validateTableSplitPayment(this.getOrder(input.orderId), input) : undefined;
           const requestedDriverUserId = input.driverUserId;
           if (requestedDriverUserId !== undefined) {
@@ -7423,6 +7493,10 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     if (input.split) throw new Error("Registrá el cobro individual sin finalizar la mesa.");
     const run = this.db.transaction(() => {
       let order = this.getOrder(input.orderId);
+      if (input.expectedOrderVersion !== undefined &&
+          (!Number.isSafeInteger(input.expectedOrderVersion) || input.expectedOrderVersion < 0 ||
+            order.version !== input.expectedOrderVersion))
+        throw new Error("El pedido cambió. Volvé a abrir el cobro antes de continuar.");
       const requestedDriverUserId = input.driverUserId;
       if (requestedDriverUserId !== undefined) {
         if (!requestedDriverUserId)
@@ -7439,7 +7513,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
       // Assignment has already been validated under this same transaction.
       // The payment command and the entire completion must not share a receipt key.
       const paymentInput = {
-        ...input, driverUserId: undefined,
+        ...input, driverUserId: undefined, expectedOrderVersion: undefined,
         idempotencyKey: input.idempotencyKey ? `complete-pay:${input.idempotencyKey}` : undefined,
       };
       if (order.type === "DELIVERY" && order.paymentStatus !== "PAID") {
@@ -8079,6 +8153,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
           (address) => ({
             id: String(address.id),
             label: String(address.label),
+            isDefault: flag(address.is_default),
             address: String(address.address),
             notes: address.notes == null ? null : String(address.notes),
             deliveryFeeMinor: Number(address.delivery_fee_minor),
@@ -8158,6 +8233,7 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
 
   searchCustomersPage(
     input: SearchCustomersPageInput,
+    options?: { cashierSearch?: boolean },
   ): import("@gastronomy/contracts").CustomerSearchPageDto {
     const query = input.query.trim();
     const requestedPage = Number.isFinite(input.page)
@@ -8176,7 +8252,22 @@ export class SqliteGastronomyRepository implements GastronomyRepository {
     const status = input.status ?? "ACTIVE";
     if (status === "ACTIVE") clauses.push("c.active = 1");
     if (status === "ARCHIVED") clauses.push("c.active = 0");
-    if (normalizedQuery) {
+    if (normalizedQuery && options?.cashierSearch) {
+      // Cashier lookup must not match private notes or return the entire directory.
+      if (hasPhoneQuery && normalizedDigits.length >= 4) {
+        clauses.push("c.phone_normalized LIKE ?");
+        filterArguments.push(digits);
+      } else if ((query.match(/\p{L}/gu) ?? []).length >= 3) {
+        clauses.push(`(INSTR(c.name_search, ?) > 0 OR EXISTS (
+          SELECT 1 FROM customer_addresses ca WHERE ca.customer_id = c.id
+            AND INSTR(ca.address_search, ?) > 0))`);
+        filterArguments.push(normalizedQuery, normalizedQuery);
+      } else {
+        clauses.push("0 = 1");
+      }
+    } else if (options?.cashierSearch) {
+      clauses.push("0 = 1");
+    } else if (normalizedQuery) {
       clauses.push(`(INSTR(c.name_search, ?) > 0
            OR INSTR(c.notes_search, ?) > 0
            OR (? = 1 AND c.phone_normalized LIKE ?)

@@ -157,13 +157,13 @@ export function handleWaiterRequest(
           : repo.getCashierMenu(token, Number(offset));
       }
       case "cashier.getCustomers":
-        if (typeof p.phone !== "string" || p.phone.length > 64)
-          return fail("invalid_request", "Teléfono inválido.");
+        if (Object.keys(p).some(k => k !== "phone") || typeof p.phone !== "string" || p.phone.length > 64)
+          return fail("invalid_request", "Búsqueda de cliente inválida.");
         return repo.getCashierCustomers(token, p.phone);
       case "cashier.command": {
         const result = repo.submitCashierCommand(token, p);
         if (result.created && result.printJobId) dispatch(result.printJobId, result.printKind ?? "KITCHEN_ORDER");
-        if (p.action === "TABLE_PRINT" || p.action === "TABLE_BATCH" || p.action === "COLLECT" || p.action === "REFUND") return result;
+        if (p.action === "TABLE_PRINT" || p.action === "ORDER_PRINT" || p.action === "TABLE_BATCH" || p.action === "COLLECT" || p.action === "REFUND") return result;
         // Avoid another relay round trip for every item. Never convert a
         // committed sale into a failure if this optional read is unavailable.
         try {

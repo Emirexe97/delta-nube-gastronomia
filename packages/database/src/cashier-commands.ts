@@ -480,38 +480,15 @@ export function searchCashierCustomers(
   repo: SqliteGastronomyRepository,
   phone: string,
 ) {
-  if (typeof phone !== "string") throw new Error("El teléfono no es válido.");
-  const digits = phone.replace(/\D/g, "");
-  if (digits.length < 4)
-    return {
-      customers: [] as Array<{
-        id: string;
-        name: string;
-        phone: string;
-        addresses: Array<{
-          id: string;
-          address: string;
-          deliveryFeeMinor: number;
-        }>;
-        orders: Array<{
-          id: string;
-          number: number;
-          createdAt: string;
-          totalMinor: number;
-          type: string;
-          summary: string;
-        }>;
-      }>,
-    };
+  if (typeof phone !== "string" || phone.length > 64) throw new Error("La búsqueda no es válida.");
   const customers = repo
     .searchCustomersPage({
-      query: digits,
+      query: phone,
       page: 1,
-      pageSize: 50,
+      pageSize: 10,
       status: "ACTIVE",
-    })
-    .items.filter((c) => c.phone.replace(/\D/g, "").includes(digits))
-    .slice(0, 10);
+    }, { cashierSearch: true })
+    .items;
   return {
     customers: customers.map((c) => {
       const profile = repo.getCustomerProfile({
@@ -545,6 +522,8 @@ export function searchCashierCustomers(
         phone: c.phone,
         addresses: c.addresses.slice(0, 10).map((a) => ({
           id: a.id,
+          label: a.label,
+          isDefault: a.isDefault ?? false,
           address: a.address,
           deliveryFeeMinor: a.deliveryFeeMinor,
         })),
